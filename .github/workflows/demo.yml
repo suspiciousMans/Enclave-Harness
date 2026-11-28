@@ -52,7 +52,6 @@ jobs:
           mkdir -p demo-out
           asciinema rec -q --cols 110 --rows 32 -c "bash demo/cli-demo.sh" demo-out/cli-demo.cast
           /tmp/agg --font-size 16 --theme monokai demo-out/cli-demo.cast demo-out/cli-demo.gif
-          cat ~/demo-ws/*.md > /dev/null
       - name: Record desktop UI
         env:
           ENCLAVE_HOME: /tmp/enclave-gui

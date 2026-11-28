@@ -24,6 +24,7 @@ const VERSION = "0.1.0";
 
 // ---------- tiny arg parser ----------
 const argv = process.argv.slice(2);
+const BOOLEAN_FLAGS = new Set(["yes", "help", "version", "remote"]);
 const flags: Record<string, string | boolean> = {};
 const positional: string[] = [];
 for (let i = 0; i < argv.length; i++) {
@@ -31,6 +32,7 @@ for (let i = 0; i < argv.length; i++) {
   if (a.startsWith("--")) {
     const [k, v] = a.slice(2).split("=", 2);
     if (v !== undefined) flags[k] = v;
+    else if (BOOLEAN_FLAGS.has(k)) flags[k] = true;
     else if (argv[i + 1] && !argv[i + 1].startsWith("-")) flags[k] = argv[++i];
     else flags[k] = true;
   } else if (a.startsWith("-") && a.length === 2) {
