@@ -154,7 +154,11 @@ jobs:
           echo "$DEB"; echo "$DEB" | grep -q "Acme Assist"
           sudo apt-get install -y "$DEB"
           PKG=$(dpkg-deb -f "$DEB" Package); dpkg -L "$PKG" | grep '^/usr/bin/'
-          grep -a -l "client-example" $(dpkg -L "$PKG" | grep '^/usr/bin/') | grep -v enclave-engine
+          # The baked template shows up as the engine's --template argument.
+          sudo apt-get install -y -q xvfb
+          export WEBKIT_DISABLE_DMABUF_RENDERER=1 NO_AT_BRIDGE=1
+          xvfb-run -a bash -c "/usr/bin/enclave-desktop >/tmp/app.log 2>&1 & for i in \$(seq 1 45); do pgrep -x enclave-engine >/dev/null && break; sleep 2; done; pgrep -a -x enclave-engine | tee /tmp/engine.txt"
+          grep -q -- "--template client-example" /tmp/engine.txt
 
   # Publishes installers and CLI binaries from main as a pre-release.
   release:
