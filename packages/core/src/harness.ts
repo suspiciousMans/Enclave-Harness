@@ -47,13 +47,15 @@ export class Harness {
     this.audit = new AuditLog(path.join(this.dataDir, "audit"));
     this.reloadSkills();
     for (const [id, cfg] of Object.entries(template.providers)) {
+      // ENCLAVE_<PROVIDER>_BASE_URL overrides the template, e.g. ENCLAVE_ENCLAVE_OS_BASE_URL.
+      const envKey = (k: string) => process.env[`ENCLAVE_${id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_${k}`] || undefined;
       const apiKey =
         opts.keys?.[id] ?? (cfg.apiKeyEnv ? opts.keys?.[cfg.apiKeyEnv] ?? process.env[cfg.apiKeyEnv] : undefined) ?? cfg.apiKey;
       this.providers.set(
         id,
         cfg.type === "anthropic"
-          ? new AnthropicProvider(id, { apiKey, baseURL: cfg.baseURL, effort: cfg.effort, fallbacks: cfg.fallbacks })
-          : new OpenAICompatProvider(id, { apiKey, baseURL: cfg.baseURL, headers: cfg.headers }),
+          ? new AnthropicProvider(id, { apiKey, baseURL: envKey("BASE_URL") ?? cfg.baseURL, effort: cfg.effort, fallbacks: cfg.fallbacks })
+          : new OpenAICompatProvider(id, { apiKey, baseURL: envKey("BASE_URL") ?? cfg.baseURL, headers: providerHeaders(id, cfg.headers) }),
       );
     }
     for (const [name, policy] of Object.entries(template.tools)) {
@@ -297,4 +299,13 @@ export class Harness {
     opts.emit({ type: "approval_required", id: c.id, name: c.name, input: c.input });
     return opts.approve(c);
   }
+}
+
+/** Headers for a provider; the Enclave OS gateway's agent name and data class can be set per run from the environment. */
+export function providerHeaders(id: string, base?: Record<string, string>): Record<string, string> | undefined {
+  if (id !== "enclave-os") return base;
+  const h = { ...base };
+  if (process.env.ENCLAVE_AGENT) h["X-Enclave-Agent"] = process.env.ENCLAVE_AGENT;
+  if (process.env.ENCLAVE_DATA_CLASS) h["X-Enclave-Data-Class"] = process.env.ENCLAVE_DATA_CLASS;
+  return h;
 }
