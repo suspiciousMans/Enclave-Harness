@@ -8,6 +8,8 @@ on:
 
 jobs:
   build:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +52,68 @@ jobs:
       - name: Build desktop app
         working-directory: apps/desktop
         run: npx tauri build --target ${{ matrix.target }}
+      - name: Smoke test CLI binary (agent loop, tools, approvals, templates, engine API)
+        if: matrix.target != 'x86_64-apple-darwin'
+        shell: bash
+        run: node scripts/smoke.mjs apps/desktop/src-tauri/binaries/enclave-engine-${{ matrix.target }}$([ "$RUNNER_OS" = Windows ] && echo .exe)
+      - name: Smoke test installed desktop app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y -q xvfb imagemagick
+          sudo apt-get install -y ./apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
+          BIN=$(dpkg -L enclave | grep '^/usr/bin/' | head -1); echo "binary: $BIN"
+          mkdir -p verify
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c "WEBKIT_DISABLE_DMABUF_RENDERER=1 $BIN > verify/app.log 2>&1 & sleep 20; import -window root verify/desktop-linux.png; pgrep -fl enclave-engine | tee verify/engine.txt"
+          test -s verify/engine.txt
+      - name: Smoke test installed desktop app (macOS)
+        if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin'
+        run: |
+          DMG=$(ls apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg | head -1)
+          hdiutil attach "$DMG" -mountpoint /Volumes/Enclave -nobrowse
+          cp -R /Volumes/Enclave/Enclave.app /Applications/
+          hdiutil detach /Volumes/Enclave
+          codesign -dv /Applications/Enclave.app 2>&1 | head -3 || true
+          open /Applications/Enclave.app
+          sleep 20
+          mkdir -p verify
+          screencapture -x verify/desktop-macos.png || true
+          pgrep -fl enclave-engine | tee verify/engine.txt
+          test -s verify/engine.txt
+      - name: Smoke test installed desktop app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Enclave", "$env:ProgramFiles\Enclave" -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'uninstall|engine' } | Select-Object -First 1
+          Write-Host "app: $($exe.FullName)"
+          Start-Process $exe.FullName
+          Start-Sleep 20
+          New-Item -ItemType Directory -Force verify | Out-Null
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $bmp.Save("verify/desktop-windows.png")
+          $p = Get-Process | Where-Object { $_.ProcessName -like 'enclave-engine*' }
+          $p | Format-Table ProcessName, Id | Out-String | Tee-Object verify/engine.txt
+          if (-not $p) { throw "engine sidecar not running" }
+      - name: Publish verification results to verify/<target> branch
+        if: always() && github.event_name == 'push' && hashFiles('verify/**') != ''
+        shell: bash
+        run: |
+          cd verify
+          git init -q -b v
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A && git commit -qm "Verification for ${GITHUB_SHA::7} on ${{ matrix.target }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" v:refs/heads/verify/${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verify-${{ matrix.target }}
+          path: verify
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: enclave-${{ matrix.target }}
