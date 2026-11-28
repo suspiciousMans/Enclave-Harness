@@ -80,6 +80,8 @@ test("search_files globs and greps", async () => {
   const files = await searchFiles.run({ glob: "**/*.md" }, { workspace: ws });
   assert.equal(files.split("\n").sort().join(","), "notes/a.md,notes/old/b.md");
   assert.equal(await searchFiles.run({ glob: "*.md", pattern: "budget" }, { workspace: ws }), "notes/a.md:1: budget due Friday");
+  // Paths stay workspace-relative when searching a subfolder, so read_file can use them as is.
+  assert.equal((await searchFiles.run({ path: "notes", glob: "*.md" }, { workspace: ws })).split("\n").sort().join(","), "notes/a.md,notes/old/b.md");
 });
 
 test("memory and audit log", () => {

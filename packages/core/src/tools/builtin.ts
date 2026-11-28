@@ -208,7 +208,10 @@ export const searchFiles: Tool = {
     await walk(base, "", files, 20_000);
     const g = globToRegExp(String(input.glob || "**/*"));
     const matched = files.filter((f) => g.test(f) || (!String(input.glob ?? "").includes("/") && g.test(path.posix.basename(f))));
-    if (!input.pattern) return matched.slice(0, 500).join("\n") + (matched.length > 500 ? `\n… ${matched.length - 500} more` : "") || "No files matched.";
+    // Report paths relative to the workspace, so they can be passed straight to read_file.
+    const prefix = path.relative(path.resolve(ctx.workspace), base).split(path.sep).join("/");
+    const show = (f: string) => (prefix ? `${prefix}/${f}` : f);
+    if (!input.pattern) return matched.slice(0, 500).map(show).join("\n") + (matched.length > 500 ? `\n… ${matched.length - 500} more` : "") || "No files matched.";
     const re = new RegExp(String(input.pattern), "i");
     const hits: string[] = [];
     for (const f of matched) {
@@ -219,7 +222,7 @@ export const searchFiles: Tool = {
       const text = await fs.readFile(full, "utf8").catch(() => "");
       if (text.includes("\u0000")) continue;
       text.split(/\r?\n/).forEach((line, i) => {
-        if (hits.length < 300 && re.test(line)) hits.push(`${f}:${i + 1}: ${line.trim().slice(0, 240)}`);
+        if (hits.length < 300 && re.test(line)) hits.push(`${show(f)}:${i + 1}: ${line.trim().slice(0, 240)}`);
       });
     }
     return hits.length ? hits.join("\n") : "No matches.";
