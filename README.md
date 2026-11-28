@@ -1,0 +1,81 @@
+# Enclave Harness
+
+An agent harness for local models and provider APIs, with a **CLI** and a **desktop app** for macOS, Windows and Linux. Every client deployment is a **template**: a folder that sets the assistant's branding, prompt, models, tools, MCP connectors, skills and approval rules. No code changes per client.
+
+```
+templates/<client>/   harness.yaml · prompts/ · skills/ · assets/
+packages/core         agent loop, providers, tools, MCP, approvals, sessions, local API server
+packages/cli          `enclave` command (chat, run, serve, templates, models)
+apps/desktop          Tauri + React desktop app (launches the engine as a sidecar)
+```
+
+## Quick start
+
+```bash
+npm install
+npm run build -w @enclave/core && npm run build -w @enclave/cli
+export ANTHROPIC_API_KEY=...        # or: node packages/cli/dist/index.js config set-key ANTHROPIC_API_KEY ...
+node packages/cli/dist/index.js     # interactive chat
+node packages/cli/dist/index.js -m ollama/llama3.3     # local model via Ollama
+node packages/cli/dist/index.js run "summarize the files here" --yes
+```
+
+### Desktop app
+
+Needs Rust, Bun and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+
+```bash
+npm run engine:compile      # builds the engine sidecar for this machine
+npm run desktop:dev         # dev window with hot reload
+cd apps/desktop && npx tauri build   # installer (.dmg / .msi / .AppImage / .deb)
+```
+
+For UI work in a browser: `enclave serve` in one terminal, `npm run dev -w @enclave/desktop` in another, then open http://localhost:1420.
+
+## Models
+
+| Provider id | What | Config |
+|---|---|---|
+| `anthropic` | Claude (native API, adaptive thinking, refusal fallbacks) | `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI | `OPENAI_API_KEY` |
+| `openrouter` | Any OpenRouter model | `OPENROUTER_API_KEY` |
+| `ollama`, `lmstudio`, `llamacpp` | Local models over the OpenAI-compatible API | none |
+| `enclave-os` | Enclave OS gateway (keys held by the OS, data-class policy) | none |
+
+Any other OpenAI-compatible endpoint (vLLM, Groq, Gemini's OpenAI endpoint…) is one provider entry with `type: openai` and a `baseURL`.
+
+## Templates
+
+A client template extends the base and overrides only what differs:
+
+```yaml
+id: acme
+extends: default
+brand: { productName: Acme Assist, accent: "#3b82f6" }
+system: prompts/system.md
+skills: skills
+models:
+  - { id: local/default, provider: enclave-os, label: On-box model, local: true }
+defaultModel: local/default
+tools:
+  run_shell: deny        # allow | ask | deny
+mcp:
+  crm: { url: https://crm.internal/mcp, policy: ask }
+```
+
+- `enclave templates new acme --from default` scaffolds one into your user templates folder.
+- `node scripts/build-client.mjs acme` builds a branded desktop app that opens straight into that template.
+- Skills are Markdown files with `name` and `description` frontmatter; the model loads them on demand.
+- API keys never go in templates: use env vars or `enclave config set-key`.
+
+## Tools and approvals
+
+Built-ins: `read_file`, `write_file`, `list_dir`, `run_shell` (bash or PowerShell), `fetch_url`, plus `load_skill` and every tool from configured MCP servers (stdio or HTTP). File and shell tools are confined to the workspace folder. Tools set to `ask` pause for approval: a y/n prompt in the CLI, an Allow/Deny card in the app.
+
+## Engine API
+
+`enclave serve` exposes a local HTTP + SSE API (the desktop app uses it): `GET /api/info`, `GET|POST /api/sessions`, `POST /api/sessions/:id/messages` (streams agent events), `POST /api/approvals/:callId`, `POST /api/sessions/:id/stop`, `GET|PUT /api/config`, `GET|POST /api/templates`. Pass `--token` to require a bearer token.
+
+## Enclave OS
+
+On an Enclave OS box, point models at the `enclave-os` provider (`http://127.0.0.1:8088/v1`). The gateway holds provider keys and enforces data class via `X-Enclave-Data-Class`; a denied call returns 403 `enclave_policy`. Connectors ship as MCP servers.

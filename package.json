@@ -1,0 +1,23 @@
+{
+  "name": "enclave-harness",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @enclave/core && npm run build -w @enclave/cli && npm run build -w @enclave/desktop",
+    "typecheck": "tsc -b packages/core packages/cli",
+    "test": "npm test -w @enclave/core",
+    "enclave": "node packages/cli/dist/index.js",
+    "engine:compile": "npm run compile -w @enclave/cli",
+    "desktop:dev": "npm run tauri -w @enclave/desktop -- dev"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.9.3",
+    "yaml": "^2.9.1"
+  }
+}

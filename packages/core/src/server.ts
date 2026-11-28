@@ -1,0 +1,206 @@
+import fs from "node:fs";
+import http from "node:http";
+import { Harness } from "./harness.js";
+import { readConfig, writeConfig, type UserConfig } from "./config.js";
+import { appDataDir, sessionsDir, userTemplatesDir } from "./paths.js";
+import { SessionStore, titleFrom } from "./sessions.js";
+import { listTemplates, loadTemplate } from "./template.js";
+import type { AgentEvent } from "./types.js";
+
+export interface ServerOptions {
+  port: number;
+  host?: string;
+  /** Required as `Authorization: Bearer <token>` when set. The desktop app passes a random one. */
+  token?: string;
+  templatePaths: string[];
+  template?: string;
+  workspace?: string;
+  dataDir?: string;
+}
+
+/**
+ * Local HTTP + Server-Sent Events API over the harness. The desktop GUI talks to this,
+ * and it is the same surface a remote or Enclave OS deployment can expose.
+ */
+export async function startServer(opts: ServerOptions) {
+  const base = opts.dataDir ?? appDataDir();
+  const store = new SessionStore(sessionsDir(base));
+  let cfg: UserConfig = readConfig(base);
+  const searchPaths = () => [...(cfg.templatePaths ?? []), userTemplatesDir(base), ...opts.templatePaths];
+
+  let harness: Harness | undefined;
+  const loadHarness = async (ref: string) => {
+    await harness?.close();
+    harness = await Harness.create(loadTemplate(ref, searchPaths()), { workspace: opts.workspace ?? cfg.workspace, keys: cfg.keys });
+    return harness;
+  };
+  await loadHarness(opts.template ?? cfg.defaultTemplate ?? "default");
+
+  const pendingApprovals = new Map<string, (ok: boolean) => void>();
+  const running = new Map<string, AbortController>();
+
+  const info = () => {
+    const h = harness!;
+    const t = h.template;
+    return {
+      template: { id: t.id, name: t.name, description: t.description, brand: { ...t.brand, logo: t.brand.logo ? "/api/logo" : undefined } },
+      models: t.models.map((m) => ({ ...m, ref: `${m.provider}/${m.id}` })),
+      defaultModel: `${h.model().provider}/${h.model().id}`,
+      tools: [...h.tools.values()].map((x) => ({ name: x.spec.name, description: x.spec.description, policy: x.policy })),
+      skills: h.skills.map((s) => ({ name: s.name, description: s.description })),
+      mcpErrors: h.mcpErrors,
+      workspace: h.workspace,
+      platform: process.platform,
+    };
+  };
+
+  const server = http.createServer(async (req, res) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    if (req.method === "OPTIONS") return void res.writeHead(204).end();
+    const url = new URL(req.url ?? "/", "http://localhost");
+    // <img> tags cannot send headers, so the logo also accepts the token as ?t=.
+    const authed = req.headers.authorization === `Bearer ${opts.token}` || (url.pathname === "/api/logo" && url.searchParams.get("t") === opts.token);
+    if (opts.token && !authed) return send(res, 401, { error: "unauthorized" });
+
+    const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
+    try {
+      if (parts[0] !== "api") return send(res, 404, { error: "not found" });
+      const [, a, b, c] = parts;
+
+      if (a === "health") return send(res, 200, { ok: true });
+      if (a === "info" && req.method === "GET") return send(res, 200, info());
+      if (a === "logo" && req.method === "GET") {
+        const logo = harness!.template.brand.logo;
+        if (!logo || !fs.existsSync(logo)) return send(res, 404, { error: "no logo" });
+        const type = logo.endsWith(".svg") ? "image/svg+xml" : logo.endsWith(".png") ? "image/png" : "application/octet-stream";
+        res.writeHead(200, { "content-type": type });
+        return void res.end(fs.readFileSync(logo));
+      }
+
+      if (a === "templates" && req.method === "GET") return send(res, 200, listTemplates(searchPaths()));
+      if (a === "templates" && req.method === "POST") {
+        const { id } = await body(req);
+        await loadHarness(id);
+        cfg = { ...cfg, defaultTemplate: id };
+        writeConfig(cfg, base);
+        return send(res, 200, info());
+      }
+
+      if (a === "config" && req.method === "GET") {
+        const masked = Object.fromEntries(Object.entries(cfg.keys ?? {}).map(([k, v]) => [k, v ? `…${v.slice(-4)}` : ""]));
+        return send(res, 200, { ...cfg, keys: masked });
+      }
+      if (a === "config" && req.method === "PUT") {
+        const next = (await body(req)) as UserConfig;
+        const keys = { ...(cfg.keys ?? {}) };
+        for (const [k, v] of Object.entries(next.keys ?? {})) {
+          if (v === "") delete keys[k];
+          else if (!v.startsWith("…")) keys[k] = v;
+        }
+        cfg = { ...cfg, ...next, keys };
+        writeConfig(cfg, base);
+        await loadHarness(harness!.template.id);
+        return send(res, 200, { ok: true });
+      }
+
+      if (a === "approvals" && b && req.method === "POST") {
+        const { approve } = await body(req);
+        const fn = pendingApprovals.get(b);
+        if (!fn) return send(res, 404, { error: "no pending approval" });
+        pendingApprovals.delete(b);
+        fn(!!approve);
+        return send(res, 200, { ok: true });
+      }
+
+      if (a === "sessions") {
+        if (!b && req.method === "GET") return send(res, 200, store.list());
+        if (!b && req.method === "POST") {
+          const { model } = await body(req);
+          return send(res, 200, store.create(harness!.template.id, model ?? info().defaultModel));
+        }
+        const s = b ? store.get(b) : undefined;
+        if (!s) return send(res, 404, { error: "session not found" });
+        if (!c && req.method === "GET") return send(res, 200, s);
+        if (!c && req.method === "DELETE") return store.delete(s.id), send(res, 200, { ok: true });
+        if (!c && req.method === "PUT") {
+          const { title } = await body(req);
+          if (typeof title === "string") s.title = title;
+          store.save(s);
+          return send(res, 200, s);
+        }
+        if (c === "stop" && req.method === "POST") {
+          running.get(s.id)?.abort();
+          return send(res, 200, { ok: true });
+        }
+        if (c === "messages" && req.method === "POST") {
+          const { text, model } = await body(req);
+          if (running.has(s.id)) return send(res, 409, { error: "already running" });
+          if (model) s.model = model;
+          if (!s.messages.length) s.title = titleFrom(text);
+          s.messages.push({ role: "user", content: [{ type: "text", text }] });
+          store.save(s);
+
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+          const emit = (e: AgentEvent | { type: "session"; session: unknown }) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+          emit({ type: "session", session: { id: s.id, title: s.title } });
+          const ac = new AbortController();
+          running.set(s.id, ac);
+          req.on("close", () => {
+            if (!res.writableEnded) ac.abort();
+          });
+          try {
+            await harness!.run(s.messages, {
+              model: s.model,
+              signal: ac.signal,
+              emit: (e) => {
+                emit(e);
+                if (e.type === "message") store.save(s);
+              },
+              approve: (call) =>
+                new Promise<boolean>((resolve) => {
+                  pendingApprovals.set(call.id, resolve);
+                  ac.signal.addEventListener("abort", () => resolve(false), { once: true });
+                }),
+            });
+          } catch (e) {
+            emit({ type: "error", error: ac.signal.aborted ? "Stopped" : (e as Error).message });
+          } finally {
+            running.delete(s.id);
+            store.save(s);
+            res.end();
+          }
+          return;
+        }
+      }
+      return send(res, 404, { error: "not found" });
+    } catch (e) {
+      if (!res.headersSent) send(res, 500, { error: (e as Error).message });
+      else res.end();
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(opts.port, opts.host ?? "127.0.0.1", resolve));
+  const addr = server.address();
+  const port = typeof addr === "object" && addr ? addr.port : opts.port;
+  return {
+    port,
+    close: async () => {
+      await harness?.close();
+      await new Promise((r) => server.close(r));
+    },
+  };
+}
+
+function send(res: http.ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(data));
+}
+
+async function body(req: http.IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  return raw ? JSON.parse(raw) : {};
+}

@@ -1,0 +1,28 @@
+# Example client solution. Copy with: enclave templates new <client-id> --from default
+id: client-example
+name: Acme Operations Assistant
+description: Example client build — shows overriding brand, models, tools and skills.
+extends: default
+
+brand:
+  productName: Acme Assist
+  tagline: Operations assistant for Acme staff
+  accent: "#3b82f6"
+  greeting: What do you need done?
+  suggestions:
+    - Prepare this week's status report
+    - Check the intake folder for new requests
+
+system: prompts/system.md
+skills: skills
+
+# Keep this client local-first: only on-box models, plus one cloud model for hard tasks.
+models:
+  - { id: local/default, provider: enclave-os, label: On-box model, local: true }
+  - { id: llama3.3, provider: ollama, label: Llama 3.3 (dev laptop), local: true }
+  - { id: claude-opus-5-5, provider: anthropic, label: Claude Opus 5.5 (cloud) }
+defaultModel: llama3.3
+
+tools:
+  run_shell: deny
+  fetch_url: ask

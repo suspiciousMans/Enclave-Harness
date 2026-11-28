@@ -1,0 +1,205 @@
+import fs from "node:fs";
+import path from "node:path";
+import YAML from "yaml";
+
+/**
+ * A template is a folder with a harness.yaml. It defines everything that differs
+ * between client deployments: branding, prompt, models, tools, MCP connectors, skills.
+ * Templates can `extends` another template and override only what changes.
+ */
+
+export type ToolPolicy = "allow" | "ask" | "deny";
+
+export interface ProviderConfig {
+  type: "anthropic" | "openai";
+  baseURL?: string;
+  apiKey?: string;
+  /** Read the key from this env var (preferred: keys never live in templates). */
+  apiKeyEnv?: string;
+  headers?: Record<string, string>;
+  effort?: string;
+  fallbacks?: boolean;
+}
+
+export interface ModelConfig {
+  id: string;
+  provider: string;
+  label?: string;
+  local?: boolean;
+  maxTokens?: number;
+}
+
+export interface McpServerConfig {
+  /** stdio server */
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  /** Streamable HTTP server */
+  url?: string;
+  headers?: Record<string, string>;
+  policy?: ToolPolicy;
+  /** Per-tool override, e.g. { delete_record: deny } */
+  tools?: Record<string, ToolPolicy>;
+}
+
+export interface Brand {
+  productName: string;
+  tagline?: string;
+  accent?: string;
+  logo?: string;
+  greeting?: string;
+  suggestions?: string[];
+}
+
+export interface HarnessTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  extends?: string;
+  brand: Brand;
+  /** Inline prompt, or a path to a .md file relative to the template folder. */
+  system: string;
+  providers: Record<string, ProviderConfig>;
+  models: ModelConfig[];
+  defaultModel: string;
+  tools: Record<string, ToolPolicy>;
+  mcp: Record<string, McpServerConfig>;
+  /** Folder of skill .md files (frontmatter: name, description). */
+  skills?: string;
+  /** Folder the file and shell tools are confined to. Defaults to the current directory. */
+  workspace?: string;
+  maxTurns?: number;
+  /** Absolute folder the template was loaded from (set by the loader). */
+  dir: string;
+}
+
+export interface Skill {
+  name: string;
+  description: string;
+  body: string;
+  file: string;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+export function deepMerge<T>(base: T, over: unknown): T {
+  if (!isObj(base) || !isObj(over)) return (over === undefined ? base : over) as T;
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = k in out ? deepMerge(out[k], v) : v;
+  return out as T;
+}
+
+function resolveTemplateDir(ref: string, searchPaths: string[], fromDir?: string): string {
+  const candidates = [
+    ...(fromDir ? [path.resolve(fromDir, ref)] : []),
+    path.resolve(ref),
+    ...searchPaths.map((p) => path.join(p, ref)),
+  ];
+  for (const c of candidates) if (fs.existsSync(path.join(c, "harness.yaml"))) return c;
+  throw new Error(`Template not found: ${ref} (looked in ${candidates.join(", ")})`);
+}
+
+function readRaw(dir: string, searchPaths: string[], seen = new Set<string>()): Record<string, unknown> {
+  if (seen.has(dir)) throw new Error(`Template extends cycle at ${dir}`);
+  seen.add(dir);
+  const raw = YAML.parse(fs.readFileSync(path.join(dir, "harness.yaml"), "utf8")) ?? {};
+  // Path-like fields resolve relative to the template that declared them.
+  for (const key of ["system", "skills", "workspace"]) {
+    const v = raw[key];
+    if (typeof v === "string" && (key !== "system" || v.endsWith(".md"))) raw[key] = path.resolve(dir, v);
+  }
+  if (isObj(raw.brand) && typeof raw.brand.logo === "string") raw.brand.logo = path.resolve(dir, raw.brand.logo);
+  if (typeof raw.extends === "string") {
+    const parentDir = resolveTemplateDir(raw.extends, searchPaths, path.dirname(dir));
+    const parent = readRaw(parentDir, searchPaths, seen);
+    // Lists (models) replace rather than merge, so a child can narrow them.
+    return deepMerge(parent, raw);
+  }
+  return raw;
+}
+
+export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTemplate {
+  const dir = resolveTemplateDir(ref, searchPaths);
+  const raw = readRaw(dir, searchPaths) as Partial<HarnessTemplate>;
+  const t: HarnessTemplate = {
+    id: raw.id ?? path.basename(dir),
+    name: raw.name ?? path.basename(dir),
+    description: raw.description,
+    extends: raw.extends,
+    brand: { productName: "Enclave", ...(raw.brand ?? {}) },
+    system: raw.system ?? "",
+    providers: raw.providers ?? {},
+    models: raw.models ?? [],
+    defaultModel: raw.defaultModel ?? raw.models?.[0]?.id ?? "",
+    tools: raw.tools ?? {},
+    mcp: raw.mcp ?? {},
+    skills: raw.skills,
+    workspace: raw.workspace,
+    maxTurns: raw.maxTurns ?? 50,
+    dir,
+  };
+  if (t.system.endsWith(".md") && fs.existsSync(t.system)) t.system = fs.readFileSync(t.system, "utf8");
+  return t;
+}
+
+export function listTemplates(searchPaths: string[]): { id: string; name: string; description?: string; dir: string }[] {
+  const out: { id: string; name: string; description?: string; dir: string }[] = [];
+  const seen = new Set<string>();
+  for (const sp of searchPaths) {
+    if (!fs.existsSync(sp)) continue;
+    for (const entry of fs.readdirSync(sp)) {
+      const dir = path.join(sp, entry);
+      const file = path.join(dir, "harness.yaml");
+      if (!fs.existsSync(file) || seen.has(entry)) continue;
+      seen.add(entry);
+      const raw = YAML.parse(fs.readFileSync(file, "utf8")) ?? {};
+      out.push({ id: raw.id ?? entry, name: raw.name ?? entry, description: raw.description, dir });
+    }
+  }
+  return out;
+}
+
+export function loadSkills(dir?: string): Skill[] {
+  if (!dir || !fs.existsSync(dir)) return [];
+  const skills: Skill[] = [];
+  for (const entry of fs.readdirSync(dir)) {
+    let file = path.join(dir, entry);
+    if (fs.statSync(file).isDirectory()) file = path.join(file, "SKILL.md");
+    if (!file.endsWith(".md") || !fs.existsSync(file)) continue;
+    const text = fs.readFileSync(file, "utf8");
+    const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+    const meta = m ? YAML.parse(m[1]) ?? {} : {};
+    skills.push({
+      name: meta.name ?? path.basename(entry, ".md"),
+      description: meta.description ?? "",
+      body: m ? m[2] : text,
+      file,
+    });
+  }
+  return skills;
+}
+
+/** Copy a template folder to start a new client solution that extends it. */
+export function scaffoldTemplate(baseRef: string, newId: string, destRoot: string, searchPaths: string[]): string {
+  const base = loadTemplate(baseRef, searchPaths);
+  const dest = path.join(destRoot, newId);
+  if (fs.existsSync(dest)) throw new Error(`${dest} already exists`);
+  fs.mkdirSync(path.join(dest, "skills"), { recursive: true });
+  fs.mkdirSync(path.join(dest, "prompts"), { recursive: true });
+  const yaml = {
+    id: newId,
+    name: newId,
+    description: `Client solution based on ${base.id}`,
+    extends: path.relative(dest, base.dir).split(path.sep).join("/"),
+    brand: { productName: newId },
+    system: "prompts/system.md",
+    skills: "skills",
+  };
+  fs.writeFileSync(path.join(dest, "harness.yaml"), YAML.stringify(yaml));
+  fs.writeFileSync(path.join(dest, "prompts", "system.md"), base.system);
+  fs.writeFileSync(
+    path.join(dest, "skills", "example.md"),
+    "---\nname: example\ndescription: Example skill. Replace with a client workflow.\n---\n\nSteps the assistant follows when this skill applies.\n",
+  );
+  return dest;
+}

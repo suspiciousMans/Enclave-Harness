@@ -1,0 +1,61 @@
+/** Provider-neutral conversation model shared by every provider, the CLI and the GUI. */
+
+export type TextPart = { type: "text"; text: string };
+export type ToolCallPart = { type: "tool_call"; id: string; name: string; input: Record<string, unknown> };
+export type ToolResultPart = { type: "tool_result"; id: string; content: string; isError?: boolean };
+export type Part = TextPart | ToolCallPart | ToolResultPart;
+
+export interface Message {
+  role: "user" | "assistant";
+  content: Part[];
+  /**
+   * Provider-native content for assistant turns (e.g. Anthropic thinking blocks),
+   * replayed unchanged when the same provider continues the conversation.
+   */
+  native?: { provider: string; model: string; content: unknown };
+}
+
+export interface ToolSpec {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+}
+
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "refusal" | "error";
+
+export interface ModelTurn {
+  message: Message;
+  stopReason: StopReason;
+  usage?: { inputTokens?: number; outputTokens?: number };
+}
+
+/** Events streamed from a provider while it generates one turn. */
+export type StreamEvent = { type: "text_delta"; text: string } | { type: "thinking_delta"; text: string };
+
+export interface GenerateRequest {
+  model: string;
+  system: string;
+  messages: Message[];
+  tools: ToolSpec[];
+  maxTokens?: number;
+  signal?: AbortSignal;
+  onEvent?: (e: StreamEvent) => void;
+}
+
+export interface Provider {
+  readonly id: string;
+  generate(req: GenerateRequest): Promise<ModelTurn>;
+  listModels?(): Promise<string[]>;
+}
+
+/** Events the agent loop emits to the CLI/GUI. */
+export type AgentEvent =
+  | { type: "turn_start" }
+  | { type: "text_delta"; text: string }
+  | { type: "thinking_delta"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
+  | { type: "message"; message: Message }
+  | { type: "done"; stopReason: StopReason }
+  | { type: "error"; error: string };

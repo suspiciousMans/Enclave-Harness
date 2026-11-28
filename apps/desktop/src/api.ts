@@ -1,0 +1,132 @@
+// Client for the local Enclave engine (packages/core/src/server.ts).
+
+export type Part =
+  | { type: "text"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; id: string; content: string; isError?: boolean };
+export interface Message {
+  role: "user" | "assistant";
+  content: Part[];
+}
+export interface SessionSummary {
+  id: string;
+  title: string;
+  template: string;
+  model: string;
+  updatedAt: string;
+}
+export interface Session extends SessionSummary {
+  messages: Message[];
+}
+export interface ModelInfo {
+  id: string;
+  provider: string;
+  label?: string;
+  local?: boolean;
+  ref: string;
+}
+export interface Info {
+  template: {
+    id: string;
+    name: string;
+    description?: string;
+    brand: { productName: string; tagline?: string; accent?: string; logo?: string; greeting?: string; suggestions?: string[] };
+  };
+  models: ModelInfo[];
+  defaultModel: string;
+  tools: { name: string; description: string; policy: string }[];
+  skills: { name: string; description: string }[];
+  mcpErrors: Record<string, string>;
+  workspace: string;
+  platform: string;
+}
+export interface Config {
+  defaultTemplate?: string;
+  workspace?: string;
+  keys?: Record<string, string>;
+}
+export type AgentEvent =
+  | { type: "session"; session: { id: string; title: string } }
+  | { type: "turn_start" }
+  | { type: "text_delta"; text: string }
+  | { type: "thinking_delta"; text: string }
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
+  | { type: "message"; message: Message }
+  | { type: "done"; stopReason: string }
+  | { type: "error"; error: string };
+
+let base = "";
+let token = "";
+
+const inTauri = () => typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** In the desktop app, ask Rust for the sidecar engine's port and token. In a browser, use VITE_ENGINE_URL. */
+export async function connect(): Promise<void> {
+  if (inTauri()) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const [port, t] = await invoke<[number, string]>("engine_info");
+    base = `http://127.0.0.1:${port}`;
+    token = t;
+  } else {
+    base = import.meta.env.VITE_ENGINE_URL ?? "http://127.0.0.1:4317";
+    token = import.meta.env.VITE_ENGINE_TOKEN ?? "";
+  }
+}
+
+export const assetUrl = (p: string) => `${base}${p}${token ? `?t=${encodeURIComponent(token)}` : ""}`;
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(base + path, {
+    method,
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+  return data as T;
+}
+
+export const api = {
+  info: () => req<Info>("GET", "/api/info"),
+  templates: () => req<{ id: string; name: string; description?: string }[]>("GET", "/api/templates"),
+  switchTemplate: (id: string) => req<Info>("POST", "/api/templates", { id }),
+  config: () => req<Config>("GET", "/api/config"),
+  saveConfig: (c: Config) => req<{ ok: true }>("PUT", "/api/config", c),
+  sessions: () => req<SessionSummary[]>("GET", "/api/sessions"),
+  session: (id: string) => req<Session>("GET", `/api/sessions/${id}`),
+  createSession: (model: string) => req<Session>("POST", "/api/sessions", { model }),
+  deleteSession: (id: string) => req<{ ok: true }>("DELETE", `/api/sessions/${id}`),
+  renameSession: (id: string, title: string) => req<Session>("PUT", `/api/sessions/${id}`, { title }),
+  stop: (id: string) => req<{ ok: true }>("POST", `/api/sessions/${id}/stop`),
+  approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
+
+  /** Send a message and stream agent events (SSE over fetch). */
+  async send(id: string, text: string, model: string, onEvent: (e: AgentEvent) => void): Promise<void> {
+    const res = await fetch(`${base}/api/sessions/${id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ text, model }),
+    });
+    if (!res.ok || !res.body) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error ?? `HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const line = chunk.split("\n").find((l) => l.startsWith("data: "));
+        if (line) onEvent(JSON.parse(line.slice(6)));
+      }
+    }
+  },
+};
