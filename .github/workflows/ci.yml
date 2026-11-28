@@ -76,7 +76,7 @@ jobs:
       - name: Collect files
         run: |
           mkdir -p dist
-          find artifacts -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} dist/ \;
+          find artifacts -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' \) ! -name 'linuxdeploy*' ! -name 'enclave-engine*' -exec cp {} dist/ \;
           for f in $(find artifacts -type f -name 'enclave-engine-*'); do
             b=$(basename "$f"); cp "$f" "dist/${b/enclave-engine/enclave-cli}"
           done
@@ -88,6 +88,10 @@ jobs:
           prerelease: true
           target_commitish: ${{ github.sha }}
           body: |
-            Unsigned test build from main. macOS: right-click the app and choose Open the first time. Windows: choose More info, then Run anyway.
+            Unsigned test build from main.
+            - macOS: open the .dmg and drag Enclave to Applications. If macOS says the app is damaged or can't be opened, run `xattr -cr /Applications/Enclave.app` in Terminal once.
+            - Windows: run the setup .exe; on the SmartScreen warning choose More info, then Run anyway.
+            - Linux: the .deb, or `chmod +x` the .AppImage and run it.
+            Local models: install Ollama and run `ollama pull llama3.3` (or pick a cloud model and add a key in Settings).
             `enclave-cli-*` files are the standalone CLI for each platform.
           files: dist/*
