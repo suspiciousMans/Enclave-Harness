@@ -28,6 +28,7 @@ const overrides = {
 const cfgPath = path.join(root, "apps/desktop/src-tauri", `tauri.${slug}.conf.json`);
 fs.writeFileSync(cfgPath, JSON.stringify(overrides, null, 2));
 
+execSync("npx tsc -b packages/core packages/cli", { cwd: root, stdio: "inherit" });
 execSync("npm run engine:compile", { cwd: root, stdio: "inherit" });
 execSync(`npx tauri build --config ${JSON.stringify(cfgPath)} ${process.argv.slice(3).join(" ")}`, {
   cwd: path.join(root, "apps/desktop"),
