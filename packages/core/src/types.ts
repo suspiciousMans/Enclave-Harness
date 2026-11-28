@@ -1,6 +1,7 @@
 /** Provider-neutral conversation model shared by every provider, the CLI and the GUI. */
 
-export type TextPart = { type: "text"; text: string };
+/** `hidden` text goes to the model but not the transcript view (e.g. the instructions of a /skill command). */
+export type TextPart = { type: "text"; text: string; hidden?: boolean; skill?: string };
 export type ToolCallPart = { type: "tool_call"; id: string; name: string; input: Record<string, unknown> };
 export type ToolResultPart = { type: "tool_result"; id: string; content: string; isError?: boolean };
 export type Part = TextPart | ToolCallPart | ToolResultPart;
@@ -57,5 +58,7 @@ export type AgentEvent =
   | { type: "approval_required"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
   | { type: "message"; message: Message }
+  | { type: "plan"; steps: { step: string; status: "pending" | "in_progress" | "done" }[] }
+  | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: StopReason }
   | { type: "error"; error: string };

@@ -24,12 +24,16 @@ const check = (name, ok, detail = "") => {
 };
 
 // ---- scripted model server ----
+let lastSkillSeen = "";
 const mock = http.createServer(async (req, res) => {
   let b = "";
   for await (const c of req) b += c;
   if (req.url.endsWith("/models")) return res.end(JSON.stringify({ object: "list", data: [{ id: "mock", object: "model" }] }));
   const body = JSON.parse(b);
   const tools = body.messages.filter((m) => m.role === "tool").length;
+  const firstUser = body.messages.find((m) => m.role === "user");
+  const skill = String(firstUser?.content ?? "").match(/ran the \/([a-z-]+) skill/);
+  if (skill) lastSkillSeen = skill[1];
   res.writeHead(200, { "content-type": "text/event-stream" });
   const send = (d) => res.write(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 0, model: "mock", choices: [d] })}\n\n`);
   const call = (id, name, args) => {
@@ -94,6 +98,49 @@ const run = (args, opts = {}) =>
   check("cli templates new scaffolds a working client template", r.code === 0 && r2.code === 0 && r2.out.includes("ollama/llama3.3"), r.out + r2.out);
 }
 
+{
+  const r = await run(["skills", "-t", tdir]);
+  check("cli skills lists template skills", r.code === 0 && r.out.includes("/create-skill") && r.out.includes("/meeting-actions"), r.out);
+  const n = await run(["skills", "new", "Weekly Close", "-d", "Close the books every Friday", "-t", tdir]);
+  const r2 = await run(["skills", "-t", tdir]);
+  check("cli skills new creates a user skill", n.code === 0 && r2.out.includes("/weekly-close"), n.out + r2.out);
+  const d = await run(["skills", "disable", "weekly-close", "-t", tdir]);
+  check("cli skills disable", d.code === 0 && d.out.includes("off"), d.out);
+}
+{
+  fs.rmSync(path.join(ws, "out"), { recursive: true, force: true });
+  const r = await run(["run", "-t", tdir, "-w", ws, "--yes", "/meeting-actions from input.txt"]);
+  check("cli run with a /skill command", r.code === 0 && r.out.includes("DONE shell said: ok") && lastSkillSeen === "meeting-actions", r.out + " skill seen: " + lastSkillSeen);
+  const log = await run(["log", "--json", "-t", tdir]);
+  let entries = [];
+  try {
+    entries = JSON.parse(log.out);
+  } catch {}
+  check(
+    "cli audit log records tool calls and approvals",
+    entries.some((e) => e.tool === "run_shell" && e.decision === "approved" && e.ok) && entries.some((e) => e.tool === "read_file" && e.decision === "auto"),
+    log.out.slice(0, 800),
+  );
+  await run(["memory", "add", "Fiscal year ends in June", "-t", tdir]);
+  const m = await run(["memory", "-t", tdir]);
+  check("cli memory add and list", m.out.includes("Fiscal year ends in June"), m.out);
+}
+if (process.platform !== "win32") {
+  // Full-screen UI in a real pty: it should draw, take /exit and restore the terminal.
+  const cmdline = [...bin, "-t", tdir, "-w", ws].map((a) => `'${a}'`).join(" ");
+  const args = process.platform === "darwin" ? ["-q", "/dev/null", "sh", "-c", `stty cols 120 rows 32; ${cmdline}`] : ["-q", "-c", `stty cols 120 rows 32; ${cmdline}`, "/dev/null"];
+  const p = spawn("script", args, { env: { ...env, TERM: "xterm-256color" }, cwd: tmp });
+  let out = "";
+  p.stdout.on("data", (d) => (out += d));
+  await new Promise((r) => setTimeout(r, 2500));
+  p.stdin.write("/exit");
+  await new Promise((r) => setTimeout(r, 300));
+  p.stdin.write("\r");
+  const code = await Promise.race([new Promise((r) => p.on("close", r)), new Promise((r) => setTimeout(() => r("timeout"), 8000))]);
+  if (code === "timeout") p.kill();
+  check("tui draws, shows skills and exits on /exit", out.includes("E N C L A V E") && out.includes("/meeting-actions") && out.includes("Saved chat") && out.includes("\x1b[?1049l"), JSON.stringify(out.slice(-600)));
+}
+
 // ---- engine API ----
 {
   const token = "smoke-token";
@@ -145,6 +192,13 @@ const run = (args, opts = {}) =>
     check("engine SSE run with approvals", approvals === 2 && text.includes("DONE shell said: ok") && fs.existsSync(path.join(ws, "out", "result.txt")), JSON.stringify(events).slice(0, 2000));
     const saved = await (await fetch(`${base}/sessions/${s.id}`, { headers: h })).json();
     check("engine saves the session", saved.messages.length >= 8, String(saved.messages?.length));
+    const skills = await (await fetch(`${base}/skills`, { headers: h })).json();
+    check("engine lists skills with sources", skills.some((x) => x.name === "create-skill" && x.source === "template") && skills.some((x) => x.name === "weekly-close" && !x.enabled), JSON.stringify(skills).slice(0, 500));
+    await fetch(`${base}/skills/weekly-close`, { method: "PUT", headers: h, body: JSON.stringify({ enabled: true }) });
+    const one = await (await fetch(`${base}/skills/weekly-close`, { headers: h })).json();
+    check("engine toggles and reads a skill", one.enabled === true && one.source === "user", JSON.stringify(one));
+    const audit = await (await fetch(`${base}/audit?session=${s.id}`, { headers: h })).json();
+    check("engine audit log for the session", audit.length === 3 && audit.every((e) => e.session === s.id), JSON.stringify(audit).slice(0, 500));
   }
   p.kill();
 }

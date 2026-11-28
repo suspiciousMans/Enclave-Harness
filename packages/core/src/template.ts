@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
+export { loadSkills, type Skill } from "./skills.js";
 
 /**
  * A template is a folder with a harness.yaml. It defines everything that differs
@@ -73,12 +74,6 @@ export interface HarnessTemplate {
   dir: string;
 }
 
-export interface Skill {
-  name: string;
-  description: string;
-  body: string;
-  file: string;
-}
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -158,26 +153,6 @@ export function listTemplates(searchPaths: string[]): { id: string; name: string
     }
   }
   return out;
-}
-
-export function loadSkills(dir?: string): Skill[] {
-  if (!dir || !fs.existsSync(dir)) return [];
-  const skills: Skill[] = [];
-  for (const entry of fs.readdirSync(dir)) {
-    let file = path.join(dir, entry);
-    if (fs.statSync(file).isDirectory()) file = path.join(file, "SKILL.md");
-    if (!file.endsWith(".md") || !fs.existsSync(file)) continue;
-    const text = fs.readFileSync(file, "utf8");
-    const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-    const meta = m ? YAML.parse(m[1]) ?? {} : {};
-    skills.push({
-      name: meta.name ?? path.basename(entry, ".md"),
-      description: meta.description ?? "",
-      body: m ? m[2] : text,
-      file,
-    });
-  }
-  return skills;
 }
 
 /** Copy a template folder to start a new client solution that extends it. */

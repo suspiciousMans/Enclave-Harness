@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
+import { emitKeypressEvents } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
   Harness,
@@ -10,6 +11,8 @@ import {
   listTemplates,
   loadTemplate,
   readConfig,
+  createSkill,
+  deleteSkill,
   scaffoldTemplate,
   sessionsDir,
   startServer,
@@ -24,7 +27,7 @@ const VERSION = "0.1.0";
 
 // ---------- tiny arg parser ----------
 const argv = process.argv.slice(2);
-const BOOLEAN_FLAGS = new Set(["yes", "help", "version", "remote"]);
+const BOOLEAN_FLAGS = new Set(["yes", "help", "version", "remote", "json", "plain"]);
 const flags: Record<string, string | boolean> = {};
 const positional: string[] = [];
 for (let i = 0; i < argv.length; i++) {
@@ -36,7 +39,7 @@ for (let i = 0; i < argv.length; i++) {
     else if (argv[i + 1] && !argv[i + 1].startsWith("-")) flags[k] = argv[++i];
     else flags[k] = true;
   } else if (a.startsWith("-") && a.length === 2) {
-    const map: Record<string, string> = { t: "template", m: "model", w: "workspace", y: "yes", p: "port", h: "help", v: "version" };
+    const map: Record<string, string> = { t: "template", m: "model", w: "workspace", y: "yes", p: "port", h: "help", v: "version", d: "description", n: "limit" };
     const k = map[a[1]] ?? a[1];
     if (["yes", "help", "version"].includes(k)) flags[k] = true;
     else flags[k] = argv[++i];
@@ -44,10 +47,11 @@ for (let i = 0; i < argv.length; i++) {
 }
 const str = (k: string) => (typeof flags[k] === "string" ? (flags[k] as string) : undefined);
 
-// ---------- colors ----------
-const tty = process.stdout.isTTY && !process.env.NO_COLOR;
-const c = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
-const dim = c("2"), bold = c("1"), accent = c("38;5;173"), red = c("31"), green = c("32"), cyan = c("36");
+import * as ui from "./ui.js";
+import { runTui } from "./tui.js";
+const { bold, dim, red, green, amber, mute } = ui;
+const accent = ui.ink;
+const cyan = ui.blue;
 
 // ---------- template search paths ----------
 function templatePaths(): string[] {
@@ -64,25 +68,33 @@ function templatePaths(): string[] {
   ].filter((p) => fs.existsSync(p));
 }
 
-const HELP = `${bold("enclave")} ${dim(VERSION)} — agent harness for local models and provider APIs
+const HELP = `${bold("enclave")} ${dim(VERSION)}  agent harness for local models and provider APIs
 
-${bold("Usage")}
-  enclave [chat]                 Interactive chat (default)
-  enclave run "<prompt>"         Run one task and exit
-  enclave serve                  Start the local engine API (used by the desktop app)
-  enclave templates              List templates
-  enclave templates new <id>     Start a client solution from a template (--from default)
-  enclave models                 List models in the template (--remote to ask providers)
-  enclave sessions               List saved chats
-  enclave config set-key <name> <value>   Save an API key (e.g. ANTHROPIC_API_KEY)
-  enclave config path            Show the data folder
+${ui.label("usage")}
+  enclave [chat]                      Interactive chat (default)
+  enclave run "<prompt>"              Run one task and exit (/skill-name works here too)
+  enclave skills                      List skills (template, yours, workspace)
+  enclave skills show <name>          Print a skill
+  enclave skills new <name> -d "…"    Create a skill in your skills folder
+  enclave skills enable|disable <n>   Switch a skill on or off
+  enclave skills delete <name>        Delete one of your skills
+  enclave log [-n 50] [--json]        Audit log of every tool call
+  enclave memory [add <text>|clear]   What the assistant remembers
+  enclave serve                       Local engine API (used by the desktop app)
+  enclave templates                   List templates
+  enclave templates new <id>          Start a client solution (--from default)
+  enclave models [--remote]           List models (ask providers with --remote)
+  enclave sessions                    List saved chats
+  enclave config set-key <name> <v>   Save an API key (e.g. ANTHROPIC_API_KEY)
+  enclave config path                 Show the data folder
 
-${bold("Options")}
+${ui.label("options")}
   -t, --template <id|path>   Template to load (default: config or "default")
   -m, --model <ref>          Model id or provider/model (e.g. ollama/llama3.3)
   -w, --workspace <dir>      Folder the tools may read and write (default: cwd)
   -y, --yes                  Auto-approve tools that ask (run mode)
       --resume <id>          Continue a saved chat
+      --plain                Line-by-line chat instead of the full-screen UI
   -p, --port <n>             Port for serve (default 4317, 0 = random)
       --token <t>            Bearer token required by serve
 `;
@@ -136,7 +148,11 @@ async function main() {
   }
 
   const template = loadTemplate(templateRef, templatePaths());
-  const harness = await Harness.create(template, { workspace: str("workspace") ?? cfg.workspace, keys: cfg.keys });
+  const harness = await Harness.create(template, {
+    workspace: str("workspace") ?? cfg.workspace,
+    keys: cfg.keys,
+    disabledSkills: cfg.disabledSkills,
+  });
   for (const [name, err] of Object.entries(harness.mcpErrors)) console.error(red(`MCP ${name} failed: ${err}`));
 
   try {
@@ -164,6 +180,9 @@ async function main() {
       await runOnce(harness, prompt);
       return;
     }
+    if (cmd === "skills") return skillsCommand(harness);
+    if (cmd === "log") return logCommand(harness);
+    if (cmd === "memory") return memoryCommand(harness);
     if (cmd === "chat") return await chat(harness);
     throw new Error(`Unknown command: ${cmd}\n\n${HELP}`);
   } finally {
@@ -178,45 +197,93 @@ async function readStdin(): Promise<string> {
   return s.trim();
 }
 
+/** Streams agent events to the terminal in the Enclave style. Text is printed a line at a time so markdown can be styled. */
 function renderer() {
   let inThinking = false;
+  let lineBuf = "";
+  let spin: { stop(): void } | undefined = ui.spinner("thinking");
+  let tools = 0;
+  let inTok = 0;
+  let outTok = 0;
+  const started = Date.now();
+  const calls = new Map<string, number>();
+  const stopSpin = () => {
+    spin?.stop();
+    spin = undefined;
+  };
+  /** Print complete lines (or everything, at the end of a turn) with light markdown styling. */
+  const flushText = (all = false) => {
+    const parts = lineBuf.split("\n");
+    lineBuf = all ? "" : parts.pop()!;
+    if (parts.length) process.stdout.write(parts.map(ui.mdLine).join("\n") + "\n");
+  };
   return (e: AgentEvent) => {
     switch (e.type) {
+      case "turn_start":
+        if (!spin) spin = ui.spinner("thinking");
+        break;
       case "thinking_delta":
-        if (!inThinking) process.stdout.write(dim("\n∴ "));
+        stopSpin();
+        if (!inThinking) process.stdout.write(mute("\n" + ui.label("reasoning") + " "));
         inThinking = true;
         process.stdout.write(dim(e.text));
         break;
       case "text_delta":
+        stopSpin();
         if (inThinking) process.stdout.write("\n\n");
         inThinking = false;
-        process.stdout.write(e.text);
+        lineBuf += e.text;
+        if (lineBuf.includes("\n")) flushText();
         break;
       case "tool_call":
+        stopSpin();
+        if (lineBuf) flushText(true);
         inThinking = false;
-        process.stdout.write(`\n${cyan("⏺")} ${bold(e.name)} ${dim(short(JSON.stringify(e.input), 160))}\n`);
+        tools++;
+        calls.set(e.id, Date.now());
+        // The plan renders as its own checklist; the call itself is noise.
+        if (e.name !== "update_plan") process.stdout.write(`\n${ui.toolLine(e.name, e.input)}\n`);
         break;
-      case "tool_result":
-        process.stdout.write(`  ${e.isError ? red("⎿ " + short(e.content, 300)) : dim("⎿ " + short(e.content, 300))}\n`);
+      case "approval_required":
+        stopSpin();
+        break;
+      case "tool_result": {
+        if (e.name === "update_plan" && !e.isError) break;
+        const t = calls.get(e.id);
+        process.stdout.write(`${ui.toolResult(e.content, e.isError, undefined, t ? Date.now() - t : undefined)}\n`);
+        break;
+      }
+      case "plan":
+        process.stdout.write(`\n${ui.planBlock(e.steps)}\n`);
+        break;
+      case "usage":
+        inTok += e.inputTokens ?? 0;
+        outTok += e.outputTokens ?? 0;
         break;
       case "done":
-        if (e.stopReason === "refusal") process.stdout.write(red("\n[The model declined this request.]"));
-        if (e.stopReason === "max_tokens") process.stdout.write(red("\n[Stopped: output or turn limit reached.]"));
-        process.stdout.write("\n");
+        stopSpin();
+        if (lineBuf) flushText(true);
+        if (e.stopReason === "refusal") process.stdout.write(red("\nThe model declined this request."));
+        if (e.stopReason === "max_tokens") process.stdout.write(red("\nStopped: output or turn limit reached."));
+        process.stdout.write(
+          "\n" +
+            mute(
+              `── ${ui.fmtTokens(inTok)} in · ${ui.fmtTokens(outTok)} out · ${tools} tool${tools === 1 ? "" : "s"} · ${((Date.now() - started) / 1000).toFixed(1)}s`,
+            ) +
+            "\n",
+        );
         break;
       case "error":
+        stopSpin();
         process.stdout.write(red(`\nError: ${e.error}\n`));
     }
   };
 }
 
-const short = (s: string, n: number) => {
-  const one = s.replace(/\s+/g, " ").trim();
-  return one.length > n ? one.slice(0, n - 1) + "…" : one;
-};
+const short = ui.short;
 
 async function runOnce(harness: Harness, prompt: string) {
-  const messages: Message[] = [{ role: "user", content: [{ type: "text", text: prompt }] }];
+  const messages: Message[] = [harness.userMessage(prompt)];
   const rl = flags.yes ? undefined : readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     await harness.run(messages, {
@@ -234,11 +301,103 @@ async function runOnce(harness: Harness, prompt: string) {
 }
 
 async function confirm(rl: readline.Interface, name: string, input: Record<string, unknown>) {
-  const detail = typeof input.command === "string" ? input.command : JSON.stringify(input, null, 2);
-  console.log(`\n${accent("?")} ${bold(`Allow ${name}?`)}\n${dim(short(detail, 2000))}`);
-  const a = (await rl.question(`${accent("›")} [y]es / [n]o: `)).trim().toLowerCase();
-  return a === "y" || a === "yes";
+  console.log(`\n${ui.approvalBox(name, input)}`);
+  const a = (await rl.question(`${amber("›")} allow? ${mute("[y]es / [n]o")} `)).trim().toLowerCase();
+  const ok = a === "y" || a === "yes";
+  console.log(ok ? amber("  approved") : red("  declined"));
+  return ok;
 }
+
+// ---------- skills / log / memory ----------
+function skillsCommand(harness: Harness) {
+  const [, sub, name] = positional;
+  const cfg = readConfig();
+  const find = () => {
+    const s = harness.skills.find((x) => x.name === name);
+    if (!s) throw new Error(`No skill named ${name}. Run: enclave skills`);
+    return s;
+  };
+  if (!sub || sub === "list") return printSkills(harness);
+  if (sub === "show") {
+    const s = find();
+    console.log(`${ui.rule(bold(s.name))}\n${ui.label(s.source)}  ${mute(s.file)}\n\n${s.description}\n\n${s.body}`);
+    if (s.resources.length) console.log(`\n${ui.label("resources")}\n${s.resources.map((r) => "  " + r).join("\n")}`);
+    return;
+  }
+  if (sub === "new") {
+    if (!name) throw new Error('usage: enclave skills new <name> -d "when to use it"');
+    const file = createSkill(harness.userSkillsDir, {
+      name,
+      description: str("description") ?? `Describe when to use ${name}.`,
+      body: "1. First step the assistant should take.\n2. Next step.\n3. What a finished result looks like.",
+    });
+    return console.log(`${green("Created")} ${file}\nEdit it, then run it in chat with /${ui.bold(file.split(/[\\/]/).at(-2)!)}`);
+  }
+  if (sub === "enable" || sub === "disable") {
+    const s = find();
+    const set = new Set(cfg.disabledSkills ?? []);
+    sub === "enable" ? set.delete(s.name) : set.add(s.name);
+    writeConfig({ ...cfg, disabledSkills: [...set] });
+    return console.log(`${s.name} ${sub === "enable" ? green("on") : mute("off")}`);
+  }
+  if (sub === "delete") {
+    deleteSkill(find());
+    return console.log(`Deleted ${name}`);
+  }
+  throw new Error(`Unknown: enclave skills ${sub}`);
+}
+
+function printSkills(harness: Harness) {
+  console.log(ui.rule(bold("Skills")));
+  for (const src of ["template", "user", "workspace"] as const) {
+    const list = harness.skills.filter((s) => s.source === src);
+    if (!list.length) continue;
+    console.log(ui.label({ template: "from template", user: "yours", workspace: "this workspace" }[src]));
+    for (const s of list)
+      console.log(
+        ` ${s.enabled ? ui.ink("■") : mute("□")} ${ui.pad(s.enabled ? bold("/" + s.name) : mute("/" + s.name), 26)} ${mute(short(s.description, ui.width() - 32))}`,
+      );
+  }
+  console.log(mute(`\nyour skills folder: ${harness.userSkillsDir}`));
+}
+
+function logCommand(harness: Harness) {
+  const entries = harness.audit.read({ limit: Number(str("limit")) || 30 });
+  if (flags.json) return console.log(JSON.stringify(entries, null, 2));
+  console.log(ui.rule(bold("Audit log")));
+  if (!entries.length) return console.log(mute(" No tool calls yet."));
+  const col: Record<string, (s: string) => string> = { auto: mute, approved: amber, declined: red, denied: red };
+  for (const e of entries.reverse()) {
+    const when = e.ts.replace("T", " ").slice(5, 19);
+    const status = e.ok ? ui.ink("ok ") : red("err");
+    console.log(` ${mute(when)}  ${status}  ${ui.pad(bold(e.tool), 16)} ${ui.pad((col[e.decision] ?? mute)(e.decision), 10)} ${mute(short(JSON.stringify(e.input), ui.width() - 60))}`);
+  }
+  console.log(mute(`\n${harness.audit.dir}`));
+}
+
+function memoryCommand(harness: Harness) {
+  const [, sub, ...rest] = positional;
+  if (sub === "add") harness.memory.add(rest.join(" "));
+  else if (sub === "clear") harness.memory.write("");
+  else if (sub === "remove") harness.memory.remove(rest.join(" "));
+  const items = harness.memory.items();
+  console.log(ui.rule(bold("Memory")));
+  console.log(items.length ? items.map((i) => ` ${ui.ink("■")} ${i}`).join("\n") : mute(" Nothing saved yet."));
+  console.log(mute(`\n${harness.memory.file}`));
+}
+
+// ---------- interactive chat ----------
+const COMMANDS: [string, string][] = [
+  ["/help", "this list"],
+  ["/skills", "list skills · /skill <name> to read one"],
+  ["/<skill> [details]", "run a skill"],
+  ["/model <ref>", "switch model · /models to list"],
+  ["/tools", "tools and their approval policy"],
+  ["/memory", "what is remembered · /memory add <fact> · /memory clear"],
+  ["/log", "recent tool calls in this chat"],
+  ["/new", "start a new chat"],
+  ["/exit", "quit"],
+];
 
 async function chat(harness: Harness) {
   const store = new SessionStore(sessionsDir());
@@ -249,11 +408,33 @@ async function chat(harness: Harness) {
   if (resume && !session) throw new Error(`No saved chat ${resume}`);
   session ??= store.create(harness.template.id, modelRef);
 
-  const b = harness.template.brand;
-  console.log(`${accent("✻")} ${bold(b.productName)} ${dim(`· ${harness.template.name} · ${modelRef}`)}`);
-  console.log(dim(`  ${b.greeting ?? "How can I help?"}  /help for commands\n`));
+  if (process.stdin.isTTY && process.stdout.isTTY && !flags.plain && !process.env.ENCLAVE_PLAIN) {
+    return runTui({ harness, store, session, modelRef });
+  }
 
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const home = process.env.HOME || process.env.USERPROFILE || "";
+  const showBanner = () =>
+    console.log(
+      ui.banner({
+        product: harness.template.brand.productName,
+        tagline: harness.template.brand.tagline,
+        template: harness.template.name,
+        model: modelRef,
+        local: !!model.local,
+        workspace: home && harness.workspace.startsWith(home) ? "~" + harness.workspace.slice(home.length) : harness.workspace,
+        skills: harness.activeSkills.length,
+        tools: harness.tools.size,
+      }),
+    );
+  showBanner();
+
+  const completer = (line: string): [string[], string] => {
+    if (!line.startsWith("/")) return [[], line];
+    const all = [...COMMANDS.map(([c]) => c.split(" ")[0]).filter((c) => c !== "/<skill>"), ...harness.activeSkills.map((s) => "/" + s.name)];
+    const hits = all.filter((c) => c.startsWith(line));
+    return [hits.length ? hits : all, line];
+  };
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, completer });
   let ac: AbortController | undefined;
   rl.on("SIGINT", () => {
     if (ac) {
@@ -263,50 +444,78 @@ async function chat(harness: Harness) {
       rl.close();
     }
   });
+  if (process.stdin.isTTY) {
+    emitKeypressEvents(process.stdin);
+    process.stdin.on("keypress", (_s, key) => {
+      if (key?.name === "escape" && ac) ac.abort();
+    });
+  }
 
   while (true) {
     let line: string;
     try {
-      line = (await rl.question(`${accent("›")} `)).trim();
+      line = (await rl.question(`\n${ui.ink("▌")} `)).trim();
     } catch {
       break;
     }
     if (!line) continue;
-    if (line.startsWith("/")) {
+    if (line.startsWith("/") && !harness.userMessage(line).content.some((p) => p.type === "text" && p.hidden)) {
       const [cmd, ...rest] = line.slice(1).split(/\s+/);
       if (cmd === "exit" || cmd === "quit") break;
       if (cmd === "help") {
-        console.log(dim("/model <ref>  switch model · /models  list · /tools  list tools · /skills · /new  new chat · /exit"));
+        console.log(ui.rule(bold("Commands")));
+        for (const [c, d] of COMMANDS) console.log(` ${ui.pad(bold(c), 22)} ${mute(d)}`);
       } else if (cmd === "models") {
-        for (const m of harness.template.models) console.log(`  ${m.provider}/${m.id} ${dim(m.label ?? "")}`);
+        for (const m of harness.template.models)
+          console.log(` ${`${m.provider}/${m.id}` === modelRef ? ui.ink("■") : " "} ${ui.pad(`${m.provider}/${m.id}`, 36)} ${mute(m.label ?? "")}${m.local ? cyan("  local") : ""}`);
       } else if (cmd === "model" && rest[0]) {
         try {
           model = harness.model(rest[0]);
           modelRef = `${model.provider}/${model.id}`;
-          console.log(dim(`model → ${modelRef}`));
+          console.log(`${ui.label("model")} ${modelRef} ${model.local ? cyan("local") : amber("cloud")}`);
         } catch (e) {
           console.log(red((e as Error).message));
         }
       } else if (cmd === "tools") {
-        for (const t of harness.tools.values()) console.log(`  ${t.spec.name.padEnd(28)} ${dim(t.policy)}`);
+        const col: Record<string, (s: string) => string> = { allow: mute, ask: amber, deny: red };
+        for (const t of harness.tools.values()) console.log(` ${ui.pad(bold(t.spec.name), 30)} ${(col[t.policy] ?? mute)(t.policy)}`);
       } else if (cmd === "skills") {
-        for (const s of harness.skills) console.log(`  ${s.name.padEnd(28)} ${dim(s.description)}`);
+        harness.reloadSkills();
+        printSkills(harness);
+      } else if (cmd === "skill" && rest[0]) {
+        const s = harness.skills.find((x) => x.name === rest[0]);
+        console.log(s ? `${ui.rule(bold(s.name))}\n${s.description}\n\n${s.body}` : red(`No skill ${rest[0]}`));
+      } else if (cmd === "memory") {
+        if (rest[0] === "add") harness.memory.add(rest.slice(1).join(" "));
+        if (rest[0] === "clear") harness.memory.write("");
+        const items = harness.memory.items();
+        console.log(items.length ? items.map((i) => ` ${ui.ink("■")} ${i}`).join("\n") : mute(" Nothing saved yet."));
+      } else if (cmd === "log") {
+        const entries = harness.audit.read({ session: session.id, limit: 20 }).reverse();
+        if (!entries.length) console.log(mute(" No tool calls in this chat yet."));
+        for (const e of entries) console.log(` ${e.ok ? ui.ink("ok ") : red("err")} ${ui.pad(bold(e.tool), 16)} ${mute(e.decision)}  ${mute(short(JSON.stringify(e.input), 60))}`);
       } else if (cmd === "new") {
         session = store.create(harness.template.id, modelRef);
-        console.log(dim("new chat"));
-      } else console.log(red(`unknown command /${cmd}`));
+        console.clear();
+        showBanner();
+      } else console.log(red(`Unknown command /${cmd}. Try /help`));
       continue;
     }
 
     if (!session.messages.length) session.title = titleFrom(line);
-    session.messages.push({ role: "user", content: [{ type: "text", text: line }] });
+    const msg = harness.userMessage(line);
+    const skill = msg.content.find((p) => p.type === "text" && p.skill);
+    if (skill && skill.type === "text") console.log(`${ui.label("skill")} ${bold(skill.skill!)}`);
+    session.messages.push(msg);
     session.model = modelRef;
     ac = new AbortController();
     const render = renderer();
+    process.stdout.write("\n");
     try {
       await harness.run(session.messages, {
         model: modelRef,
         signal: ac.signal,
+        sessionId: session.id,
         emit: (e) => {
           render(e);
           if (e.type === "message") store.save(session!);
@@ -314,11 +523,11 @@ async function chat(harness: Harness) {
         approve: (call) => confirm(rl, call.name, call.input),
       });
     } catch (e) {
-      console.log(red(`\n${ac?.signal.aborted ? "Stopped." : `Error: ${(e as Error).message}`}`));
+      render({ type: "done", stopReason: "error" });
+      console.log(red(`${ac?.signal.aborted ? "Stopped." : `Error: ${(e as Error).message}`}`));
     }
     ac = undefined;
     store.save(session);
-    console.log();
   }
   rl.close();
 }

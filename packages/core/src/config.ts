@@ -9,6 +9,9 @@ export interface UserConfig {
   workspace?: string;
   /** Keyed by provider id (e.g. "anthropic") or env var name (e.g. "ANTHROPIC_API_KEY"). */
   keys?: Record<string, string>;
+  /** Skills switched off by name. */
+  disabledSkills?: string[];
+  theme?: "system" | "light" | "dark";
 }
 
 export function readConfig(base = appDataDir()): UserConfig {

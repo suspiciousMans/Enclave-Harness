@@ -65,9 +65,15 @@ defaultModel: llama3.3
 tools:
   read_file: allow
   list_dir: allow
+  search_files: allow
   fetch_url: allow
+  update_plan: allow
+  load_skill: allow
+  memory: allow
   write_file: ask
+  edit_file: ask
   run_shell: ask
+  save_skill: ask
 
 # MCP connectors (stdio `command` or HTTP `url`). Example, disabled:
 mcp: {}

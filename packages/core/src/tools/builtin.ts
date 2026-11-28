@@ -1,12 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import type { Skill } from "../template.js";
-import type { ToolSpec } from "../types.js";
+import type { AgentEvent, ToolSpec } from "../types.js";
 
 export interface ToolContext {
   workspace: string;
   signal?: AbortSignal;
+  emit?: (e: AgentEvent) => void;
 }
 
 export interface Tool {
@@ -122,25 +122,138 @@ export const fetchUrl: Tool = {
   },
 };
 
-export function skillTool(skills: Skill[]): Tool {
-  return {
-    spec: {
-      name: "load_skill",
-      description: "Load the full instructions of a skill listed in the system prompt.",
-      inputSchema: {
-        type: "object",
-        properties: { name: { type: "string", enum: skills.map((s) => s.name) } },
-        required: ["name"],
-        additionalProperties: false,
+export const editFile: Tool = {
+  spec: {
+    name: "edit_file",
+    description:
+      "Replace exact text in a workspace file. old_string must match exactly once unless replace_all is true. Read the file first.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string" },
+        old_string: { type: "string" },
+        new_string: { type: "string" },
+        replace_all: { type: "boolean" },
       },
+      required: ["path", "old_string", "new_string"],
+      additionalProperties: false,
     },
-    async run(input) {
-      const s = skills.find((x) => x.name === input.name);
-      if (!s) throw new Error(`unknown skill: ${input.name}`);
-      return s.body;
-    },
-  };
+  },
+  async run(input, ctx) {
+    const full = confine(ctx.workspace, input.path);
+    const text = await fs.readFile(full, "utf8");
+    const oldS = String(input.old_string ?? "");
+    const newS = String(input.new_string ?? "");
+    if (!oldS) throw new Error("old_string is empty");
+    const count = text.split(oldS).length - 1;
+    if (count === 0) throw new Error("old_string was not found in the file");
+    if (count > 1 && !input.replace_all) throw new Error(`old_string matches ${count} times; add context or set replace_all`);
+    await fs.writeFile(full, input.replace_all ? text.split(oldS).join(newS) : text.replace(oldS, () => newS), "utf8");
+    return `Edited ${input.path} (${input.replace_all ? count : 1} replacement${count > 1 && input.replace_all ? "s" : ""})`;
+  },
+};
+
+const IGNORE = new Set([".git", "node_modules", ".venv", "__pycache__", "target", "dist", ".next"]);
+
+/** Glob to RegExp: ** matches any depth, * within a segment, ? one char. */
+export function globToRegExp(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*" && glob[i + 1] === "*") {
+      re += glob[i + 2] === "/" ? "(?:.*/)?" : ".*";
+      i += glob[i + 2] === "/" ? 2 : 1;
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`, "i");
 }
+
+async function walk(root: string, rel: string, out: string[], max: number) {
+  if (out.length >= max) return;
+  let entries;
+  try {
+    entries = await fs.readdir(path.join(root, rel), { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const e of entries) {
+    if (out.length >= max) return;
+    if (IGNORE.has(e.name)) continue;
+    const r = rel ? `${rel}/${e.name}` : e.name;
+    if (e.isDirectory()) await walk(root, r, out, max);
+    else if (e.isFile()) out.push(r);
+  }
+}
+
+export const searchFiles: Tool = {
+  spec: {
+    name: "search_files",
+    description:
+      "Find files in the workspace by glob (e.g. **/*.md) and optionally search their contents with a regex. Returns paths, or path:line: text for content matches.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        glob: { type: "string", description: "Defaults to **/*" },
+        pattern: { type: "string", description: "Regex to search file contents (case-insensitive)" },
+        path: { type: "string", description: "Folder to search in. Defaults to ." },
+      },
+      additionalProperties: false,
+    },
+  },
+  async run(input, ctx) {
+    const base = confine(ctx.workspace, (input.path as string) || ".");
+    const files: string[] = [];
+    await walk(base, "", files, 20_000);
+    const g = globToRegExp(String(input.glob || "**/*"));
+    const matched = files.filter((f) => g.test(f) || (!String(input.glob ?? "").includes("/") && g.test(path.posix.basename(f))));
+    if (!input.pattern) return matched.slice(0, 500).join("\n") + (matched.length > 500 ? `\n… ${matched.length - 500} more` : "") || "No files matched.";
+    const re = new RegExp(String(input.pattern), "i");
+    const hits: string[] = [];
+    for (const f of matched) {
+      if (hits.length >= 300) break;
+      const full = path.join(base, f);
+      const st = await fs.stat(full);
+      if (st.size > 2_000_000) continue;
+      const text = await fs.readFile(full, "utf8").catch(() => "");
+      if (text.includes("\u0000")) continue;
+      text.split(/\r?\n/).forEach((line, i) => {
+        if (hits.length < 300 && re.test(line)) hits.push(`${f}:${i + 1}: ${line.trim().slice(0, 240)}`);
+      });
+    }
+    return hits.length ? hits.join("\n") : "No matches.";
+  },
+};
+
+export const updatePlan: Tool = {
+  spec: {
+    name: "update_plan",
+    description:
+      "Show the user a short checklist for multi-step work and keep it current. Send the whole list each time; mark one step in_progress at a time.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: { step: { type: "string" }, status: { type: "string", enum: ["pending", "in_progress", "done"] } },
+            required: ["step", "status"],
+          },
+        },
+      },
+      required: ["steps"],
+      additionalProperties: false,
+    },
+  },
+  async run(input, ctx) {
+    const steps = (Array.isArray(input.steps) ? input.steps : []) as { step: string; status: "pending" | "in_progress" | "done" }[];
+    ctx.emit?.({ type: "plan", steps });
+    const done = steps.filter((s) => s.status === "done").length;
+    return `Plan updated: ${done}/${steps.length} done.`;
+  },
+};
 
 export const BUILTIN_TOOLS: Record<string, Tool> = {
   read_file: readFile,
@@ -148,4 +261,7 @@ export const BUILTIN_TOOLS: Record<string, Tool> = {
   list_dir: listDir,
   run_shell: runShell,
   fetch_url: fetchUrl,
+  edit_file: editFile,
+  search_files: searchFiles,
+  update_plan: updatePlan,
 };

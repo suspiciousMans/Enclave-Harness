@@ -1,9 +1,13 @@
 import path from "node:path";
 import { AnthropicProvider } from "./providers/anthropic.js";
 import { OpenAICompatProvider } from "./providers/openai-compat.js";
-import { BUILTIN_TOOLS, skillTool, type Tool } from "./tools/builtin.js";
+import { AuditLog, redact, type AuditDecision } from "./audit.js";
+import { MemoryStore, projectNotes } from "./memory.js";
+import { appDataDir } from "./paths.js";
+import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skillInstructions, type Skill } from "./skills.js";
+import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
-import { loadSkills, type HarnessTemplate, type ModelConfig, type Skill, type ToolPolicy } from "./template.js";
+import type { HarnessTemplate, ModelConfig, ToolPolicy } from "./template.js";
 import type { AgentEvent, Message, Part, Provider, StopReason } from "./types.js";
 
 export type ApprovalHandler = (call: { id: string; name: string; input: Record<string, unknown> }) => Promise<boolean>;
@@ -13,6 +17,10 @@ export interface HarnessOptions {
   workspace?: string;
   /** API keys by provider id or env var name, e.g. from the user's config file. */
   keys?: Record<string, string>;
+  /** App data folder for user skills, memory and the audit log. Defaults to the per-OS folder. */
+  dataDir?: string;
+  /** Skill names the user switched off. */
+  disabledSkills?: string[];
 }
 
 interface RegisteredTool extends Tool {
@@ -23,13 +31,21 @@ interface RegisteredTool extends Tool {
 export class Harness {
   readonly providers = new Map<string, Provider>();
   readonly tools = new Map<string, RegisteredTool>();
-  readonly skills: Skill[];
+  skills: Skill[] = [];
   readonly workspace: string;
+  readonly dataDir: string;
+  readonly memory: MemoryStore;
+  readonly audit: AuditLog;
+  private disabledSkills: string[];
   private mcp = new McpManager();
 
   private constructor(readonly template: HarnessTemplate, opts: HarnessOptions) {
     this.workspace = path.resolve(opts.workspace ?? template.workspace ?? process.cwd());
-    this.skills = loadSkills(template.skills);
+    this.dataDir = opts.dataDir ?? appDataDir();
+    this.disabledSkills = opts.disabledSkills ?? [];
+    this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
+    this.audit = new AuditLog(path.join(this.dataDir, "audit"));
+    this.reloadSkills();
     for (const [id, cfg] of Object.entries(template.providers)) {
       const apiKey =
         opts.keys?.[id] ?? (cfg.apiKeyEnv ? opts.keys?.[cfg.apiKeyEnv] ?? process.env[cfg.apiKeyEnv] : undefined) ?? cfg.apiKey;
@@ -44,7 +60,113 @@ export class Harness {
       const t = BUILTIN_TOOLS[name];
       if (t && policy !== "deny") this.tools.set(name, { ...t, policy });
     }
-    if (this.skills.length) this.tools.set("load_skill", { ...skillTool(this.skills), policy: "allow" });
+    for (const t of this.harnessTools()) {
+      const policy = template.tools[t.spec.name] ?? (t.spec.name === "save_skill" ? "ask" : "allow");
+      if (policy !== "deny") this.tools.set(t.spec.name, { ...t, policy });
+    }
+  }
+
+  /** Folder where skills the user (or the agent, via save_skill) creates are stored. */
+  get userSkillsDir() {
+    return path.join(this.dataDir, "skills");
+  }
+
+  reloadSkills(disabled?: string[]) {
+    if (disabled) this.disabledSkills = disabled;
+    this.skills = collectSkills({
+      template: this.template.skills,
+      user: this.userSkillsDir,
+      workspace: path.join(this.workspace, ".enclave", "skills"),
+      disabled: this.disabledSkills,
+    });
+  }
+
+  get activeSkills() {
+    return this.skills.filter((s) => s.enabled);
+  }
+
+  /** Tools that need the harness itself: skills and memory. */
+  private harnessTools(): Tool[] {
+    return [
+      {
+        spec: {
+          name: "load_skill",
+          description: "Load the full instructions of a skill listed in the system prompt, or one of its resource files.",
+          inputSchema: {
+            type: "object",
+            properties: { name: { type: "string" }, file: { type: "string", description: "Optional resource file inside the skill" } },
+            required: ["name"],
+            additionalProperties: false,
+          },
+        },
+        run: async (input) => {
+          const s = this.activeSkills.find((x) => x.name === input.name);
+          if (!s) throw new Error(`unknown skill: ${input.name}. Available: ${this.activeSkills.map((x) => x.name).join(", ") || "none"}`);
+          return input.file ? readSkillResource(s, String(input.file)) : skillInstructions(s);
+        },
+      },
+      {
+        spec: {
+          name: "save_skill",
+          description:
+            "Save a reusable skill (step-by-step instructions for a recurring task) so it is available in future chats. Use when the user asks to turn a workflow into a skill.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              name: { type: "string", description: "kebab-case name" },
+              description: { type: "string", description: "One sentence: when to use this skill" },
+              body: { type: "string", description: "Markdown instructions" },
+            },
+            required: ["name", "description", "body"],
+            additionalProperties: false,
+          },
+        },
+        run: async (input) => {
+          const file = createSkill(this.userSkillsDir, input as { name: string; description: string; body: string });
+          this.reloadSkills();
+          return `Saved skill to ${file}. It can be run as /${path.basename(path.dirname(file))}.`;
+        },
+      },
+      {
+        spec: {
+          name: "memory",
+          description:
+            "Save, remove or list short facts to remember across chats (preferences, names, recurring details). Never store secrets.",
+          inputSchema: {
+            type: "object",
+            properties: { action: { type: "string", enum: ["add", "remove", "list"] }, text: { type: "string" } },
+            required: ["action"],
+            additionalProperties: false,
+          },
+        },
+        run: async (input) => {
+          if (input.action === "add") return this.memory.add(String(input.text ?? "")), "Saved to memory.";
+          if (input.action === "remove") return `Removed ${this.memory.remove(String(input.text ?? ""))} item(s).`;
+          return this.memory.items().map((i) => `- ${i}`).join("\n") || "Memory is empty.";
+        },
+      },
+    ];
+  }
+
+  /**
+   * Turn what the user typed into a user message. `/skill-name request` attaches the
+   * skill's instructions as hidden text, so the transcript shows only what was typed.
+   */
+  userMessage(text: string): Message {
+    const cmd = matchSkillCommand(text, this.skills);
+    if (!cmd) return { role: "user", content: [{ type: "text", text }] };
+    return {
+      role: "user",
+      content: [
+        {
+          type: "text",
+          hidden: true,
+          skill: cmd.skill.name,
+          text: `The user ran the /${cmd.skill.name} skill. Follow these instructions:\n\n${skillInstructions(cmd.skill)}`,
+        },
+        { type: "text", text: cmd.request ? text : `${text}\n\n(No extra details given. Use sensible defaults and ask only if blocked.)` },
+      ],
+    };
   }
 
   static async create(template: HarnessTemplate, opts: HarnessOptions = {}): Promise<Harness> {
@@ -74,9 +196,14 @@ export class Harness {
   systemPrompt(): string {
     let s = this.template.system.trim();
     s += `\n\nWorkspace folder: ${this.workspace}\nOperating system: ${process.platform}\nToday's date: ${new Date().toISOString().slice(0, 10)}`;
-    if (this.skills.length) {
-      s += "\n\nSkills available (call load_skill to read one before following it):\n";
-      s += this.skills.map((k) => `- ${k.name}: ${k.description}`).join("\n");
+    const notes = projectNotes(this.workspace);
+    if (notes) s += `\n\n<project_notes file="ENCLAVE.md">\n${notes.trim()}\n</project_notes>`;
+    const mem = this.memory.items();
+    if (mem.length) s += `\n\n<memory>\nThings you saved earlier with the memory tool:\n${mem.map((m) => `- ${m}`).join("\n")}\n</memory>`;
+    const skills = this.activeSkills;
+    if (skills.length && this.tools.has("load_skill")) {
+      s += "\n\nSkills available. When a task matches one, call load_skill first and follow it:\n";
+      s += skills.map((k) => `- ${k.name}: ${k.description}`).join("\n");
     }
     return s;
   }
@@ -87,7 +214,7 @@ export class Harness {
    */
   async run(
     messages: Message[],
-    opts: { model?: string; emit: (e: AgentEvent) => void; approve: ApprovalHandler; signal?: AbortSignal },
+    opts: { model?: string; emit: (e: AgentEvent) => void; approve: ApprovalHandler; signal?: AbortSignal; sessionId?: string },
   ): Promise<StopReason> {
     const mc = this.model(opts.model);
     const provider = this.providers.get(mc.provider);
@@ -107,6 +234,7 @@ export class Harness {
         onEvent: (e) => opts.emit(e),
       });
       messages.push(result.message);
+      if (result.usage) opts.emit({ type: "usage", ...result.usage });
       opts.emit({ type: "message", message: result.message });
 
       const calls = result.message.content.filter((p): p is Extract<Part, { type: "tool_call" }> => p.type === "tool_call");
@@ -120,22 +248,39 @@ export class Harness {
         calls.map(async (c): Promise<Part> => {
           opts.emit({ type: "tool_call", id: c.id, name: c.name, input: c.input });
           const tool = this.tools.get(c.name);
+          const started = Date.now();
           let content: string;
           let isError = false;
+          let decision: AuditDecision = "auto";
           if (!tool) {
             content = `Unknown tool: ${c.name}`;
             isError = true;
+            decision = "denied";
           } else if (tool.policy === "ask" && !(await this.ask(c, opts))) {
             content = "The user declined this action.";
             isError = true;
+            decision = "declined";
           } else {
+            if (tool.policy === "ask") decision = "approved";
             try {
-              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal });
+              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit });
             } catch (e) {
               content = `Error: ${(e as Error).message}`;
               isError = true;
             }
           }
+          this.audit.append({
+            ts: new Date().toISOString(),
+            session: opts.sessionId,
+            template: this.template.id,
+            model: `${mc.provider}/${mc.id}`,
+            tool: c.name,
+            input: redact(c.input),
+            decision,
+            ok: !isError,
+            ms: Date.now() - started,
+            summary: content.slice(0, 300),
+          });
           opts.emit({ type: "tool_result", id: c.id, name: c.name, content, isError });
           return { type: "tool_result", id: c.id, content, isError };
         }),

@@ -28,3 +28,73 @@ test("client template extends default", () => {
   assert.match(t.system, /Acme Assist/);
   assert.equal(loadSkills(t.skills)[0].name, "weekly-status");
 });
+
+import fs from "node:fs";
+import os from "node:os";
+import { collectSkills, createSkill, matchSkillCommand } from "./skills.js";
+import { editFile, globToRegExp, searchFiles } from "./tools/builtin.js";
+import { MemoryStore } from "./memory.js";
+import { AuditLog, redact } from "./audit.js";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "enclave-test-"));
+
+test("default template ships folder and file skills", () => {
+  const t = loadTemplate("default", [templates]);
+  const skills = collectSkills({ template: t.skills });
+  const names = skills.map((s) => s.name);
+  for (const n of ["create-skill", "draft-email", "meeting-actions", "review-document", "summarize-documents"]) assert.ok(names.includes(n), n);
+  assert.deepEqual(skills.find((s) => s.name === "create-skill")!.resources, ["guide.md"]);
+});
+
+test("user and workspace skills override template skills, and can be disabled", () => {
+  const user = tmp();
+  createSkill(user, { name: "Draft Email", description: "mine", body: "custom" });
+  const skills = collectSkills({ template: path.join(templates, "default", "skills"), user, disabled: ["review-document"] });
+  const d = skills.find((s) => s.name === "draft-email")!;
+  assert.equal(d.source, "user");
+  assert.equal(d.body, "custom");
+  assert.equal(skills.find((s) => s.name === "review-document")!.enabled, false);
+  assert.equal(matchSkillCommand("/draft-email to Sam", skills)!.request, "to Sam");
+  assert.equal(matchSkillCommand("/review-document x", skills), undefined);
+  assert.equal(matchSkillCommand("hello /draft-email", skills), undefined);
+});
+
+test("edit_file replaces exactly one match", async () => {
+  const ws = tmp();
+  fs.writeFileSync(path.join(ws, "a.txt"), "one two two");
+  await assert.rejects(editFile.run({ path: "a.txt", old_string: "two", new_string: "2" }, { workspace: ws }));
+  await editFile.run({ path: "a.txt", old_string: "one", new_string: "1" }, { workspace: ws });
+  await editFile.run({ path: "a.txt", old_string: "two", new_string: "2", replace_all: true }, { workspace: ws });
+  assert.equal(fs.readFileSync(path.join(ws, "a.txt"), "utf8"), "1 2 2");
+});
+
+test("search_files globs and greps", async () => {
+  const ws = tmp();
+  fs.mkdirSync(path.join(ws, "notes", "old"), { recursive: true });
+  fs.mkdirSync(path.join(ws, "node_modules"));
+  fs.writeFileSync(path.join(ws, "notes", "a.md"), "budget due Friday\nother");
+  fs.writeFileSync(path.join(ws, "notes", "old", "b.md"), "nothing");
+  fs.writeFileSync(path.join(ws, "node_modules", "c.md"), "budget");
+  assert.ok(globToRegExp("**/*.md").test("notes/old/b.md"));
+  assert.ok(globToRegExp("**/*.md").test("top.md"));
+  const files = await searchFiles.run({ glob: "**/*.md" }, { workspace: ws });
+  assert.equal(files.split("\n").sort().join(","), "notes/a.md,notes/old/b.md");
+  assert.equal(await searchFiles.run({ glob: "*.md", pattern: "budget" }, { workspace: ws }), "notes/a.md:1: budget due Friday");
+});
+
+test("memory and audit log", () => {
+  const dir = tmp();
+  const m = new MemoryStore(path.join(dir, "m.md"));
+  m.add("Prefers short answers");
+  m.add("Prefers short answers");
+  m.add("Team lead is Sam");
+  assert.deepEqual(m.items(), ["Prefers short answers", "Team lead is Sam"]);
+  m.remove("sam");
+  assert.deepEqual(m.items(), ["Prefers short answers"]);
+  const log = new AuditLog(path.join(dir, "audit"));
+  const base = { template: "t", model: "m", decision: "auto" as const, ok: true, ms: 1, summary: "" };
+  log.append({ ...base, ts: "2026-11-27T10:00:00Z", tool: "a", input: {} });
+  log.append({ ...base, ts: "2026-11-28T10:00:00Z", tool: "b", input: redact({ apiKey: "x" }), session: "s1" });
+  assert.deepEqual(log.read().map((e) => e.tool), ["b", "a"]);
+  assert.equal(log.read({ session: "s1" })[0].input.apiKey, "[redacted]");
+});
