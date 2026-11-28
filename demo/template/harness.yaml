@@ -1,0 +1,9 @@
+# Demo template: the default assistant on a small local model (runs on a CPU-only machine).
+id: demo
+name: Enclave Assistant (demo)
+extends: ../../templates/default
+models:
+  - { id: "qwen2.5:3b", provider: ollama, label: Qwen 2.5 3B (Ollama), local: true }
+  - { id: llama3.3, provider: ollama, label: Llama 3.3 (Ollama), local: true }
+  - { id: claude-opus-5-5, provider: anthropic, label: Claude Opus 5.5 }
+defaultModel: "qwen2.5:3b"

@@ -61,3 +61,33 @@ jobs:
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
             apps/desktop/src-tauri/binaries/enclave-engine-*
           if-no-files-found: warn
+
+  # Publishes installers and CLI binaries from main as a pre-release.
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect files
+        run: |
+          mkdir -p dist
+          find artifacts -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} dist/ \;
+          for f in $(find artifacts -type f -name 'enclave-engine-*'); do
+            b=$(basename "$f"); cp "$f" "dist/${b/enclave-engine/enclave-cli}"
+          done
+          ls -la dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-build.${{ github.run_number }}
+          name: Enclave Harness 0.1.0 (build ${{ github.run_number }})
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          body: |
+            Unsigned test build from main. macOS: right-click the app and choose Open the first time. Windows: choose More info, then Run anyway.
+            `enclave-cli-*` files are the standalone CLI for each platform.
+          files: dist/*

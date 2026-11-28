@@ -1,0 +1,83 @@
+name: Demo
+
+# Runs Enclave Harness against a real local model (Ollama, CPU) and records the
+# CLI and the desktop UI. Results are pushed to the `demo-assets` branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["demo/**", ".github/workflows/demo.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      DEMO_MODEL: "qwen2.5:3b"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Ollama and pull the model
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          (ollama serve > /tmp/ollama.log 2>&1 &)
+          sleep 5
+          ollama pull "$DEMO_MODEL"
+          ollama list
+      - name: Build
+        run: |
+          npm ci
+          npm run build -w @enclave/core
+          npm run build -w @enclave/cli
+          npm run build -w @enclave/desktop
+          printf '#!/bin/sh\nexec node %s/packages/cli/dist/index.js "$@"\n' "$PWD" | sudo tee /usr/local/bin/enclave
+          sudo chmod +x /usr/local/bin/enclave
+          mkdir -p ~/demo-ws && cp -r demo/workspace/* ~/demo-ws/
+      - name: Warm up the model
+        run: curl -s http://localhost:11434/api/generate -d "{\"model\":\"$DEMO_MODEL\",\"prompt\":\"hi\",\"stream\":false}" > /dev/null
+      - name: Record CLI
+        env:
+          DEMO_ROOT: ${{ github.workspace }}
+          ENCLAVE_HOME: /tmp/enclave-cli
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
+          pip install -q asciinema==2.4.0
+          curl -fsSL -o /tmp/agg https://github.com/asciinema/agg/releases/download/v1.5.0/agg-x86_64-unknown-linux-gnu && chmod +x /tmp/agg
+          mkdir -p demo-out
+          asciinema rec -q --cols 110 --rows 32 -c "bash demo/cli-demo.sh" demo-out/cli-demo.cast
+          /tmp/agg --font-size 16 --theme monokai demo-out/cli-demo.cast demo-out/cli-demo.gif
+          cat ~/demo-ws/*.md > /dev/null
+      - name: Record desktop UI
+        env:
+          ENCLAVE_HOME: /tmp/enclave-gui
+        run: |
+          (enclave serve -t demo/template -w demo/workspace -p 4317 > /tmp/engine.log 2>&1 &)
+          (cd apps/desktop && npx vite preview --port 4173 > /tmp/vite.log 2>&1 &)
+          sleep 4
+          npx -y playwright@1.58.2 install --with-deps chromium > /dev/null
+          npm i --no-save playwright@1.58.2
+          node demo/run-demo.mjs demo-out
+          ffmpeg -y -loglevel error -i demo-out/desktop-demo.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart demo-out/desktop-demo.mp4
+          cp demo/workspace/action-items.md demo-out/ || echo "no action-items.md written"
+          cat /tmp/engine.log
+      - name: Publish to demo-assets branch
+        if: always()
+        run: |
+          cd demo-out
+          git init -q -b demo-assets
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf "# Enclave Harness demo\n\nRecorded by the Demo workflow on %s with %s on a CPU-only runner.\n" "$(date -u +%F)" "$DEMO_MODEL" > README.md
+          git add -A && git commit -qm "Demo recording from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" demo-assets
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo
+          path: demo-out

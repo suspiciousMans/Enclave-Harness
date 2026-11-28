@@ -89,9 +89,9 @@ export function deepMerge<T>(base: T, over: unknown): T {
   return out as T;
 }
 
-function resolveTemplateDir(ref: string, searchPaths: string[], fromDir?: string): string {
+function resolveTemplateDir(ref: string, searchPaths: string[], fromDirs: string[] = []): string {
   const candidates = [
-    ...(fromDir ? [path.resolve(fromDir, ref)] : []),
+    ...fromDirs.map((d) => path.resolve(d, ref)),
     path.resolve(ref),
     ...searchPaths.map((p) => path.join(p, ref)),
   ];
@@ -110,7 +110,8 @@ function readRaw(dir: string, searchPaths: string[], seen = new Set<string>()): 
   }
   if (isObj(raw.brand) && typeof raw.brand.logo === "string") raw.brand.logo = path.resolve(dir, raw.brand.logo);
   if (typeof raw.extends === "string") {
-    const parentDir = resolveTemplateDir(raw.extends, searchPaths, path.dirname(dir));
+    // `extends` resolves relative to the template folder, then its parent (sibling templates), then search paths.
+    const parentDir = resolveTemplateDir(raw.extends, searchPaths, [dir, path.dirname(dir)]);
     const parent = readRaw(parentDir, searchPaths, seen);
     // Lists (models) replace rather than merge, so a child can narrow them.
     return deepMerge(parent, raw);
