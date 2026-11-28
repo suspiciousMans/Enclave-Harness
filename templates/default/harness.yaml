@@ -49,16 +49,17 @@ providers:
       X-Enclave-Data-Class: internal
 
 models:
-  - { id: claude-opus-5-5, provider: anthropic, label: Claude Opus 5.5 }
-  - { id: claude-sonnet-5-5, provider: anthropic, label: Claude Sonnet 5.5 }
-  - { id: claude-haiku-5-5, provider: anthropic, label: Claude Haiku 5.5 }
-  - { id: gpt-5, provider: openai, label: GPT-5 }
   - { id: llama3.3, provider: ollama, label: Llama 3.3 (Ollama), local: true }
   - { id: qwen3, provider: ollama, label: Qwen 3 (Ollama), local: true }
   - { id: local-model, provider: lmstudio, label: LM Studio model, local: true }
   - { id: local/default, provider: enclave-os, label: Enclave OS local model, local: true }
+  - { id: claude-opus-5-5, provider: anthropic, label: Claude Opus 5.5 }
+  - { id: claude-sonnet-5-5, provider: anthropic, label: Claude Sonnet 5.5 }
+  - { id: claude-haiku-5-5, provider: anthropic, label: Claude Haiku 5.5 }
+  - { id: gpt-5, provider: openai, label: GPT-5 }
 
-defaultModel: claude-opus-5-5
+# Local first: works with no API key and keeps data on the machine.
+defaultModel: llama3.3
 
 # allow = runs without asking, ask = user approves each call, deny = not offered
 tools:
