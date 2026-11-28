@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   demo:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       DEMO_MODEL: "qwen2.5:3b"
@@ -59,8 +59,8 @@ jobs:
           (enclave serve -t demo/template -w demo/workspace -p 4317 > /tmp/engine.log 2>&1 &)
           (cd apps/desktop && npx vite preview --port 4173 > /tmp/vite.log 2>&1 &)
           sleep 4
-          npx -y playwright@1.58.2 install --with-deps chromium > /dev/null
-          npm i --no-save playwright@1.58.2
+          npx -y playwright@1.65.1 install --with-deps chromium > /dev/null
+          npm i --no-save playwright@1.65.1
           node demo/run-demo.mjs demo-out
           ffmpeg -y -loglevel error -i demo-out/desktop-demo.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart demo-out/desktop-demo.mp4
           cp demo/workspace/action-items.md demo-out/ || echo "no action-items.md written"
