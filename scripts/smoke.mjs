@@ -127,16 +127,32 @@ const run = (args, opts = {}) =>
 }
 if (process.platform !== "win32") {
   // Full-screen UI in a real pty: it should draw, take /exit and restore the terminal.
-  const cmdline = [...bin, "-t", tdir, "-w", ws].map((a) => `'${a}'`).join(" ");
-  const args = process.platform === "darwin" ? ["-q", "/dev/null", "sh", "-c", `stty cols 120 rows 32; ${cmdline}`] : ["-q", "-c", `stty cols 120 rows 32; ${cmdline}`, "/dev/null"];
-  const p = spawn("script", args, { env: { ...env, TERM: "xterm-256color" }, cwd: tmp });
+  // A tiny Python pty driver works the same on Linux and macOS (BSD and util-linux `script` differ).
+  const driver = `
+import fcntl, os, pty, select, struct, sys, termios, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
+def pump(t):
+    end = time.time() + t
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if fd in r:
+            try:
+                d = os.read(fd, 65536)
+            except OSError:
+                return
+            if not d:
+                return
+            sys.stdout.buffer.write(d); sys.stdout.flush()
+pump(4); os.write(fd, b"/exit"); pump(0.4); os.write(fd, b"\\r"); pump(4)
+`;
+  const p = spawn("python3", ["-c", driver, ...bin, "-t", tdir, "-w", ws], { env: { ...env, TERM: "xterm-256color" }, cwd: tmp });
   let out = "";
   p.stdout.on("data", (d) => (out += d));
-  await new Promise((r) => setTimeout(r, 2500));
-  p.stdin.write("/exit");
-  await new Promise((r) => setTimeout(r, 300));
-  p.stdin.write("\r");
-  const code = await Promise.race([new Promise((r) => p.on("close", r)), new Promise((r) => setTimeout(() => r("timeout"), 8000))]);
+  p.stderr.on("data", (d) => (out += d));
+  const code = await Promise.race([new Promise((r) => p.on("close", r)), new Promise((r) => setTimeout(() => r("timeout"), 15000))]);
   if (code === "timeout") p.kill();
   check("tui draws, shows skills and exits on /exit", out.includes("E N C L A V E") && out.includes("/meeting-actions") && out.includes("Saved chat") && out.includes("\x1b[?1049l"), JSON.stringify(out.slice(-600)));
 }
