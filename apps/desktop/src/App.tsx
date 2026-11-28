@@ -1,33 +1,117 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, assetUrl, connect, type AgentEvent, type Config, type Info, type Message, type Part, type SessionSummary } from "./api";
+import {
+  api,
+  assetUrl,
+  connect,
+  type AgentEvent,
+  type AuditEntry,
+  type Config,
+  type Info,
+  type Message,
+  type Part,
+  type PlanStep,
+  type SessionSummary,
+  type SkillInfo,
+} from "./api";
 import { Icon } from "./icons";
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean };
+type View = "chat" | "skills" | "activity" | "memory";
+type Theme = "system" | "light" | "dark";
+
+const VIEWS: { id: View; label: string }[] = [
+  { id: "chat", label: "Chat" },
+  { id: "skills", label: "Skills" },
+  { id: "activity", label: "Activity" },
+  { id: "memory", label: "Memory" },
+];
+
+// Horizontal offset per slice, in em: the same strip-cut shred as the Enclave site's hero.
+const SHRED = [-0.03, 0.07, -0.1, 0.05, -0.07, 0.1, -0.04, 0.08];
+
+function Shredded({ word }: { word: string }) {
+  const n = SHRED.length;
+  const cut = "0.035em";
+  return (
+    <span className="shred">
+      {word}
+      {SHRED.map((dx, i) => (
+        <span
+          key={i}
+          className="shred-slice"
+          aria-hidden="true"
+          data-word={word}
+          style={
+            {
+              "--i": i,
+              "--dx": `${dx}em`,
+              "--top": `calc(${(i / n) * 100}% + ${i === 0 ? "0em" : cut})`,
+              "--bottom": `calc(${((n - i - 1) / n) * 100}% + ${i === n - 1 ? "0em" : cut})`,
+              "--top0": `${(i / n) * 100}%`,
+              "--bottom0": `${((n - i - 1) / n) * 100}%`,
+            } as CSSProperties
+          }
+        />
+      ))}
+    </span>
+  );
+}
+
+const toolLabel = (name: string) => name.replace(/__/g, " · ");
+const toolArg = (input: Record<string, unknown>) =>
+  [input.path, input.command, input.url, input.name, input.glob, input.action]
+    .filter((v) => typeof v === "string" && v)
+    .map(String)[0] ?? "";
+const clock = (ts: string | number) => new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+function applyTheme(t: Theme) {
+  const root = document.documentElement;
+  if (t === "system") root.removeAttribute("data-theme");
+  else root.setAttribute("data-theme", t);
+  try {
+    localStorage.setItem("enclave-theme", t);
+  } catch {
+    /* storage can be unavailable */
+  }
+}
 
 export default function App() {
   const [status, setStatus] = useState<"connecting" | "ready" | "error">("connecting");
   const [error, setError] = useState("");
   const [info, setInfo] = useState<Info>();
+  const [view, setView] = useState<View>("chat");
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [current, setCurrent] = useState<string>();
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
   const [approvals, setApprovals] = useState<Record<string, "pending" | "allowed" | "denied">>({});
+  const [alwaysAllow, setAlwaysAllow] = useState<Set<string>>(new Set());
+  const [plan, setPlan] = useState<PlanStep[]>([]);
+  const [trace, setTrace] = useState<{ id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[]>([]);
+  const [tokens, setTokens] = useState({ in: 0, out: 0 });
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(true);
   const [notice, setNotice] = useState("");
+  const [draft, setDraft] = useState("");
+  const [theme, setTheme] = useState<Theme>(() => {
+    try {
+      return (localStorage.getItem("enclave-theme") as Theme) || "system";
+    } catch {
+      return "system";
+    }
+  });
+
+  useEffect(() => applyTheme(theme), [theme]);
 
   const refreshSessions = useCallback(() => api.sessions().then(setSessions).catch(() => {}), []);
-
   const loadInfo = useCallback(async () => {
     const i = await api.info();
     setInfo(i);
     setModel((m) => (m && i.models.some((x) => x.ref === m) ? m : i.defaultModel));
-    document.documentElement.style.setProperty("--accent", i.template.brand.accent ?? "#d97757");
     document.title = i.template.brand.productName;
   }, []);
 
@@ -49,24 +133,46 @@ export default function App() {
     })();
   }, [loadInfo, refreshSessions]);
 
+  const resetRun = () => {
+    setApprovals({});
+    setPlan([]);
+    setTrace([]);
+    setTokens({ in: 0, out: 0 });
+    setAlwaysAllow(new Set());
+  };
+
   const openSession = async (id: string) => {
     if (busy) return;
     const s = await api.session(id);
+    setView("chat");
     setCurrent(s.id);
     setMessages(s.messages);
     if (info?.models.some((m) => m.ref === s.model)) setModel(s.model);
-    setApprovals({});
+    resetRun();
+    // Rebuild the trace from the saved transcript.
+    const calls: typeof trace = [];
+    for (const m of s.messages)
+      for (const p of m.content) {
+        if (p.type === "tool_call") calls.push({ id: p.id, name: p.name, arg: toolArg(p.input), at: Date.parse(s.updatedAt) });
+        if (p.type === "tool_result") {
+          const c = calls.find((x) => x.id === p.id);
+          if (c) c.ok = !p.isError;
+        }
+      }
+    setTrace(calls);
   };
 
   const newChat = () => {
     if (busy) return;
+    setView("chat");
     setCurrent(undefined);
     setMessages([]);
-    setApprovals({});
+    resetRun();
   };
 
   const send = async (text: string) => {
     if (!text.trim() || busy) return;
+    setView("chat");
     setBusy(true);
     setNotice("");
     try {
@@ -86,6 +192,9 @@ export default function App() {
       refreshSessions();
     }
   };
+
+  const alwaysRef = useRef(alwaysAllow);
+  alwaysRef.current = alwaysAllow;
 
   const handleEvent = (e: AgentEvent) => {
     switch (e.type) {
@@ -115,14 +224,29 @@ export default function App() {
       case "message":
         setMessages((m) => {
           const last = m[m.length - 1];
-          if (e.message.role === "assistant" && last?.streaming) {
-            return [...m.slice(0, -1), { ...e.message, thinking: last.thinking, streaming: false }];
-          }
+          if (e.message.role === "assistant" && last?.streaming) return [...m.slice(0, -1), { ...e.message, thinking: last.thinking, streaming: false }];
+          // The server's copy of the user turn carries the hidden skill text; swap it in for the optimistic one.
+          if (e.message.role === "user" && last?.role === "user" && !last.content.some((p) => p.type === "tool_result")) return [...m.slice(0, -1), e.message];
           return [...m, e.message];
         });
         break;
+      case "tool_call":
+        setTrace((t) => [...t, { id: e.id, name: e.name, arg: toolArg(e.input), at: Date.now() }]);
+        break;
+      case "tool_result":
+        setTrace((t) => t.map((x) => (x.id === e.id ? { ...x, ok: !e.isError, ms: Date.now() - x.at, decision: x.decision ?? (e.content === "The user declined this action." ? "declined" : x.decision) } : x)));
+        break;
       case "approval_required":
-        setApprovals((a) => ({ ...a, [e.id]: "pending" }));
+        if (alwaysRef.current.has(e.name)) {
+          setTrace((t) => t.map((x) => (x.id === e.id ? { ...x, decision: "approved" } : x)));
+          api.approve(e.id, true).catch(() => {});
+        } else setApprovals((a) => ({ ...a, [e.id]: "pending" }));
+        break;
+      case "plan":
+        setPlan(e.steps);
+        break;
+      case "usage":
+        setTokens((t) => ({ in: t.in + (e.inputTokens ?? 0), out: t.out + (e.outputTokens ?? 0) }));
         break;
       case "error":
         setNotice(e.error);
@@ -134,8 +258,10 @@ export default function App() {
     }
   };
 
-  const decide = async (id: string, ok: boolean) => {
+  const decide = async (id: string, ok: boolean, always?: string) => {
     setApprovals((a) => ({ ...a, [id]: ok ? "allowed" : "denied" }));
+    setTrace((t) => t.map((x) => (x.id === id ? { ...x, decision: ok ? "approved" : "declined" } : x)));
+    if (always) setAlwaysAllow((s) => new Set(s).add(always));
     await api.approve(id, ok).catch((e) => setNotice((e as Error).message));
   };
 
@@ -148,105 +274,139 @@ export default function App() {
   if (status !== "ready" || !info) {
     return (
       <div className="splash">
-        <div className="spark">
-          <Icon.Spark />
-        </div>
-        <p>{status === "error" ? `Could not start the engine: ${error}` : "Starting…"}</p>
+        <Icon.Mark size={40} />
+        <p className="mono">{status === "error" ? `Could not start the engine: ${error}` : "Starting the local engine…"}</p>
       </div>
     );
   }
 
   const brand = info.template.brand;
-  const empty = messages.length === 0;
+  const currentModel = info.models.find((m) => m.ref === model);
+  const local = !!currentModel?.local;
+  const runSkill = (name: string) => {
+    setView("chat");
+    setDraft(`/${name} `);
+  };
 
   return (
-    <div className={`app ${sidebarOpen ? "" : "collapsed"}`}>
-      <aside className="sidebar">
-        <div className="sidebar-top">
-          <button className="icon-btn" onClick={() => setSidebarOpen((o) => !o)} title="Toggle sidebar">
-            <Icon.Sidebar />
-          </button>
-          <div className="brand">
-            {brand.logo ? <img src={assetUrl(brand.logo)} alt="" /> : <Icon.Spark />}
-            <span>{brand.productName}</span>
-          </div>
+    <div className="shell">
+      <header className="topbar">
+        <div className="brand">
+          {brand.logo ? <img src={assetUrl(brand.logo)} alt="" /> : <Icon.Mark />}
+          <span className="wordmark">{brand.productName}</span>
         </div>
-        <button className="new-chat" onClick={newChat}>
-          <span className="plus">
-            <Icon.Plus />
-          </span>
-          New chat
-        </button>
-        <div className="section-label">Recents</div>
-        <nav className="recents">
-          {sessions.map((s) => (
-            <div key={s.id} className={`recent ${s.id === current ? "active" : ""}`} onClick={() => openSession(s.id)}>
-              <span className="title">{s.title}</span>
-              <button
-                className="del"
-                title="Delete chat"
-                onClick={async (ev) => {
-                  ev.stopPropagation();
-                  await api.deleteSession(s.id);
-                  if (s.id === current) newChat();
-                  refreshSessions();
-                }}
-              >
-                <Icon.Trash />
-              </button>
-            </div>
+        <nav className="seg" aria-label="Views">
+          {VIEWS.map((v) => (
+            <button key={v.id} className={view === v.id ? "on" : ""} aria-pressed={view === v.id} onClick={() => setView(v.id)}>
+              {v.label}
+            </button>
           ))}
-          {!sessions.length && <div className="muted small pad">No chats yet</div>}
         </nav>
-        <div className="sidebar-bottom">
-          <button className="settings-btn" onClick={() => setSettingsOpen(true)}>
-            <Icon.Gear /> Settings
-          </button>
-          <div className="muted small template-name" title={info.template.description}>
-            {info.template.name}
-          </div>
+        <div className="spacer" />
+        <div className={`boundary ${local ? "inside" : "outside"}`} title={local ? "This model runs on this machine or your network" : "This model runs at a cloud provider"}>
+          <span className="sq" />
+          {local ? "Local model" : "Cloud model"}
         </div>
-      </aside>
+        <button
+          className="icon-btn"
+          title={theme === "dark" ? "Light mode" : "Dark mode"}
+          onClick={() => setTheme((t) => (t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches) ? "light" : "dark"))}
+        >
+          {theme === "dark" ? <Icon.Sun /> : <Icon.Moon />}
+        </button>
+        <button className="icon-btn" title="Settings" onClick={() => setSettingsOpen(true)}>
+          <Icon.Gear />
+        </button>
+      </header>
 
-      <main className="main">
-        {!sidebarOpen && (
-          <button className="icon-btn floating" onClick={() => setSidebarOpen(true)} title="Open sidebar">
-            <Icon.Sidebar />
-          </button>
-        )}
-        {empty ? (
-          <div className="welcome">
-            <h1>
-              <span className="spark-inline">
-                <Icon.Spark />
-              </span>
-              {brand.greeting ?? "How can I help today?"}
-            </h1>
-            <Composer info={info} model={model} setModel={setModel} busy={busy} onSend={send} onStop={() => current && api.stop(current)} big />
-            <div className="suggestions">
-              {(brand.suggestions ?? []).map((s) => (
-                <button key={s} className="chip" onClick={() => send(s)}>
-                  {s}
-                </button>
+      {view === "chat" && (
+        <div className={`chat-layout ${railOpen ? "" : "no-rail"}`}>
+          <aside className="sidebar">
+            <button className="btn primary block" onClick={newChat}>
+              <Icon.Plus /> New chat
+            </button>
+            <div className="label">Recent chats</div>
+            <nav className="recents ruled">
+              {sessions.map((s) => (
+                <div key={s.id} className={`recent ${s.id === current ? "active" : ""}`} onClick={() => openSession(s.id)}>
+                  <span className="title">{s.title}</span>
+                  <span className="when mono">{new Date(s.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</span>
+                  <button
+                    className="del"
+                    title="Delete chat"
+                    onClick={async (ev) => {
+                      ev.stopPropagation();
+                      await api.deleteSession(s.id);
+                      if (s.id === current) newChat();
+                      refreshSessions();
+                    }}
+                  >
+                    <Icon.Trash />
+                  </button>
+                </div>
               ))}
+              {!sessions.length && <div className="muted small pad">No chats yet</div>}
+            </nav>
+            <div className="sidebar-foot mono small muted" title={info.template.description}>
+              {info.template.name}
             </div>
-          </div>
-        ) : (
-          <>
-            <Thread messages={messages} results={results} approvals={approvals} decide={decide} busy={busy} productName={brand.productName} />
+          </aside>
+
+          <main className="main">
+            {messages.length === 0 ? (
+              <Welcome info={info} onPick={send} onSkill={runSkill} />
+            ) : (
+              <Thread
+                messages={messages}
+                results={results}
+                approvals={approvals}
+                decide={decide}
+                busy={busy}
+                productName={brand.productName}
+                skills={info.skills.filter((s) => s.enabled).map((s) => s.name)}
+              />
+            )}
             <div className="composer-dock">
               {notice && <div className="notice">{notice}</div>}
-              <Composer info={info} model={model} setModel={setModel} busy={busy} onSend={send} onStop={() => current && api.stop(current)} />
-              <div className="disclaimer">{brand.productName} can make mistakes. Check important work.</div>
+              <Composer
+                info={info}
+                model={model}
+                setModel={setModel}
+                busy={busy}
+                onSend={send}
+                onStop={() => current && api.stop(current)}
+                draft={draft}
+                clearDraft={() => setDraft("")}
+              />
+              <div className="dock-foot mono">
+                <span>{info.workspace}</span>
+                <span className="nowrap">
+                  {tokens.in ? `${fmt(tokens.in)} in · ${fmt(tokens.out)} out · ` : ""}
+                  {local ? "stays on this machine" : "goes to a cloud provider"}
+                </span>
+              </div>
             </div>
-          </>
-        )}
-        {empty && notice && <div className="notice floating-notice">{notice}</div>}
-      </main>
+          </main>
+
+          {railOpen ? (
+            <Rail plan={plan} trace={trace} local={local} model={currentModel?.label ?? model} onClose={() => setRailOpen(false)} />
+          ) : (
+            <button className="rail-toggle icon-btn" title="Show plan and trace" onClick={() => setRailOpen(true)}>
+              <Icon.Panel />
+            </button>
+          )}
+        </div>
+      )}
+
+      {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
+      {view === "activity" && <ActivityView currentSession={current} />}
+      {view === "memory" && <MemoryView />}
 
       {settingsOpen && (
         <Settings
           info={info}
+          theme={theme}
+          setTheme={setTheme}
           onClose={() => setSettingsOpen(false)}
           onChanged={async () => {
             await loadInfo();
@@ -258,13 +418,62 @@ export default function App() {
   );
 }
 
+const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+
+function Welcome({ info, onPick, onSkill }: { info: Info; onPick: (s: string) => void; onSkill: (n: string) => void }) {
+  const brand = info.template.brand;
+  const isEnclave = brand.productName.toLowerCase() === "enclave";
+  const skills = info.skills.filter((s) => s.enabled).slice(0, 6);
+  return (
+    <div className="welcome">
+      <div className="welcome-inner">
+        {isEnclave ? (
+          <h1>
+            Private AI for your work. Not in the <Shredded word="cloud" />.
+          </h1>
+        ) : (
+          <h1>{brand.greeting ?? "How can I help today?"}</h1>
+        )}
+        <p className="lede">{isEnclave ? brand.greeting ?? "How can I help today?" : brand.tagline}</p>
+        {!!brand.suggestions?.length && (
+          <>
+            <div className="label rule-top">Start with</div>
+            <div className="ruled suggestions">
+              {brand.suggestions.map((s) => (
+                <button key={s} className="row-btn" onClick={() => onPick(s)}>
+                  <span>{s}</span>
+                  <Icon.ArrowRight />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        {!!skills.length && (
+          <>
+            <div className="label rule-top">Skills</div>
+            <div className="skill-chips">
+              {skills.map((s) => (
+                <button key={s.name} className="chip" title={s.description} onClick={() => onSkill(s.name)}>
+                  <span className="mono">/</span>
+                  {s.name}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Thread(props: {
   messages: ViewMessage[];
   results: Record<string, Extract<Part, { type: "tool_result" }>>;
   approvals: Record<string, "pending" | "allowed" | "denied">;
-  decide: (id: string, ok: boolean) => void;
+  decide: (id: string, ok: boolean, always?: string) => void;
   busy: boolean;
   productName: string;
+  skills: string[];
 }) {
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -276,21 +485,25 @@ function Thread(props: {
       <div className="thread-inner">
         {props.messages.map((m, i) => {
           if (m.role === "user") {
-            const text = m.content.filter((p) => p.type === "text").map((p) => (p as { text: string }).text).join("\n");
-            if (!text) return null; // tool-result turns are shown under their tool calls
+            const shown = m.content.filter((p) => p.type === "text" && !p.hidden) as { text: string }[];
+            const typed = shown.map((p) => p.text).join("\n");
+            const skill =
+              (m.content.find((p) => p.type === "text" && p.skill) as { skill?: string } | undefined) ??
+              { skill: props.skills.find((n) => typed === `/${n}` || typed.startsWith(`/${n} `)) };
+            if (!shown.length) return null; // tool-result turns are shown under their tool calls
             return (
               <div key={i} className="msg user">
-                <div className="bubble">{text}</div>
+                {skill?.skill && <div className="label">Skill · {skill.skill}</div>}
+                <div className="user-text">{shown.map((p) => p.text).join("\n")}</div>
               </div>
             );
           }
+          if (!m.content.length && !m.thinking && !m.streaming) return null;
           return (
             <div key={i} className="msg assistant">
               {m.thinking ? (
                 <details className="thinking" open={m.streaming && !m.content.length}>
-                  <summary>
-                    <Icon.Clock /> {m.streaming && !m.content.length ? "Thinking…" : "Thought process"}
-                  </summary>
+                  <summary className="label">{m.streaming && !m.content.length ? "Reasoning…" : "Reasoning"}</summary>
                   <div className="thinking-body">{m.thinking}</div>
                 </details>
               ) : null}
@@ -299,17 +512,32 @@ function Thread(props: {
                   <div key={j} className="md">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{p.text}</ReactMarkdown>
                   </div>
-                ) : p.type === "tool_call" ? (
+                ) : p.type === "tool_call" && p.name !== "update_plan" ? (
                   <ToolCall key={j} call={p} result={props.results[p.id]} approval={props.approvals[p.id]} decide={props.decide} />
                 ) : null,
               )}
-              {m.streaming && !m.content.length && !m.thinking && <div className="pulse" />}
+              {m.streaming && !m.content.length && !m.thinking && <Working />}
             </div>
           );
         })}
-        {props.busy && !props.messages[props.messages.length - 1]?.streaming && <div className="msg assistant"><div className="pulse" /></div>}
+        {props.busy && !props.messages[props.messages.length - 1]?.streaming && (
+          <div className="msg assistant">
+            <Working />
+          </div>
+        )}
         <div ref={end} />
       </div>
+    </div>
+  );
+}
+
+function Working() {
+  return (
+    <div className="working" aria-label="Working">
+      <span />
+      <span />
+      <span />
+      <span />
     </div>
   );
 }
@@ -318,26 +546,29 @@ function ToolCall(props: {
   call: Extract<Part, { type: "tool_call" }>;
   result?: Extract<Part, { type: "tool_result" }>;
   approval?: "pending" | "allowed" | "denied";
-  decide: (id: string, ok: boolean) => void;
+  decide: (id: string, ok: boolean, always?: string) => void;
 }) {
   const { call, result, approval } = props;
-  const summary = typeof call.input.command === "string" ? call.input.command : typeof call.input.path === "string" ? call.input.path : typeof call.input.url === "string" ? call.input.url : "";
-  const label = call.name.replace(/__/g, " · ").replace(/_/g, " ");
+  const arg = toolArg(call.input);
+  const state = approval === "pending" ? "wait" : !result ? "run" : result.isError ? "err" : "ok";
   return (
-    <div className={`tool ${result?.isError ? "err" : ""}`}>
+    <div className={`tool ${state}`}>
       <details>
         <summary>
-          <span className={`dot ${result ? (result.isError ? "red" : "green") : "amber"}`} />
-          <span className="tool-name">{label}</span>
-          {summary && <code className="tool-arg">{summary}</code>}
+          <span className="sq" />
+          <span className="tool-name mono">{toolLabel(call.name)}</span>
+          {arg && <span className="tool-arg mono">{arg}</span>}
+          <span className="tool-state mono">
+            {approval === "allowed" ? "approved" : approval === "denied" ? "declined" : state === "run" ? "running" : state === "wait" ? "needs approval" : state === "err" ? "error" : "done"}
+          </span>
           <Icon.Chevron />
         </summary>
-        <div className="tool-body">
-          <div className="tool-label">Input</div>
+        <div className="tool-body instrument">
+          <div className="label">Input</div>
           <pre>{JSON.stringify(call.input, null, 2)}</pre>
           {result && (
             <>
-              <div className="tool-label">Result</div>
+              <div className="label">Result</div>
               <pre>{result.content}</pre>
             </>
           )}
@@ -345,13 +576,16 @@ function ToolCall(props: {
       </details>
       {approval === "pending" && (
         <div className="approval">
-          <div>
-            <strong>Allow {label}?</strong>
-            <div className="muted small">This action needs your approval.</div>
+          <div className="approval-text">
+            <strong>Allow {toolLabel(call.name)}?</strong>
+            <span className="muted small">Nothing runs until you say so. Every decision is logged.</span>
           </div>
           <div className="approval-actions">
             <button className="btn ghost" onClick={() => props.decide(call.id, false)}>
-              Deny
+              Decline
+            </button>
+            <button className="btn ghost" onClick={() => props.decide(call.id, true, call.name)}>
+              Always in this chat
             </button>
             <button className="btn primary" onClick={() => props.decide(call.id, true)}>
               Allow
@@ -363,6 +597,10 @@ function ToolCall(props: {
   );
 }
 
+const COMMANDS: { cmd: string; desc: string }[] = [
+  { cmd: "/create-skill", desc: "turn a workflow into a reusable skill" },
+];
+
 function Composer(props: {
   info: Info;
   model: string;
@@ -370,36 +608,79 @@ function Composer(props: {
   busy: boolean;
   onSend: (t: string) => void;
   onStop: () => void;
-  big?: boolean;
+  draft: string;
+  clearDraft: () => void;
 }) {
   const [text, setText] = useState("");
+  const [menuIdx, setMenuIdx] = useState(0);
   const ta = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const el = ta.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 320) + "px";
+    el.style.height = Math.min(el.scrollHeight, 280) + "px";
   }, [text]);
   useEffect(() => {
+    if (props.draft) {
+      setText(props.draft);
+      props.clearDraft();
+    }
     ta.current?.focus();
-  }, []);
+  }, [props.draft]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const items = useMemo(() => {
+    if (!text.startsWith("/") || /\s/.test(text)) return [];
+    const all = [
+      ...props.info.skills.filter((s) => s.enabled).map((s) => ({ cmd: `/${s.name}`, desc: s.description })),
+      ...COMMANDS.filter((c) => !props.info.skills.some((s) => `/${s.name}` === c.cmd)),
+    ];
+    return all.filter((c) => c.cmd.startsWith(text)).slice(0, 8);
+  }, [text, props.info.skills]);
 
   const submit = () => {
     if (!text.trim() || props.busy) return;
     props.onSend(text);
     setText("");
   };
-  const current = props.info.models.find((m) => m.ref === props.model);
+  const pick = (cmd: string) => {
+    setText(cmd + " ");
+    setMenuIdx(0);
+    ta.current?.focus();
+  };
 
   return (
-    <div className={`composer ${props.big ? "big" : ""}`}>
+    <div className="composer">
+      {!!items.length && (
+        <div className="slash-menu" role="listbox">
+          {items.map((c, i) => (
+            <button key={c.cmd} role="option" aria-selected={i === menuIdx} className={i === menuIdx ? "on" : ""} onMouseDown={(e) => (e.preventDefault(), pick(c.cmd))}>
+              <span className="mono">{c.cmd}</span>
+              <span className="muted">{c.desc}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <textarea
         ref={ta}
         rows={1}
         value={text}
-        placeholder={`Message ${props.info.template.brand.productName}…`}
-        onChange={(e) => setText(e.target.value)}
+        placeholder={`Message ${props.info.template.brand.productName}. Type / for skills.`}
+        onChange={(e) => {
+          setText(e.target.value);
+          setMenuIdx(0);
+        }}
         onKeyDown={(e) => {
+          if (items.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            e.preventDefault();
+            setMenuIdx((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
+            return;
+          }
+          if (items.length && (e.key === "Tab" || (e.key === "Enter" && text !== items[menuIdx].cmd))) {
+            e.preventDefault();
+            pick(items[menuIdx].cmd);
+            return;
+          }
+          if (e.key === "Escape" && props.busy) props.onStop();
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             submit();
@@ -407,35 +688,390 @@ function Composer(props: {
         }}
       />
       <div className="composer-row">
-        <div className="muted small workspace" title={props.info.workspace}>
-          <Icon.Folder /> {props.info.workspace.split(/[\\/]/).filter(Boolean).pop() ?? props.info.workspace}
-        </div>
-        <div className="spacer" />
         <label className="model-picker">
-          <span>
-            {current?.label ?? props.model}
-            {current?.local && <span className="badge">local</span>}
-          </span>
+          <span className={`sq ${props.info.models.find((m) => m.ref === props.model)?.local ? "inside" : "outside"}`} />
+          <span className="mono">{props.info.models.find((m) => m.ref === props.model)?.label ?? props.model}</span>
           <Icon.Chevron />
           <select value={props.model} onChange={(e) => props.setModel(e.target.value)}>
             {props.info.models.map((m) => (
               <option key={m.ref} value={m.ref}>
                 {m.label ?? m.ref}
-                {m.local ? " (local)" : ""}
+                {m.local ? " (local)" : " (cloud)"}
               </option>
             ))}
           </select>
         </label>
+        <div className="spacer" />
         {props.busy ? (
-          <button className="send stop" onClick={props.onStop} title="Stop">
+          <button className="send stop" onClick={props.onStop} title="Stop (Esc)">
             <Icon.Stop />
           </button>
         ) : (
-          <button className="send" onClick={submit} disabled={!text.trim()} title="Send">
+          <button className="send" onClick={submit} disabled={!text.trim()} title="Send (Enter)">
             <Icon.ArrowUp />
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+function Rail(props: {
+  plan: PlanStep[];
+  trace: { id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[];
+  local: boolean;
+  model: string;
+  onClose: () => void;
+}) {
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "end" });
+  }, [props.trace]);
+  return (
+    <aside className="rail">
+      <div className="rail-head">
+        <span className="label">Plan</span>
+        <button className="icon-btn" title="Hide" onClick={props.onClose}>
+          <Icon.X />
+        </button>
+      </div>
+      <ol className="plan ruled">
+        {props.plan.map((s, i) => (
+          <li key={i} className={s.status}>
+            <span className="sq" />
+            {s.step}
+          </li>
+        ))}
+        {!props.plan.length && <li className="muted small empty">The assistant shows its plan here for work with several steps.</li>}
+      </ol>
+      <div className="label rule-top">Trace</div>
+      <div className="trace instrument">
+        <div className="trace-mode mono">
+          <span>model</span> {props.model}
+          <br />
+          <span>data</span> {props.local ? "stays on this machine" : "goes to the cloud provider"}
+        </div>
+        {props.trace.map((t) => (
+          <div key={t.id} className={`trace-line mono ${t.ok === false ? "err" : t.ok === undefined ? "run" : ""}`}>
+            <span className="t">{clock(t.at)}</span> <span className="n">{t.name}</span> <span className="a">{t.arg}</span>
+            <span className="r">
+              {t.decision && t.decision !== "auto" ? `${t.decision} ` : ""}
+              {t.ok === undefined ? "…" : t.ok ? `ok ${t.ms ?? ""}${t.ms !== undefined ? "ms" : ""}` : "error"}
+            </span>
+          </div>
+        ))}
+        {!props.trace.length && <div className="trace-line mono dim">waiting for the first tool call</div>}
+        <div ref={end} />
+      </div>
+    </aside>
+  );
+}
+
+function SkillsView(props: { onRun: (name: string) => void; onChanged: () => void; onAskToWrite: () => void }) {
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const [sel, setSel] = useState<string>();
+  const [detail, setDetail] = useState<SkillInfo>();
+  const [creating, setCreating] = useState(false);
+  const [form, setForm] = useState({ name: "", description: "", body: "" });
+  const [err, setErr] = useState("");
+
+  const load = useCallback(async () => {
+    const s = await api.skills();
+    setSkills(s);
+    setSel((x) => x ?? s[0]?.name);
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load]);
+  useEffect(() => {
+    if (sel) api.skill(sel).then(setDetail).catch(() => setDetail(undefined));
+  }, [sel, skills]);
+
+  const update = async (fn: () => Promise<SkillInfo[]>) => {
+    setErr("");
+    try {
+      setSkills(await fn());
+      props.onChanged();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+
+  const groups: { src: SkillInfo["source"]; label: string }[] = [
+    { src: "template", label: "From the template" },
+    { src: "user", label: "Yours" },
+    { src: "workspace", label: "This workspace" },
+  ];
+
+  return (
+    <div className="page two-col">
+      <aside className="page-side">
+        <div className="page-title">
+          <h2>Skills</h2>
+          <p className="muted small">Step-by-step instructions the assistant loads when a task matches. Run one with /name.</p>
+        </div>
+        <div className="side-actions">
+          <button className="btn primary block" onClick={() => (setCreating(true), setSel(undefined))}>
+            <Icon.Plus /> New skill
+          </button>
+          <button className="btn ghost block" onClick={props.onAskToWrite}>
+            Ask {""}the assistant to write one
+          </button>
+        </div>
+        {groups.map((g) => {
+          const list = skills.filter((s) => s.source === g.src);
+          if (!list.length) return null;
+          return (
+            <div key={g.src}>
+              <div className="label rule-top">{g.label}</div>
+              <div className="ruled">
+                {list.map((s) => (
+                  <button key={s.name} className={`skill-row ${sel === s.name && !creating ? "active" : ""} ${s.enabled ? "" : "off"}`} onClick={() => (setSel(s.name), setCreating(false))}>
+                    <span className="mono">/{s.name}</span>
+                    <span className={`switch ${s.enabled ? "on" : ""}`} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </aside>
+      <section className="page-main">
+        {err && <div className="notice">{err}</div>}
+        {creating ? (
+          <div className="card form">
+            <h3>New skill</h3>
+            <label className="fieldset">
+              <span className="label">Name</span>
+              <input className="input mono" placeholder="prepare-board-pack" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </label>
+            <label className="fieldset">
+              <span className="label">When to use it</span>
+              <input className="input" placeholder="Use when the user asks for the monthly board pack from the finance folder." value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            </label>
+            <label className="fieldset">
+              <span className="label">Steps</span>
+              <textarea className="input mono" rows={12} placeholder={"1. Read every file in finance/ for the month.\n2. …\n3. Write board-pack.md with …"} value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} />
+            </label>
+            <div className="form-foot">
+              <button className="btn ghost" onClick={() => setCreating(false)}>
+                Cancel
+              </button>
+              <button
+                className="btn primary"
+                disabled={!form.name.trim() || !form.description.trim()}
+                onClick={() =>
+                  update(async () => {
+                    const r = await api.createSkill(form);
+                    setCreating(false);
+                    setSel(form.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""));
+                    setForm({ name: "", description: "", body: "" });
+                    return r;
+                  })
+                }
+              >
+                Save skill
+              </button>
+            </div>
+          </div>
+        ) : detail ? (
+          <div className="skill-detail">
+            <div className="label">{{ template: "From the template", user: "Yours", workspace: "This workspace" }[detail.source]}</div>
+            <h2 className="mono-head">/{detail.name}</h2>
+            <p className="lede">{detail.description}</p>
+            <div className="detail-actions">
+              <button className="btn primary" onClick={() => props.onRun(detail.name)} disabled={!detail.enabled}>
+                Run in chat <Icon.ArrowRight />
+              </button>
+              <button className="btn ghost" onClick={() => update(() => api.updateSkill(detail.name, { enabled: !detail.enabled }))}>
+                {detail.enabled ? "Turn off" : "Turn on"}
+              </button>
+              {detail.source !== "template" && (
+                <button className="btn ghost danger" onClick={() => update(async () => (setSel(undefined), api.deleteSkill(detail.name)))}>
+                  Delete
+                </button>
+              )}
+            </div>
+            <div className="instrument skill-body">
+              <div className="label">SKILL.md</div>
+              <div className="md">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{detail.body ?? ""}</ReactMarkdown>
+              </div>
+            </div>
+            {!!detail.resources.length && (
+              <>
+                <div className="label rule-top">Resource files</div>
+                <ul className="ruled mono small plain">
+                  {detail.resources.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            <p className="muted small mono path">{detail.file}</p>
+          </div>
+        ) : (
+          <p className="muted">Pick a skill.</p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function ActivityView({ currentSession }: { currentSession?: string }) {
+  const [rows, setRows] = useState<AuditEntry[]>([]);
+  const [scope, setScope] = useState<"all" | "chat">(currentSession ? "chat" : "all");
+  const load = useCallback(() => api.audit(scope === "chat" ? currentSession : undefined).then(setRows).catch(() => {}), [scope, currentSession]);
+  useEffect(() => {
+    load();
+  }, [load]);
+  const counts = useMemo(
+    () => ({
+      total: rows.length,
+      approved: rows.filter((r) => r.decision === "approved").length,
+      declined: rows.filter((r) => r.decision === "declined" || r.decision === "denied").length,
+      errors: rows.filter((r) => !r.ok).length,
+    }),
+    [rows],
+  );
+  return (
+    <div className="page">
+      <div className="page-title row">
+        <div>
+          <h2>Activity</h2>
+          <p className="muted small">Every tool call, who allowed it and what happened. Written to an append-only log on this machine.</p>
+        </div>
+        <div className="spacer" />
+        <div className="seg small">
+          <button className={scope === "chat" ? "on" : ""} disabled={!currentSession} onClick={() => setScope("chat")}>
+            This chat
+          </button>
+          <button className={scope === "all" ? "on" : ""} onClick={() => setScope("all")}>
+            All
+          </button>
+        </div>
+        <button className="btn ghost" onClick={load}>
+          Refresh
+        </button>
+      </div>
+      <div className="stats">
+        <div>
+          <span className="stat">{counts.total}</span>
+          <span className="label">Tool calls</span>
+        </div>
+        <div>
+          <span className="stat">{counts.approved}</span>
+          <span className="label">Approved by you</span>
+        </div>
+        <div>
+          <span className="stat">{counts.declined}</span>
+          <span className="label">Declined</span>
+        </div>
+        <div>
+          <span className="stat">{counts.errors}</span>
+          <span className="label">Errors</span>
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table className="audit">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Tool</th>
+              <th>Input</th>
+              <th>Decision</th>
+              <th>Result</th>
+              <th className="num">ms</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => (
+              <tr key={i}>
+                <td className="mono nowrap">{new Date(r.ts).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}</td>
+                <td className="mono">{r.tool}</td>
+                <td className="mono clip" title={JSON.stringify(r.input)}>
+                  {JSON.stringify(r.input)}
+                </td>
+                <td>
+                  <span className={`tag ${r.decision}`}>{r.decision === "auto" ? "allowed by policy" : r.decision}</span>
+                </td>
+                <td className={`mono clip ${r.ok ? "" : "danger-text"}`} title={r.summary}>
+                  {r.ok ? r.summary : `error: ${r.summary}`}
+                </td>
+                <td className="mono num">{r.ms}</td>
+              </tr>
+            ))}
+            {!rows.length && (
+              <tr>
+                <td colSpan={6} className="muted">
+                  No tool calls yet.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function MemoryView() {
+  const [items, setItems] = useState<string[]>([]);
+  const [text, setText] = useState("");
+  const [add, setAdd] = useState("");
+  const [saved, setSaved] = useState("");
+  useEffect(() => {
+    api.memory().then((m) => (setItems(m.items), setText(m.text)));
+  }, []);
+  const save = async (next: string) => {
+    const m = await api.saveMemory(next);
+    setItems(m.items);
+    setText(m.text);
+    setSaved("Saved");
+    setTimeout(() => setSaved(""), 1500);
+  };
+  return (
+    <div className="page narrow">
+      <div className="page-title">
+        <h2>Memory</h2>
+        <p className="muted small">
+          Facts the assistant keeps between chats, saved on this machine. It adds to this list when you tell it something worth remembering. Keep secrets out. For notes about a project, put an ENCLAVE.md file in the workspace.
+        </p>
+      </div>
+      <form
+        className="add-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!add.trim()) return;
+          save([...items, add.trim()].map((i) => `- ${i}`).join("\n"));
+          setAdd("");
+        }}
+      >
+        <input className="input" placeholder="Add a fact, e.g. Our fiscal year ends in June" value={add} onChange={(e) => setAdd(e.target.value)} />
+        <button className="btn primary">Add</button>
+      </form>
+      <ul className="ruled memory-list">
+        {items.map((it, i) => (
+          <li key={i}>
+            <span className="sq" />
+            <span className="grow">{it}</span>
+            <button className="icon-btn" title="Remove" onClick={() => save(items.filter((_, j) => j !== i).map((x) => `- ${x}`).join("\n"))}>
+              <Icon.X />
+            </button>
+          </li>
+        ))}
+        {!items.length && <li className="muted">Nothing saved yet.</li>}
+      </ul>
+      <details className="raw">
+        <summary className="label">Edit as text</summary>
+        <textarea className="input mono" rows={8} value={text} onChange={(e) => setText(e.target.value)} />
+        <div className="form-foot">
+          <span className="muted small">{saved}</span>
+          <button className="btn primary" onClick={() => save(text)}>
+            Save
+          </button>
+        </div>
+      </details>
     </div>
   );
 }
@@ -446,7 +1082,7 @@ const KEY_FIELDS = [
   { key: "OPENROUTER_API_KEY", label: "OpenRouter" },
 ];
 
-function Settings(props: { info: Info; onClose: () => void; onChanged: () => Promise<void> }) {
+function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => void; onClose: () => void; onChanged: () => Promise<void> }) {
   const [cfg, setCfg] = useState<Config>();
   const [templates, setTemplates] = useState<{ id: string; name: string; description?: string }[]>([]);
   const [keys, setKeys] = useState<Record<string, string>>({});
@@ -488,7 +1124,7 @@ function Settings(props: { info: Info; onClose: () => void; onChanged: () => Pro
 
         <section>
           <h3>Template</h3>
-          <p className="muted small">The template sets the assistant's prompt, models, tools and connectors.</p>
+          <p className="muted small">Sets the assistant's instructions, models, tools, skills and connectors.</p>
           <select
             className="input"
             value={props.info.template.id}
@@ -508,33 +1144,38 @@ function Settings(props: { info: Info; onClose: () => void; onChanged: () => Pro
         <section>
           <h3>Workspace folder</h3>
           <p className="muted small">Files and commands are limited to this folder.</p>
-          <input className="input" value={workspace} onChange={(e) => setWorkspace(e.target.value)} />
+          <input className="input mono" value={workspace} onChange={(e) => setWorkspace(e.target.value)} />
+        </section>
+
+        <section>
+          <h3>Appearance</h3>
+          <div className="seg">
+            {(["system", "light", "dark"] as Theme[]).map((t) => (
+              <button key={t} className={props.theme === t ? "on" : ""} onClick={() => props.setTheme(t)}>
+                {t === "system" ? "Match system" : t === "light" ? "Light" : "Dark"}
+              </button>
+            ))}
+          </div>
         </section>
 
         <section>
           <h3>API keys</h3>
-          <p className="muted small">Stored on this computer only. Local models (Ollama, LM Studio, llama.cpp) need no key.</p>
+          <p className="muted small">Only for cloud models. Stored on this computer. Local models (Ollama, LM Studio, llama.cpp, Enclave OS) need no key.</p>
           {KEY_FIELDS.map((f) => (
             <label key={f.key} className="field">
               <span>{f.label}</span>
-              <input
-                className="input"
-                type="password"
-                placeholder={f.key}
-                value={keys[f.key] ?? ""}
-                onChange={(e) => setKeys((k) => ({ ...k, [f.key]: e.target.value }))}
-              />
+              <input className="input mono" type="password" placeholder={f.key} value={keys[f.key] ?? ""} onChange={(e) => setKeys((k) => ({ ...k, [f.key]: e.target.value }))} />
             </label>
           ))}
         </section>
 
         <section>
           <h3>Tools</h3>
-          <div className="tool-list">
+          <div className="ruled tool-list">
             {props.info.tools.map((t) => (
               <div key={t.name} className="tool-row">
-                <code>{t.name}</code>
-                <span className={`policy ${t.policy}`}>{t.policy === "ask" ? "asks first" : t.policy}</span>
+                <span className="mono">{t.name}</span>
+                <span className={`tag ${t.policy}`}>{t.policy === "ask" ? "asks first" : t.policy === "allow" ? "allowed" : t.policy}</span>
               </div>
             ))}
           </div>

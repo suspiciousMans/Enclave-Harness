@@ -17,8 +17,8 @@ await page.waitForSelector(".welcome");
 await page.waitForTimeout(1500);
 await page.screenshot({ path: `${out}/1-welcome.png` });
 
-const prompt =
-  "Read the meeting notes in the notes folder. Then write a file called action-items.md with a short list of action items: owner, task, due date.";
+// Runs a skill from the template: the slash menu completes it, the skill's steps guide the model.
+const prompt = "/meeting-actions Read the meeting notes in the notes folder, then write action-items.md with owner, task and due date.";
 await page.click("textarea");
 await page.keyboard.type(prompt, { delay: 18 });
 await page.waitForTimeout(500);
@@ -28,7 +28,7 @@ await page.keyboard.press("Enter");
 const deadline = Date.now() + 25 * 60_000;
 let shotApproval = false;
 while (Date.now() < deadline) {
-  const approve = page.locator(".approval .btn.primary").first();
+  const approve = page.locator(".approval .btn.primary").first(); // "Allow"
   if (await approve.isVisible().catch(() => false)) {
     await page.waitForTimeout(1200);
     if (!shotApproval) await page.screenshot({ path: `${out}/2-approval.png` });
@@ -47,7 +47,16 @@ for (const d of await page.locator(".tool details").all()) await d.evaluate((el)
 await page.screenshot({ path: `${out}/4-tool-details.png`, fullPage: true });
 
 // Second chat: a plain question, to show streaming text.
-await page.click(".new-chat");
+await page.getByRole("button", { name: "Skills", exact: true }).click();
+await page.waitForTimeout(800);
+await page.getByRole("button", { name: "/meeting-actions" }).click();
+await page.waitForTimeout(800);
+await page.screenshot({ path: `${out}/6-skills.png` });
+await page.getByRole("button", { name: "Activity", exact: true }).click();
+await page.waitForTimeout(1200);
+await page.screenshot({ path: `${out}/7-activity.png` });
+await page.getByRole("button", { name: "Chat", exact: true }).click();
+await page.getByRole("button", { name: "New chat" }).click();
 await page.waitForSelector(".welcome");
 await page.click("textarea");
 await page.keyboard.type("In two sentences, what is a local AI model and why would a business use one?", { delay: 18 });

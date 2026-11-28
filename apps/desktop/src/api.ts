@@ -1,7 +1,7 @@
 // Client for the local Enclave engine (packages/core/src/server.ts).
 
 export type Part =
-  | { type: "text"; text: string }
+  | { type: "text"; text: string; hidden?: boolean; skill?: string }
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; id: string; content: string; isError?: boolean };
 export interface Message {
@@ -35,7 +35,7 @@ export interface Info {
   models: ModelInfo[];
   defaultModel: string;
   tools: { name: string; description: string; policy: string }[];
-  skills: { name: string; description: string }[];
+  skills: { name: string; description: string; source: string; enabled: boolean }[];
   mcpErrors: Record<string, string>;
   workspace: string;
   platform: string;
@@ -44,7 +44,31 @@ export interface Config {
   defaultTemplate?: string;
   workspace?: string;
   keys?: Record<string, string>;
+  disabledSkills?: string[];
+  theme?: "system" | "light" | "dark";
 }
+export interface SkillInfo {
+  name: string;
+  description: string;
+  source: "template" | "user" | "workspace";
+  enabled: boolean;
+  resources: string[];
+  file: string;
+  body?: string;
+}
+export interface AuditEntry {
+  ts: string;
+  session?: string;
+  template: string;
+  model: string;
+  tool: string;
+  input: Record<string, unknown>;
+  decision: "auto" | "approved" | "declined" | "denied";
+  ok: boolean;
+  ms: number;
+  summary: string;
+}
+export type PlanStep = { step: string; status: "pending" | "in_progress" | "done" };
 export type AgentEvent =
   | { type: "session"; session: { id: string; title: string } }
   | { type: "turn_start" }
@@ -54,6 +78,8 @@ export type AgentEvent =
   | { type: "approval_required"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
   | { type: "message"; message: Message }
+  | { type: "plan"; steps: PlanStep[] }
+  | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: string }
   | { type: "error"; error: string };
 
@@ -100,6 +126,15 @@ export const api = {
   deleteSession: (id: string) => req<{ ok: true }>("DELETE", `/api/sessions/${id}`),
   renameSession: (id: string, title: string) => req<Session>("PUT", `/api/sessions/${id}`, { title }),
   stop: (id: string) => req<{ ok: true }>("POST", `/api/sessions/${id}/stop`),
+  skills: () => req<SkillInfo[]>("GET", "/api/skills"),
+  skill: (name: string) => req<SkillInfo>("GET", `/api/skills/${encodeURIComponent(name)}`),
+  createSkill: (s: { name: string; description: string; body: string }) => req<SkillInfo[]>("POST", "/api/skills", s),
+  updateSkill: (name: string, patch: Partial<Pick<SkillInfo, "enabled" | "description" | "body">>) =>
+    req<SkillInfo[]>("PUT", `/api/skills/${encodeURIComponent(name)}`, patch),
+  deleteSkill: (name: string) => req<SkillInfo[]>("DELETE", `/api/skills/${encodeURIComponent(name)}`),
+  memory: () => req<{ text: string; items: string[] }>("GET", "/api/memory"),
+  saveMemory: (text: string) => req<{ text: string; items: string[] }>("PUT", "/api/memory", { text }),
+  audit: (session?: string, limit = 300) => req<AuditEntry[]>("GET", `/api/audit?limit=${limit}${session ? `&session=${session}` : ""}`),
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */

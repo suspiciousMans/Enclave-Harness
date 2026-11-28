@@ -5,7 +5,7 @@ An agent harness for local models and provider APIs, with a **CLI** and a **desk
 ```
 templates/<client>/   harness.yaml · prompts/ · skills/ · assets/
 packages/core         agent loop, providers, tools, MCP, approvals, sessions, local API server
-packages/cli          `enclave` command (chat, run, serve, templates, models)
+packages/cli          `enclave` command: full-screen terminal UI, run, skills, log, memory, serve, templates
 apps/desktop          Tauri + React desktop app (launches the engine as a sidecar)
 ```
 
@@ -15,7 +15,7 @@ apps/desktop          Tauri + React desktop app (launches the engine as a sideca
 npm install
 npm run build -w @enclave/core && npm run build -w @enclave/cli
 export ANTHROPIC_API_KEY=...        # or: node packages/cli/dist/index.js config set-key ANTHROPIC_API_KEY ...
-node packages/cli/dist/index.js     # interactive chat
+node packages/cli/dist/index.js     # full-screen terminal UI (--plain for line mode)
 node packages/cli/dist/index.js -m ollama/llama3.3     # local model via Ollama
 node packages/cli/dist/index.js run "summarize the files here" --yes
 ```
@@ -68,13 +68,28 @@ mcp:
 - Skills are Markdown files with `name` and `description` frontmatter; the model loads them on demand.
 - API keys never go in templates: use env vars or `enclave config set-key`.
 
+## Skills
+
+A skill is a markdown file of steps the assistant follows for a recurring task: `name.md`, or a folder with `SKILL.md` plus resource files. Frontmatter holds `name` and `description`; the description is what makes the assistant pick it.
+
+- Three sources, later ones win by name: the template's `skills/` (ships with a client build), your own skills folder (`enclave config path`/skills), and the workspace's `.enclave/skills/`.
+- Run one directly with `/skill-name details` in the TUI, the app or `enclave run`. Otherwise the assistant loads a matching skill itself.
+- Manage them in the app's Skills view or with `enclave skills [show|new|enable|disable|delete]`. The assistant can write new ones with `save_skill` (asks first), and the `create-skill` skill walks through it.
+- The default template ships `create-skill`, `draft-email`, `meeting-actions`, `review-document` and `summarize-documents`.
+
 ## Tools and approvals
 
-Built-ins: `read_file`, `write_file`, `list_dir`, `run_shell` (bash or PowerShell), `fetch_url`, plus `load_skill` and every tool from configured MCP servers (stdio or HTTP). File and shell tools are confined to the workspace folder. Tools set to `ask` pause for approval: a y/n prompt in the CLI, an Allow/Deny card in the app.
+Built-ins: `read_file`, `write_file`, `edit_file`, `list_dir`, `search_files` (glob + regex), `run_shell` (bash or PowerShell), `fetch_url`, `update_plan` (a checklist shown beside the chat), `memory`, `load_skill`, `save_skill`, plus every tool from configured MCP servers (stdio or HTTP). File and shell tools are confined to the workspace folder. Each tool is `allow`, `ask` or `deny` in the template; `ask` pauses for approval (a modal in the TUI, an Allow card in the app, with "always allow in this chat").
+
+## Audit log and memory
+
+Every tool call is appended to `<data folder>/audit/YYYY-MM-DD.jsonl`: time, chat, template, model, tool, input (secrets redacted), who allowed it (`auto`, `approved`, `declined`, `denied`), result and duration. See it in the app's Activity view, with `/log` in the TUI, or `enclave log [--json]`.
+
+Memory is a short list of facts the assistant keeps between chats (`memory` tool, the Memory view, `enclave memory`). An `ENCLAVE.md` in the workspace is read into every chat as project notes.
 
 ## Engine API
 
-`enclave serve` exposes a local HTTP + SSE API (the desktop app uses it): `GET /api/info`, `GET|POST /api/sessions`, `POST /api/sessions/:id/messages` (streams agent events), `POST /api/approvals/:callId`, `POST /api/sessions/:id/stop`, `GET|PUT /api/config`, `GET|POST /api/templates`. Pass `--token` to require a bearer token.
+`enclave serve` exposes a local HTTP + SSE API (the desktop app uses it): `GET /api/info`, `GET|POST /api/sessions`, `POST /api/sessions/:id/messages` (streams agent events), `POST /api/approvals/:callId`, `POST /api/sessions/:id/stop`, `GET|PUT /api/config`, `GET|POST /api/templates`, `GET|POST /api/skills`, `GET|PUT|DELETE /api/skills/:name`, `GET|PUT /api/memory`, `GET /api/audit`. Pass `--token` to require a bearer token.
 
 ## Enclave OS
 

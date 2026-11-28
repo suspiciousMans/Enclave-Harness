@@ -6,8 +6,7 @@ description: General-purpose agent with local and cloud models, file and shell t
 brand:
   productName: Enclave
   tagline: Your private AI workspace
-  accent: "#d97757"
-  logo: assets/logo.svg
+  accent: "#111111"
   greeting: How can I help today?
   suggestions:
     - Summarize the documents in this folder
