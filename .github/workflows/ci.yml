@@ -64,7 +64,8 @@ jobs:
           BIN=$(dpkg -L enclave | grep '^/usr/bin/' | head -1); echo "binary: $BIN"
           mkdir -p verify
           export WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1
-          xvfb-run -a -s "-screen 0 1280x800x24" bash -c "$BIN > verify/app.log 2>&1 & sleep 25; import -window root verify/desktop-linux.png; pgrep -a -x enclave-engine | tee verify/engine.txt"
+          export NO_AT_BRIDGE=1
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c "$BIN > verify/app.log 2>&1 & for i in \$(seq 1 45); do pgrep -x enclave-engine >/dev/null && break; sleep 2; done; sleep 15; import -window root verify/desktop-linux.png; ps aux | grep -i [e]nclave > verify/ps.txt; pgrep -a -x enclave-engine | tee verify/engine.txt"
           test -s verify/engine.txt
       - name: Smoke test installed desktop app (macOS)
         if: runner.os == 'macOS' && matrix.target == 'aarch64-apple-darwin'
@@ -152,7 +153,8 @@ jobs:
           DEB=$(realpath "$(find apps/desktop/src-tauri/target/release/bundle/deb -name '*.deb' -print -quit)")
           echo "$DEB"; echo "$DEB" | grep -q "Acme Assist"
           sudo apt-get install -y "$DEB"
-          grep -a -q "client-example" $(dpkg -L "$(dpkg-deb -f "$DEB" Package)" | grep '^/usr/bin/' | head -1)
+          PKG=$(dpkg-deb -f "$DEB" Package); dpkg -L "$PKG" | grep '^/usr/bin/'
+          grep -a -l "client-example" $(dpkg -L "$PKG" | grep '^/usr/bin/') | grep -v enclave-engine
 
   # Publishes installers and CLI binaries from main as a pre-release.
   release:
