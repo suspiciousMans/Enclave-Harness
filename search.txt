@@ -1,0 +1,35 @@
+$ enclave index
+INDEXED 5 files · 7 passages · 5 updated · 0 removed · 0.9s
+MEANING 7/7 passages embedded with ollama/nomic-embed-text
+
+$ enclave search "how long do we have to give notice to end the deal?"
+1. contracts/northwind-renewal.pdf · page 2  [words + meaning]
+   Page two: termination notice is 90 days.
+2. notes/2026-11-24-standup.md  [meaning]
+   # Monday standup — Nov 24 - Priya: vendor contract renewal is due Dec 5. Needs legal review before signing. - Marco: the warehouse scanner app crashes when offline. Fix planned this week. - Dana: Q4 budget numbers are still missing from the finance team. Will chase Wednesday. - New hire (Sam) starts Dec 1. Laptop and a…
+3. contracts/northwind-renewal.pdf · page 1  [meaning]
+   Northwind contract renewal: 3 years, net 30.
+4. notes/2026-11-26-customer-call.md  [meaning]
+   # Call with Northwind Traders — Nov 26 Attendees: Dana, Marco, Northwind ops lead (Jules) - Jules wants weekly delivery reports emailed every Monday instead of monthly. - They reported two late shipments last week; Marco to send a root-cause note by Friday. - Pricing for 2027 to be proposed by Dec 10. - Next call: Dec…
+5. notes/2026-11-27-ops.md  [meaning]
+   # Ops notes — Nov 27 - Scanner app offline crash: reproduced, fix in testing. - Server backups failed twice this week (disk full on backup volume). Needs more storage. - Sam's laptop: still not ordered. IT says 5 business days lead time.
+6. budget.xlsx · sheet Notes  [meaning]
+   | Approved by Dana |
+7. budget.xlsx · sheet Budget  [meaning]
+   | Item | Cost | | Laptops | 4200 | | Storage | 900 |
+
+$ enclave search "what are we spending on hardware?"
+1. budget.xlsx · sheet Budget  [meaning]
+   | Item | Cost | | Laptops | 4200 | | Storage | 900 |
+2. notes/2026-11-24-standup.md  [meaning]
+   # Monday standup — Nov 24 - Priya: vendor contract renewal is due Dec 5. Needs legal review before signing. - Marco: the warehouse scanner app crashes when offline. Fix planned this week. - Dana: Q4 budget numbers are still missing from the finance team. Will chase Wednesday. - New hire (Sam) starts Dec 1. Laptop and a…
+3. notes/2026-11-26-customer-call.md  [meaning]
+   # Call with Northwind Traders — Nov 26 Attendees: Dana, Marco, Northwind ops lead (Jules) - Jules wants weekly delivery reports emailed every Monday instead of monthly. - They reported two late shipments last week; Marco to send a root-cause note by Friday. - Pricing for 2027 to be proposed by Dec 10. - Next call: Dec…
+4. notes/2026-11-27-ops.md  [meaning]
+   # Ops notes — Nov 27 - Scanner app offline crash: reproduced, fix in testing. - Server backups failed twice this week (disk full on backup volume). Needs more storage. - Sam's laptop: still not ordered. IT says 5 business days lead time.
+5. contracts/northwind-renewal.pdf · page 1  [meaning]
+   Northwind contract renewal: 3 years, net 30.
+6. budget.xlsx · sheet Notes  [meaning]
+   | Approved by Dana |
+7. contracts/northwind-renewal.pdf · page 2  [meaning]
+   Page two: termination notice is 90 days.
