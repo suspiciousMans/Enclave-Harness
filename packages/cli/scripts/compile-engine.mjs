@@ -23,6 +23,7 @@ const outDir = path.join(root, "apps/desktop/src-tauri/binaries");
 fs.mkdirSync(outDir, { recursive: true });
 const out = path.join(outDir, `enclave-engine-${triple}${ext}`);
 const target = bunTargets[triple] ? `--target=${bunTargets[triple]}` : "";
+execSync(`node ${JSON.stringify(path.join(root, "scripts/embed-templates.mjs"))}`, { stdio: "inherit" });
 execSync(`bun build ${JSON.stringify(path.join(root, "packages/cli/src/index.ts"))} --compile ${target} --outfile ${JSON.stringify(out)}`, {
   stdio: "inherit",
 });

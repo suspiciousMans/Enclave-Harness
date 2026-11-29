@@ -108,6 +108,13 @@ Attach files to a message:
 
 Attachments are copied into `attachments/` in the workspace; nothing is uploaded anywhere. `enclave read <file>` prints a document's text.
 
+## Preview, changes and undo
+
+- **Preview pane (app):** when the assistant writes a file, the app shows it beside the chat and redraws it as it changes. It handles web pages (with Fit, Tablet and Phone widths), Word, PowerPoint, Excel, CSV, PDF, Markdown, images and code. Turn off **Follow edits** to keep it on one file. Ctrl/Cmd+\\ toggles the pane.
+- **Diff before approval:** the permit for `write_file` and `edit_file` shows the exact lines added and removed, in the app and the TUI.
+- **Undo:** before a chat first changes a file, the original is kept. Put one file or all of them back from the rail, the preview pane, or `/undo` in the TUI (`/changes` lists them). Shell commands are not tracked.
+- **Search chats** (Ctrl/Cmd+K), **copy** buttons on replies and code blocks, and **export** of a chat as Markdown into `exports/` (Ctrl/Cmd+Shift+E, or `/export` in the TUI).
+
 ## Search by meaning
 
 `search_documents` (and `enclave search "<question>"`) searches every document and text file in the workspace and returns the best passages with file and page. It ranks by matching words (BM25) and, when an embedding model is available, by meaning, fusing both. The index is kept in the app data folder and only re-reads files that changed (`enclave index` builds it up front).

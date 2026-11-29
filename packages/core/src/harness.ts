@@ -9,6 +9,7 @@ import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skill
 import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
+import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
 import { stricterMode, type SandboxSettings } from "./sandbox.js";
 import { applyPolicy, auditExporter, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
 import type { HarnessTemplate, ModelConfig, ToolPolicy } from "./template.js";
@@ -42,6 +43,8 @@ export class Harness {
   readonly dataDir: string;
   readonly memory: MemoryStore;
   readonly audit: AuditLog;
+  /** Originals of files the assistant changed, per chat, for undo. */
+  readonly checkpoints: Checkpoints;
   private disabledSkills: string[];
   private mcp = new McpManager();
   readonly template: HarnessTemplate;
@@ -57,6 +60,7 @@ export class Harness {
     this.dataDir = opts.dataDir ?? appDataDir();
     this.disabledSkills = opts.disabledSkills ?? [];
     this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
+    this.checkpoints = new Checkpoints(path.join(this.dataDir, "checkpoints"));
     this.audit = new AuditLog(path.join(this.dataDir, "audit"), auditExporter(this.policy, this.dataDir));
     this.reloadSkills();
     for (const [id, cfg] of Object.entries(template.providers)) {
@@ -343,6 +347,7 @@ export class Harness {
         calls.map(async (c): Promise<Part> => {
           opts.emit({ type: "tool_call", id: c.id, name: c.name, input: c.input });
           const tool = this.tools.get(c.name);
+          const change = tool ? proposedChange(this.workspace, c.name, c.input) : undefined;
           const started = Date.now();
           let content: string;
           let isError = false;
@@ -351,13 +356,20 @@ export class Harness {
             content = `Unknown tool: ${c.name}`;
             isError = true;
             decision = "denied";
-          } else if (tool.policy === "ask" && !(await this.ask(c, opts))) {
+          } else if (tool.policy === "ask" && !(await this.ask(c, opts, change))) {
             content = "The user declined this action.";
             isError = true;
             decision = "declined";
           } else {
             if (tool.policy === "ask") decision = "approved";
             try {
+              if (opts.sessionId && (c.name === "write_file" || c.name === "edit_file") && typeof c.input.path === "string") {
+                try {
+                  this.checkpoints.record(opts.sessionId, this.workspace, c.input.path);
+                } catch {
+                  /* the tool reports a bad path itself */
+                }
+              }
               content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir });
             } catch (e) {
               content = `Error: ${(e as Error).message}`;
@@ -388,8 +400,8 @@ export class Harness {
     return "max_tokens";
   }
 
-  private ask(c: { id: string; name: string; input: Record<string, unknown> }, opts: { emit: (e: AgentEvent) => void; approve: ApprovalHandler }) {
-    opts.emit({ type: "approval_required", id: c.id, name: c.name, input: c.input });
+  private ask(c: { id: string; name: string; input: Record<string, unknown> }, opts: { emit: (e: AgentEvent) => void; approve: ApprovalHandler }, change?: ProposedChange) {
+    opts.emit({ type: "approval_required", id: c.id, name: c.name, input: c.input, change });
     return opts.approve(c);
   }
 }

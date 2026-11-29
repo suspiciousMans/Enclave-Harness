@@ -2,9 +2,11 @@
   "name": "@enclave/cli",
   "version": "0.1.0",
   "type": "module",
-  "bin": { "enclave": "dist/index.js" },
+  "bin": {
+    "enclave": "dist/index.js"
+  },
   "scripts": {
-    "build": "tsc -b",
+    "build": "node ../../scripts/embed-templates.mjs && tsc -b",
     "compile": "node scripts/compile-engine.mjs"
   },
   "dependencies": {

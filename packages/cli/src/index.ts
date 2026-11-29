@@ -57,6 +57,7 @@ const str = (k: string) => (typeof flags[k] === "string" ? (flags[k] as string) 
 
 import * as ui from "./ui.js";
 import { runTui } from "./tui.js";
+import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
 const { bold, dim, red, green, amber, mute } = ui;
 const accent = ui.ink;
@@ -74,7 +75,25 @@ function templatePaths(): string[] {
     path.join(exeDir, "templates"),
     path.join(exeDir, "..", "Resources", "templates"), // macOS app bundle
     path.resolve(here, "../../../templates"), // repo checkout
-  ].filter((p) => fs.existsSync(p));
+    builtinTemplatesDir(), // the default template carried inside the binary, last so any real folder wins
+  ].filter((p): p is string => !!p && fs.existsSync(p));
+}
+
+/** Unpacks the embedded default template once per version into the data folder and returns its parent. */
+function builtinTemplatesDir(): string | undefined {
+  const dir = path.join(appDataDir(), "builtin-templates", BUILTIN_HASH);
+  try {
+    if (!fs.existsSync(path.join(dir, "default", "harness.yaml"))) {
+      for (const [rel, b64] of Object.entries(BUILTIN_TEMPLATES)) {
+        const f = path.join(dir, ...rel.split("/"));
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(f, Buffer.from(b64, "base64"));
+      }
+    }
+    return dir;
+  } catch {
+    return undefined;
+  }
 }
 
 const HELP = `${bold("enclave")} ${dim(VERSION)}  agent harness for local models and provider APIs

@@ -148,6 +148,13 @@ const run = (args, opts = {}) =>
   check("cli memory add and list", m.out.includes("Fiscal year ends in June"), m.out);
 }
 {
+  // The standalone binary carries the default template: no templates folder, no repo, empty home.
+  const bare = { ...env, ENCLAVE_HOME: path.join(tmp, "bare-home") };
+  delete bare.ENCLAVE_TEMPLATES;
+  const r = await run(["models", "-t", "default"], { env: bare, cwd: os.tmpdir() });
+  check("cli runs the built-in default template with no templates folder", r.code === 0 && r.out.includes("ollama/llama3.3"), r.out);
+}
+{
   // Admin policy: locks the template, denies the shell, locks skills, copies the audit log.
   const central = path.join(tmp, "central-audit");
   const pf = path.join(tmp, "policy.yaml");
@@ -249,6 +256,12 @@ pump(4); os.write(fd, b"/exit"); pump(0.4); os.write(fd, b"\\r"); pump(4)
     const approvals = events.filter((e) => e.type === "approval_required").length;
     const text = events.filter((e) => e.type === "text_delta").map((e) => e.text).join("");
     check("engine SSE run with approvals", approvals === 2 && text.includes("DONE shell said: ok") && fs.existsSync(path.join(ws, "out", "result.txt")), JSON.stringify(events).slice(0, 2000));
+    const pv = await (await fetch(`${base}/preview?path=out/result.txt`, { headers: h })).json();
+    const raw = pv.raw ? await (await fetch(base.replace(/\/api$/, "") + pv.raw)).text() : "";
+    check("engine previews a written file and serves it on the preview route", pv.kind === "code" && raw === "written by enclave", JSON.stringify(pv).slice(0, 300) + raw);
+    const changes = await (await fetch(`${base}/sessions/${s.id}/changes`, { headers: h })).json();
+    const undo = await (await fetch(`${base}/sessions/${s.id}/undo`, { method: "POST", headers: h, body: JSON.stringify({ path: "out/result.txt" }) })).json();
+    check("engine lists changed files and undoes one", changes.some((c) => c.path === "out/result.txt") && undo.restored?.[0] === "out/result.txt", JSON.stringify({ changes, undo }));
     const saved = await (await fetch(`${base}/sessions/${s.id}`, { headers: h })).json();
     check("engine saves the session", saved.messages.length >= 8, String(saved.messages?.length));
     const skills = await (await fetch(`${base}/skills`, { headers: h })).json();

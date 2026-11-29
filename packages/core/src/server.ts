@@ -4,7 +4,12 @@ import http from "node:http";
 import { Harness } from "./harness.js";
 import { readConfig, writeConfig, type UserConfig } from "./config.js";
 import { appDataDir, sessionsDir, userTemplatesDir } from "./paths.js";
-import { SessionStore, titleFrom } from "./sessions.js";
+import { SessionStore, sessionMarkdown, titleFrom } from "./sessions.js";
+import { mimeFor, preview } from "./preview.js";
+import { lineDiff } from "./changes.js";
+import { confine } from "./tools/builtin.js";
+import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
 import { createSkill, deleteSkill } from "./skills.js";
 import { listTemplates, loadTemplate } from "./template.js";
 import { sandboxKind } from "./sandbox.js";
@@ -69,12 +74,30 @@ export async function startServer(opts: ServerOptions) {
     };
   };
 
+  const previewToken = randomBytes(18).toString("hex");
+  const serveRaw = (url: URL, res: http.ServerResponse) => {
+    const [, , tok, ...rest] = url.pathname.split("/");
+    if (tok !== previewToken) return send(res, 401, { error: "unauthorized" });
+    try {
+      let full = confine(harness!.workspace, decodeURIComponent(rest.join("/")) || ".");
+      if (fs.existsSync(full) && fs.statSync(full).isDirectory()) full = path.join(full, "index.html");
+      if (!fs.existsSync(full)) return send(res, 404, { error: "not found" });
+      res.writeHead(200, { "content-type": mimeFor(full), "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      fs.createReadStream(full).pipe(res);
+    } catch (e) {
+      send(res, 400, { error: (e as Error).message });
+    }
+  };
+
   const server = http.createServer(async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     if (req.method === "OPTIONS") return void res.writeHead(204).end();
     const url = new URL(req.url ?? "/", "http://localhost");
+    // Workspace files for the preview pane: /raw/<preview token>/<path>. The token only opens this
+    // route, so a previewed web page cannot use it to call the API; relative links keep working.
+    if (url.pathname.startsWith("/raw/")) return serveRaw(url, res);
     // <img> tags cannot send headers, so the logo also accepts the token as ?t=.
     const authed = req.headers.authorization === `Bearer ${opts.token}` || (url.pathname === "/api/logo" && url.searchParams.get("t") === opts.token);
     if (opts.token && !authed) return send(res, 401, { error: "unauthorized" });
@@ -169,6 +192,30 @@ export async function startServer(opts: ServerOptions) {
         }
       }
 
+      if (a === "preview" && req.method === "GET") {
+        const rel = url.searchParams.get("path") ?? "";
+        // The pane polls with ?since=<mtime>; an unchanged file costs one stat, not a conversion.
+        const since = Number(url.searchParams.get("since"));
+        if (since) {
+          const full = confine(harness!.workspace, rel);
+          const m = fs.existsSync(full) ? fs.statSync(full).mtimeMs : 0;
+          if (m === since) return send(res, 200, { unchanged: true, mtime: m });
+        }
+        const p = await preview(harness!.workspace, rel);
+        return send(res, 200, { ...p, raw: `/raw/${previewToken}/${rel.split("/").map(encodeURIComponent).join("/")}` });
+      }
+      if (a === "open" && req.method === "POST") {
+        // Open a workspace file in its default app, or show it in the file manager.
+        const { path: rel, reveal } = await body(req);
+        const full = confine(harness!.workspace, rel);
+        const target = reveal && process.platform !== "darwin" && process.platform !== "win32" ? path.dirname(full) : full;
+        const [cmd, args] =
+          process.platform === "darwin" ? ["open", reveal ? ["-R", full] : [full]] : process.platform === "win32" ? ["explorer.exe", reveal ? [`/select,${full}`] : [full]] : ["xdg-open", [target]];
+        spawn(cmd, args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+        return send(res, 200, { ok: true });
+      }
+      if (a === "search" && req.method === "GET") return send(res, 200, store.search(url.searchParams.get("q") ?? ""));
+
       if (a === "files" && req.method === "POST") {
         // An attachment from the app: saved into the workspace's attachments/ folder.
         const { name, data } = await body(req);
@@ -206,6 +253,30 @@ export async function startServer(opts: ServerOptions) {
         if (!s) return send(res, 404, { error: "session not found" });
         if (!c && req.method === "GET") return send(res, 200, s);
         if (!c && req.method === "DELETE") return store.delete(s.id), send(res, 200, { ok: true });
+        if (c === "changes" && req.method === "GET") {
+          const rel = url.searchParams.get("path");
+          if (!rel) return send(res, 200, harness!.checkpoints.list(s.id));
+          const orig = harness!.checkpoints.original(s.id, rel);
+          const full = confine(harness!.workspace, rel);
+          const after = fs.existsSync(full) ? fs.readFileSync(full) : undefined;
+          const text = (b?: Buffer) => (b && !b.subarray(0, 8000).includes(0) && b.length < 2_000_000 ? b.toString("utf8") : undefined);
+          const [bt, at] = [text(orig), text(after)];
+          const diff = (orig ? bt !== undefined : true) && (after ? at !== undefined : true) ? lineDiff(bt ?? "", at ?? "").slice(0, 2000) : undefined;
+          return send(res, 200, { path: rel, existedBefore: !!orig?.length, exists: !!after, diff });
+        }
+        if (c === "undo" && req.method === "POST") {
+          const { path: rel } = await body(req);
+          return send(res, 200, { restored: harness!.checkpoints.restore(s.id, typeof rel === "string" ? rel : undefined), changes: harness!.checkpoints.list(s.id) });
+        }
+        if (c === "export" && req.method === "POST") {
+          // Saved into the workspace so it can be previewed, shared or attached like any other file.
+          const name = (s.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, "").trim().slice(0, 60) || "chat") + ".md";
+          const rel = `exports/${name}`;
+          const full = confine(harness!.workspace, rel);
+          fs.mkdirSync(path.dirname(full), { recursive: true });
+          fs.writeFileSync(full, sessionMarkdown(s, harness!.template.brand.productName));
+          return send(res, 200, { path: rel });
+        }
         if (!c && req.method === "PUT") {
           const { title } = await body(req);
           if (typeof title === "string") s.title = title;

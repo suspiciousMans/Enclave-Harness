@@ -280,3 +280,68 @@ test("sandboxed shell: writes only in the workspace, home hidden, no network", a
     fs.rmSync(outside, { force: true });
   }
 });
+
+import { Checkpoints, lineDiff, proposedChange } from "./changes.js";
+import { csvSheet, preview } from "./preview.js";
+import { SessionStore, sessionMarkdown } from "./sessions.js";
+
+test("line diff, proposed edits and undo", () => {
+  const d = lineDiff("a\nb\nc\nd\ne\nf\ng\nh\ni\nj", "a\nb\nC\nd\ne\nf\ng\nh\ni\nj\nk", 1);
+  assert.deepEqual(d.map((l) => l.op + l.text), ["…1 unchanged line", " b", "-c", "+C", " d", "…5 unchanged lines", " j", "+k"]);
+
+  const ws = tmp();
+  fs.writeFileSync(path.join(ws, "notes.txt"), "one\ntwo\n");
+  const ch = proposedChange(ws, "edit_file", { path: "notes.txt", old_string: "two", new_string: "2" })!;
+  assert.equal(ch.added, 1);
+  assert.equal(ch.removed, 1);
+  assert.equal(proposedChange(ws, "write_file", { path: "new.md", content: "x" })!.isNew, true);
+  assert.equal(proposedChange(ws, "read_file", { path: "notes.txt" }), undefined);
+
+  const cp = new Checkpoints(path.join(tmp(), "cp"));
+  cp.record("s1", ws, "notes.txt");
+  fs.writeFileSync(path.join(ws, "notes.txt"), "changed");
+  cp.record("s1", ws, "notes.txt"); // second write keeps the first original
+  fs.writeFileSync(path.join(ws, "notes.txt"), "changed again");
+  cp.record("s1", ws, "sub/new.md");
+  fs.mkdirSync(path.join(ws, "sub"));
+  fs.writeFileSync(path.join(ws, "sub", "new.md"), "# new");
+  assert.deepEqual(cp.list("s1").map((c) => `${c.path}:${c.status}`), ["notes.txt:modified", "sub/new.md:added"]);
+  assert.deepEqual(cp.restore("s1", "notes.txt"), ["notes.txt"]);
+  assert.equal(fs.readFileSync(path.join(ws, "notes.txt"), "utf8"), "one\ntwo\n");
+  assert.deepEqual(cp.restore("s1"), ["sub/new.md"]);
+  assert.ok(!fs.existsSync(path.join(ws, "sub", "new.md")));
+  assert.deepEqual(cp.list("s1"), []);
+});
+
+test("preview turns office files into something drawable", async () => {
+  const fx = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures");
+  const doc = await preview(fx, "sample.docx");
+  assert.equal(doc.kind, "document");
+  assert.match((doc as any).html, /<h1|<h2/);
+  assert.doesNotMatch((doc as any).html, /<script/);
+  const slides = await preview(fx, "sample.pptx");
+  assert.equal(slides.kind, "slides");
+  assert.ok((slides as any).slides.length >= 1 && (slides as any).slides[0].title);
+  const sheets = await preview(fx, "sample.xlsx");
+  assert.equal(sheets.kind, "sheets");
+  assert.ok((sheets as any).sheets[0].rows.length > 1);
+  assert.equal((await preview(fx, "sample.pdf")).kind, "pdf");
+  assert.equal((await preview(fx, "nope.html")).kind, "none");
+  await assert.rejects(preview(fx, "../../package.json"), /outside the workspace/);
+  assert.deepEqual(csvSheet("t", 'a,"b, c"\n1,"say ""hi"""\n').rows, [["a", "b, c"], ["1", 'say "hi"']]);
+});
+
+test("chat search and Markdown export", () => {
+  const store = new SessionStore(tmp());
+  const s = store.create("default", "ollama/x", "Quarterly numbers");
+  s.messages.push({ role: "user", content: [{ type: "text", text: "Compare Northwind invoices", files: ["attachments/a.pdf"] }] });
+  s.messages.push({ role: "assistant", content: [{ type: "text", text: "Here is the comparison." }, { type: "tool_call", id: "1", name: "read_file", input: { path: "attachments/a.pdf" } }] });
+  store.save(s);
+  store.create("default", "ollama/x", "Other");
+  assert.deepEqual(store.search("northwind").map((x) => x.title), ["Quarterly numbers"]);
+  assert.match(store.search("northwind")[0].snippet!, /Northwind invoices/);
+  const md = sessionMarkdown(s, "Enclave");
+  assert.match(md, /^# Quarterly numbers/);
+  assert.match(md, /## You\n\n- Attached: `attachments\/a.pdf`\n\nCompare Northwind invoices/);
+  assert.match(md, /> Used \*\*read_file\*\* on `attachments\/a.pdf`/);
+});

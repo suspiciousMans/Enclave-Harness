@@ -50,9 +50,14 @@ export class SessionStore {
     fs.rmSync(this.file(id), { force: true });
   }
 
+  private files(): string[] {
+    // The folder can be removed while the app runs; an empty list is the honest answer then.
+    return fs.existsSync(this.dir) ? fs.readdirSync(this.dir) : [];
+  }
+
   list(): SessionSummary[] {
-    return fs
-      .readdirSync(this.dir)
+    return this
+      .files()
       .filter((f) => f.endsWith(".json"))
       .map((f) => {
         try {
@@ -65,6 +70,47 @@ export class SessionStore {
       .filter((s): s is SessionSummary => !!s)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
+
+  /** Chats whose title or text contains every word of `q`, newest first, with a snippet around the first hit. */
+  search(q: string, limit = 30): (SessionSummary & { snippet?: string })[] {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return this.list();
+    const out: (SessionSummary & { snippet?: string })[] = [];
+    for (const f of this.files().filter((f) => f.endsWith(".json"))) {
+      let s: Session;
+      try {
+        s = JSON.parse(fs.readFileSync(path.join(this.dir, f), "utf8"));
+      } catch {
+        continue;
+      }
+      const body = s.messages.flatMap((m) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : ""))).join("\n");
+      const hay = (s.title + "\n" + body).toLowerCase();
+      if (!words.every((w) => hay.includes(w))) continue;
+      const at = body.toLowerCase().indexOf(words[0]);
+      const { messages: _m, ...rest } = s;
+      out.push({ ...rest, snippet: at >= 0 ? (at > 40 ? "…" : "") + body.slice(Math.max(0, at - 40), at + 80).replace(/\s+/g, " ").trim() + "…" : undefined });
+    }
+    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
+  }
+}
+
+/** A chat as Markdown: the conversation, with tool calls folded into one line each. */
+export function sessionMarkdown(s: Session, productName = "Assistant"): string {
+  const out = [`# ${s.title}`, "", `${new Date(s.createdAt).toLocaleString()} · ${s.model}`, ""];
+  for (const m of s.messages) {
+    const text = m.content.filter((p) => p.type === "text" && !p.hidden).map((p) => (p as { text: string }).text).join("\n").trim();
+    const calls = m.content.filter((p) => p.type === "tool_call") as { name: string; input: Record<string, unknown> }[];
+    const files = m.content.flatMap((p) => (p.type === "text" && p.files ? p.files : []));
+    if (m.role === "user" && (text || files.length)) {
+      out.push(`## You`, "");
+      if (files.length) out.push(files.map((f) => `- Attached: \`${f}\``).join("\n"), "");
+      if (text) out.push(text, "");
+    } else if (m.role === "assistant") {
+      if (text) out.push(`## ${productName}`, "", text, "");
+      for (const c of calls) out.push(`> Used **${c.name}**${typeof c.input.path === "string" ? ` on \`${c.input.path}\`` : typeof c.input.command === "string" ? `: \`${String(c.input.command).slice(0, 120)}\`` : ""}`, "");
+    }
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
 }
 
 /** First line of the first user message, trimmed, as a chat title. */

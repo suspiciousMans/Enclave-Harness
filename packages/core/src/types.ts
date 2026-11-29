@@ -1,3 +1,4 @@
+import type { ProposedChange } from "./changes.js";
 /** Provider-neutral conversation model shared by every provider, the CLI and the GUI. */
 
 /** `hidden` text goes to the model but not the transcript view (e.g. the instructions of a /skill command). */
@@ -55,7 +56,7 @@ export type AgentEvent =
   | { type: "text_delta"; text: string }
   | { type: "thinking_delta"; text: string }
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
-  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown>; change?: ProposedChange }
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
   | { type: "message"; message: Message }
   | { type: "plan"; steps: { step: string; status: "pending" | "in_progress" | "done" }[] }

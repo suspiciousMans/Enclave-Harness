@@ -89,4 +89,42 @@ export const Icon = {
       <path d="M4 16V4h12" />
     </svg>
   ),
+  Eye: () => (
+    <svg {...s}>
+      <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+  ),
+  Undo: () => (
+    <svg {...s}>
+      <path d="M9 14L4 9l5-5" />
+      <path d="M4 9h10a6 6 0 010 12h-3" />
+    </svg>
+  ),
+  External: () => (
+    <svg {...s}>
+      <path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" />
+    </svg>
+  ),
+  Reload: () => (
+    <svg {...s}>
+      <path d="M20 12a8 8 0 11-2.3-5.7M20 4v5h-5" />
+    </svg>
+  ),
+  Download: () => (
+    <svg {...s}>
+      <path d="M12 4v11M7 10l5 5 5-5M4 20h16" />
+    </svg>
+  ),
+  Search: () => (
+    <svg {...s}>
+      <circle cx="11" cy="11" r="6" />
+      <path d="M20 20l-4.5-4.5" />
+    </svg>
+  ),
+  Check: () => (
+    <svg {...s}>
+      <path d="M5 12l5 5 9-10" />
+    </svg>
+  ),
 };

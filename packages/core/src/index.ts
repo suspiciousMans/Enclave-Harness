@@ -16,3 +16,5 @@ export { BUILTIN_TOOLS, confine, globToRegExp, type Tool } from "./tools/builtin
 export { McpManager } from "./tools/mcp.js";
 export * from "./policy.js";
 export * from "./sandbox.js";
+export * from "./changes.js";
+export * from "./preview.js";

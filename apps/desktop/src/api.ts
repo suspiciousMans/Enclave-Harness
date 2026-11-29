@@ -85,6 +85,30 @@ export interface AuditEntry {
   ms: number;
   summary: string;
 }
+export type DiffLine = { op: " " | "-" | "+" | "…"; text: string };
+export interface ProposedChange {
+  path: string;
+  isNew: boolean;
+  added: number;
+  removed: number;
+  diff: DiffLine[];
+}
+export interface FileChange {
+  path: string;
+  status: "added" | "modified" | "deleted" | "unchanged";
+  at: string;
+  restorable: boolean;
+}
+export type Preview = { path: string; mtime: number; raw: string } & (
+  | { kind: "web" | "image" }
+  | { kind: "pdf"; pages: string[] }
+  | { kind: "document"; html: string }
+  | { kind: "slides"; slides: { title: string; body: string[]; notes?: string }[] }
+  | { kind: "sheets"; sheets: { name: string; rows: string[][]; truncated: boolean }[] }
+  | { kind: "markdown"; text: string }
+  | { kind: "code"; text: string; language: string }
+  | { kind: "none"; reason: string }
+);
 export type PlanStep = { step: string; status: "pending" | "in_progress" | "done" };
 export type AgentEvent =
   | { type: "session"; session: { id: string; title: string } }
@@ -92,7 +116,7 @@ export type AgentEvent =
   | { type: "text_delta"; text: string }
   | { type: "thinking_delta"; text: string }
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
-  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown> }
+  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown>; change?: ProposedChange }
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
   | { type: "message"; message: Message }
   | { type: "plan"; steps: PlanStep[] }
@@ -159,6 +183,15 @@ export const api = {
     for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
     return (await req<{ path: string }>("POST", "/api/files", { name: file.name, data: btoa(bin) })).path;
   },
+  preview: (path: string, since?: number) => req<Preview | { unchanged: true; mtime: number }>("GET", `/api/preview?path=${encodeURIComponent(path)}${since ? `&since=${since}` : ""}`),
+  /** Full URL of a workspace file for an iframe or image (the preview route has its own token). */
+  rawUrl: (raw: string) => base + raw,
+  open: (path: string, reveal = false) => req<{ ok: true }>("POST", "/api/open", { path, reveal }),
+  search: (q: string) => req<(SessionSummary & { snippet?: string })[]>("GET", `/api/search?q=${encodeURIComponent(q)}`),
+  changes: (id: string) => req<FileChange[]>("GET", `/api/sessions/${id}/changes`),
+  change: (id: string, path: string) => req<{ path: string; existedBefore: boolean; exists: boolean; diff?: DiffLine[] }>("GET", `/api/sessions/${id}/changes?path=${encodeURIComponent(path)}`),
+  undo: (id: string, path?: string) => req<{ restored: string[]; changes: FileChange[] }>("POST", `/api/sessions/${id}/undo`, { path }),
+  exportChat: (id: string) => req<{ path: string }>("POST", `/api/sessions/${id}/export`),
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */

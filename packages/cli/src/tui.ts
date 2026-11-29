@@ -1,5 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
-import { sandboxKind, titleFrom, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
+import { sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
 import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 
@@ -77,6 +79,9 @@ const COMMANDS: [string, string][] = [
   ["/tools", "tools and approval policy"],
   ["/memory", "show memory · add <fact> · clear"],
   ["/log", "tool calls in this chat"],
+  ["/changes", "files changed in this chat"],
+  ["/undo", "put files back as before this chat: /undo [path]"],
+  ["/export", "save this chat as Markdown in the workspace"],
   ["/attach", "attach a file: /attach <path> (or drop a file on the terminal)"],
   ["/new", "new chat"],
   ["/clear", "clear the screen"],
@@ -104,6 +109,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   let tick = 0;
   let tokens = { in: 0, out: 0 };
   let menuIdx = 0;
+  /** What a held write or edit would change, by call id, for the permit. */
+  const proposals = new Map<string, ProposedChange>();
   let approval: { id: string; name: string; input: Record<string, unknown>; resolve: (ok: boolean) => void } | undefined;
   const alwaysAllow = new Set<string>();
   let lastKeyAt = 0;
@@ -273,13 +280,24 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         if (held && approval) {
           // The permit slip: a perforated tear line, an amber edge, and the three answers.
           const bar = ui.amber("┃ ");
+          const change = proposals.get(approval.id);
           const detail = typeof approval.input.command === "string" ? approval.input.command : typeof approval.input.content === "string" ? approval.input.content : JSON.stringify(approval.input, null, 2);
-          const body = detail.split("\n").flatMap((x) => wrap(x, w - 6)).slice(0, 8);
+          // A write or edit shows as a diff: blue lines are added, red removed.
+          const body = change
+            ? [
+                ui.mute(`${change.isNew ? "new file" : "changes"} · `) + ui.blue(`+${change.added}`) + " " + ui.red(`−${change.removed}`),
+                ...change.diff.slice(0, 14).map((l) => {
+                  const t = ui.short(l.text, w - 9);
+                  return l.op === "+" ? ui.blue(`+ ${t}`) : l.op === "-" ? ui.red(`- ${t}`) : l.op === "…" ? ui.mute(`⋯ ${t}`) : ui.mute(`  ${t}`);
+                }),
+                ...(change.diff.length > 14 ? [ui.mute(`⋯ ${change.diff.length - 14} more lines`)] : []),
+              ]
+            : detail.split("\n").flatMap((x) => wrap(x, w - 6)).slice(0, 8);
           l.push(
             ui.amber("┄".repeat(w)),
             bar + ui.amber("PERMIT · HELD FOR YOU"),
             bar + ui.bold(`Allow ${b.name}${arg ? ` on ${arg}` : ""}?`),
-            ...body.map((x) => bar + ui.mute("  " + x)),
+            ...body.map((x) => bar + (change ? "  " + x : ui.mute("  " + x))),
             ...(b.name === "run_shell" ? [bar + shellNote()] : []),
             bar + ui.mute("Nothing runs until you decide. Every decision goes in the log."),
             bar,
@@ -571,6 +589,25 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         );
         return true;
       }
+      case "changes": {
+        const cs = harness.checkpoints.list(session.id).filter((c) => c.status !== "unchanged");
+        const mark = (st: string) => (st === "added" ? ui.blue("A") : st === "deleted" ? ui.red("D") : ui.amber("M"));
+        notice("Changed files", cs.length ? [...cs.map((c) => `${mark(c.status)} ${c.path}${c.restorable ? "" : ui.mute("  (too large to undo)")}`), ui.mute("/undo <path> puts one back · /undo puts back all")] : [ui.mute("No files changed in this chat.")]);
+        return true;
+      }
+      case "undo": {
+        const done = harness.checkpoints.restore(session.id, rest.join(" ").trim() || undefined);
+        notice("Undo", done.length ? done.map((p) => `${ui.ink("■")} ${p} ${ui.mute("put back as before this chat")}`) : [ui.mute("Nothing to undo.")]);
+        return true;
+      }
+      case "export": {
+        const name = (session.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, "").trim().slice(0, 60) || "chat") + ".md";
+        const file = path.join(harness.workspace, "exports", name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, sessionMarkdown(session, harness.template.brand.productName));
+        notice("Exported", [`${ui.blue("▤")} exports/${name}`]);
+        return true;
+      }
       case "attach": {
         const p = rest.join(" ").trim().replace(/^["']|["']$/g, "");
         if (!p) {
@@ -638,6 +675,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     }, 125);
     let current: { kind: "assistant" | "thinking"; text: string } | undefined;
     const onEvent = (e: AgentEvent) => {
+      if (e.type === "approval_required" && e.change) proposals.set(e.id, e.change);
       switch (e.type) {
         case "text_delta":
         case "thinking_delta": {

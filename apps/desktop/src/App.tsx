@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -8,6 +8,8 @@ import {
   type AgentEvent,
   type AuditEntry,
   type Config,
+  type FileChange,
+  type ProposedChange,
   type Info,
   type Message,
   type Part,
@@ -17,6 +19,27 @@ import {
 } from "./api";
 import { Icon } from "./icons";
 import { checkForUpdate, type UpdateState } from "./updates";
+import { DiffView, PREVIEWABLE, PreviewContext, PreviewPane } from "./Preview";
+
+/** What a held write or edit would change, by call id; filled from approval events. */
+const proposals = new Map<string, ProposedChange>();
+const store = {
+  get: (k: string) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set: (k: string, v: string) => {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* private window */
+    }
+  },
+};
+const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean };
@@ -98,6 +121,19 @@ export default function App() {
   const [railOpen, setRailOpen] = useState(true);
   const [notice, setNotice] = useState("");
   const [draft, setDraft] = useState("");
+  const [previewPath, setPreviewPath] = useState<string>();
+  const [previewRev, setPreviewRev] = useState(0);
+  const [changes, setChanges] = useState<FileChange[]>([]);
+  const [follow, setFollowState] = useState(() => store.get("enclave-follow") !== "0");
+  const setFollow = (on: boolean) => (setFollowState(on), store.set("enclave-follow", on ? "1" : "0"));
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<(SessionSummary & { snippet?: string })[]>();
+  const searchBox = useRef<HTMLInputElement>(null);
+  const callInputs = useRef(new Map<string, Record<string, unknown>>());
+  const currentRef = useRef<string | undefined>(undefined);
+  const followRef = useRef(follow);
+  followRef.current = follow;
+  const [previewW, setPreviewW] = useState(() => Number(store.get("enclave-preview-w")) || 520);
   const [theme, setTheme] = useState<Theme>(() => {
     try {
       return (localStorage.getItem("enclave-theme") as Theme) || "system";
@@ -144,6 +180,36 @@ export default function App() {
     })();
   }, [loadInfo, refreshSessions]);
 
+  const refreshChanges = useCallback((id: string | undefined = currentRef.current) => {
+    if (!id) return setChanges([]);
+    api.changes(id).then(setChanges).catch(() => {});
+  }, []);
+  currentRef.current = current;
+
+  // Chat search: titles and message text, as you type.
+  useEffect(() => {
+    if (!query.trim()) return setFound(undefined);
+    const t = setTimeout(() => api.search(query).then(setFound).catch(() => {}), 180);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  const undo = async (path?: string) => {
+    if (!current) return;
+    const r = await api.undo(current, path).catch((e) => (setNotice((e as Error).message), undefined));
+    if (!r) return;
+    setChanges(r.changes);
+    setPreviewRev((n) => n + 1);
+    setNotice(r.restored.length ? `Put back ${r.restored.length === 1 ? r.restored[0] : `${r.restored.length} files`} as before this chat.` : "Nothing to undo.");
+  };
+
+  const exportChat = async (id: string) => {
+    const r = await api.exportChat(id).catch((e) => (setNotice((e as Error).message), undefined));
+    if (r) {
+      setPreviewPath(r.path);
+      setNotice(`Saved ${r.path}`);
+    }
+  };
+
   const resetRun = () => {
     setApprovals({});
     setPlan([]);
@@ -158,6 +224,7 @@ export default function App() {
     setView("chat");
     setCurrent(s.id);
     setMessages(s.messages);
+    refreshChanges(s.id);
     if (info?.models.some((m) => m.ref === s.model)) setModel(s.model);
     resetRun();
     // Rebuild the trace from the saved transcript.
@@ -178,6 +245,7 @@ export default function App() {
     setView("chat");
     setCurrent(undefined);
     setMessages([]);
+    setChanges([]);
     resetRun();
   };
 
@@ -259,12 +327,21 @@ export default function App() {
         });
         break;
       case "tool_call":
+        callInputs.current.set(e.id, e.input);
         setTrace((t) => [...t, { id: e.id, name: e.name, arg: toolArg(e.input), at: Date.now() }]);
         break;
       case "tool_result":
+        if (FILE_TOOLS.has(e.name) && !e.isError) {
+          // A file changed: refresh the list of changes, redraw the preview, and follow it there.
+          const p = callInputs.current.get(e.id)?.path;
+          refreshChanges();
+          setPreviewRev((n) => n + 1);
+          if (typeof p === "string" && followRef.current && PREVIEWABLE.test(p)) setPreviewPath(p.replace(/^\.\//, ""));
+        }
         setTrace((t) => t.map((x) => (x.id === e.id ? { ...x, ok: !e.isError, ms: Date.now() - x.at, decision: x.decision ?? (e.content === "The user declined this action." ? "declined" : x.decision) } : x)));
         break;
       case "approval_required":
+        if (e.change) proposals.set(e.id, e.change);
         if (alwaysRef.current.has(e.name)) {
           setTrace((t) => t.map((x) => (x.id === e.id ? { ...x, decision: "approved" } : x)));
           api.approve(e.id, true).catch(() => {});
@@ -298,6 +375,27 @@ export default function App() {
     for (const m of messages) for (const p of m.content) if (p.type === "tool_result") map[p.id] = p;
     return map;
   }, [messages]);
+
+  useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      const mod = ev.metaKey || ev.ctrlKey;
+      if (!mod) return;
+      const k = ev.key.toLowerCase();
+      if (k === "k") (ev.preventDefault(), setView("chat"), setTimeout(() => searchBox.current?.focus(), 0));
+      else if (k === "n" && !ev.shiftKey) (ev.preventDefault(), newChatRef.current());
+      else if (k === "\\") (ev.preventDefault(), setPreviewPath((p) => (p ? undefined : changesRef.current.find((c) => c.status !== "unchanged")?.path)));
+      else if (k === "e" && ev.shiftKey && currentRef.current) (ev.preventDefault(), exportRef.current(currentRef.current));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const newChatRef = useRef(newChat);
+  newChatRef.current = newChat;
+  const exportRef = useRef(exportChat);
+  exportRef.current = exportChat;
+  const changesRef = useRef(changes);
+  changesRef.current = changes;
+  const openPreview = useCallback((p: string) => setPreviewPath(p.replace(/^\.\//, "")), []);
 
   const enabledSkills = useMemo(() => (info?.skills ?? []).filter((s) => s.enabled).map((s) => s.name), [info]);
 
@@ -368,17 +466,36 @@ export default function App() {
       </header>
 
       {view === "chat" && (
-        <div className={`chat-layout ${railOpen ? "" : "no-rail"}`}>
+        <PreviewContext.Provider value={openPreview}>
+        <div className={`chat-layout ${previewPath ? "with-preview" : railOpen ? "" : "no-rail"}`} style={{ "--preview-w": `${previewW}px` } as CSSProperties}>
           <aside className="sidebar">
             <button className="btn primary block" onClick={newChat}>
               <Icon.Plus /> New chat
             </button>
-            <div className="label">Recent chats</div>
+            <label className="search-box">
+              <Icon.Search />
+              <input ref={searchBox} placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
+              <kbd className="mono">{navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl K"}</kbd>
+            </label>
+            <div className="label">{found ? `${found.length} found` : "Recent chats"}</div>
             <nav className="recents ruled">
-              {sessions.map((s) => (
+              {(found ?? sessions).map((s) => (
                 <div key={s.id} className={`recent ${s.id === current ? "active" : ""}`} onClick={() => openSession(s.id)}>
-                  <span className="title">{s.title}</span>
+                  <span className="title">
+                    {s.title}
+                    {(s as { snippet?: string }).snippet ? <span className="snippet">{(s as { snippet?: string }).snippet}</span> : null}
+                  </span>
                   <span className="when mono">{new Date(s.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</span>
+                  <button
+                    className="del exp"
+                    title="Export as Markdown into the workspace (Ctrl+Shift+E)"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      exportChat(s.id);
+                    }}
+                  >
+                    <Icon.Download />
+                  </button>
                   <button
                     className="del"
                     title="Delete chat"
@@ -393,7 +510,7 @@ export default function App() {
                   </button>
                 </div>
               ))}
-              {!sessions.length && <div className="muted small pad">No chats yet</div>}
+              {!(found ?? sessions).length && <div className="muted small pad">{found ? "No chats match" : "No chats yet"}</div>}
             </nav>
             <div className="sidebar-foot mono small muted" title={info.template.description}>
               {info.template.name}
@@ -436,14 +553,31 @@ export default function App() {
             </div>
           </main>
 
-          {railOpen ? (
-            <Rail plan={plan} trace={trace} local={local} model={currentModel?.label ?? model} onClose={() => setRailOpen(false)} />
+          {previewPath ? (
+            <>
+              <Resizer width={previewW} setWidth={(w) => (setPreviewW(w), store.set("enclave-preview-w", String(w)))} />
+              <PreviewPane
+                path={previewPath}
+                session={current}
+                changes={changes}
+                rev={previewRev}
+                platform={info.platform}
+                follow={follow}
+                setFollow={setFollow}
+                onOpen={openPreview}
+                onUndo={undo}
+                onClose={() => setPreviewPath(undefined)}
+              />
+            </>
+          ) : railOpen ? (
+            <Rail plan={plan} trace={trace} local={local} model={currentModel?.label ?? model} changes={changes} onOpen={openPreview} onUndo={undo} onClose={() => setRailOpen(false)} />
           ) : (
             <button className="rail-toggle icon-btn" title="Show plan and trace" onClick={() => setRailOpen(true)}>
               <Icon.Panel />
             </button>
           )}
         </div>
+        </PreviewContext.Provider>
       )}
 
       {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
@@ -666,7 +800,9 @@ const Entry = memo(
               {m.content.map((p, j) =>
                 p.type === "text" ? (
                   <div key={j} className="md">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{p.text}</ReactMarkdown>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]} components={MD_COMPONENTS}>
+                      {p.text}
+                    </ReactMarkdown>
                   </div>
                 ) : p.type === "tool_call" && p.name !== "update_plan" ? (
                   <ToolCall key={j} call={p} result={results[p.id]} approval={approvals[p.id]} decide={decide} />
@@ -674,6 +810,7 @@ const Entry = memo(
               )}
             </div>
           ))}
+          {!streaming && <CopyButton text={() => ms.flatMap((m) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : ""))).filter(Boolean).join("\n\n")} label="Copy reply" />}
           {busy && !(tail.streaming && tail.content.some((p) => p.type === "text")) && !Object.values(approvals).includes("pending") && <Working />}
         </div>
       </article>
@@ -688,6 +825,55 @@ const Entry = memo(
     return true;
   },
 );
+
+function CopyButton({ text, label = "Copy" }: { text: () => string; label?: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      className="copy-btn mono"
+      title={label}
+      onClick={async () => {
+        await navigator.clipboard.writeText(text()).catch(() => {});
+        setDone(true);
+        setTimeout(() => setDone(false), 1200);
+      }}
+    >
+      {done ? <Icon.Check /> : <Icon.Copy />} {done ? "Copied" : label}
+    </button>
+  );
+}
+
+const textOf = (n: ReactNode): string =>
+  typeof n === "string" || typeof n === "number" ? String(n) : Array.isArray(n) ? n.map(textOf).join("") : n && typeof n === "object" && "props" in n ? textOf((n as { props: { children?: ReactNode } }).props.children) : "";
+
+/** Code blocks get a copy button. */
+const MD_COMPONENTS = {
+  pre: ({ children }: { children?: ReactNode }) => (
+    <div className="code-block">
+      <CopyButton text={() => textOf(children).replace(/\n$/, "")} />
+      <pre>{children}</pre>
+    </div>
+  ),
+};
+
+/** Drag handle between the chat and the preview pane. */
+function Resizer({ width, setWidth }: { width: number; setWidth: (w: number) => void }) {
+  return (
+    <div
+      className="resizer"
+      role="separator"
+      aria-orientation="vertical"
+      onPointerDown={(e) => {
+        const x0 = e.clientX;
+        const w0 = width;
+        const move = (ev: PointerEvent) => setWidth(Math.max(320, Math.min(window.innerWidth - 520, w0 + x0 - ev.clientX)));
+        const up = () => (window.removeEventListener("pointermove", move), window.removeEventListener("pointerup", up));
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+      }}
+    />
+  );
+}
 
 function Working() {
   return (
@@ -731,6 +917,9 @@ function ToolCall(props: {
   const arg = toolArg(call.input);
   const state = approval === "pending" ? "wait" : !result ? "run" : result.isError ? "err" : "ok";
   const c = custody(call.name);
+  const openPreview = useContext(PreviewContext);
+  const change = proposals.get(call.id);
+  const filePath = FILE_TOOLS.has(call.name) && typeof call.input.path === "string" ? call.input.path : undefined;
   return (
     <div className={`tool ${state}`}>
       <details>
@@ -739,6 +928,18 @@ function ToolCall(props: {
           <span className="tool-name mono">{toolLabel(call.name)}</span>
           {arg && <span className="tool-arg mono">{arg}</span>}
           {c.label !== "workspace" && <span className={`custody mono ${c.out ? "out" : ""}`}>{c.label}</span>}
+          {filePath && state === "ok" && (
+            <button
+              className="peek mono"
+              title="Show in the preview pane"
+              onClick={(e) => {
+                e.preventDefault();
+                openPreview(filePath);
+              }}
+            >
+              <Icon.Eye /> Preview
+            </button>
+          )}
           {approval === "allowed" || approval === "denied" ? (
             <span className={`stamp mono ${approval}`}>{approval === "allowed" ? "Approved" : "Declined"}</span>
           ) : (
@@ -785,6 +986,15 @@ function ToolCall(props: {
               Allow
             </button>
           </div>
+          {change && (
+            <div className="permit-diff">
+              <div className="mono small">
+                {change.isNew ? "New file" : "Changes"} · <span className="plus">+{change.added}</span> <span className="minus">−{change.removed}</span>
+              </div>
+              <DiffView lines={change.diff} max={60} />
+            </div>
+          )}
+
         </div>
       )}
     </div>
@@ -976,9 +1186,13 @@ function Rail(props: {
   trace: { id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[];
   local: boolean;
   model: string;
+  changes: FileChange[];
+  onOpen: (path: string) => void;
+  onUndo: (path?: string) => void;
   onClose: () => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
+  const changed = props.changes.filter((c) => c.status !== "unchanged");
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [props.trace]);
@@ -999,6 +1213,30 @@ function Rail(props: {
         ))}
         {!props.plan.length && <li className="muted small empty">The assistant shows its plan here for work with several steps.</li>}
       </ol>
+      <div className="label rule-top custody-head">
+        <span>Changed files</span>
+        {changed.some((c) => c.restorable) && (
+          <button className="link-btn mono" title="Put every file back as it was before this chat" onClick={() => props.onUndo()}>
+            Undo all
+          </button>
+        )}
+      </div>
+      <div className="changed ruled">
+        {changed.map((c) => (
+          <div key={c.path} className="changed-row">
+            <span className={`st st-${c.status} mono`}>{c.status === "added" ? "A" : c.status === "deleted" ? "D" : "M"}</span>
+            <button className="changed-path mono" title={`Preview ${c.path}`} onClick={() => props.onOpen(c.path)}>
+              {c.path}
+            </button>
+            {c.restorable && (
+              <button className="icon-btn" title="Undo this file" onClick={() => props.onUndo(c.path)}>
+                <Icon.Undo />
+              </button>
+            )}
+          </div>
+        ))}
+        {!changed.length && <div className="muted small empty">Files the assistant writes show here, with a preview and undo.</div>}
+      </div>
       <div className="label rule-top custody-head">
         <span>Custody</span>
         <span>
