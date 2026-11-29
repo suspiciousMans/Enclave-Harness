@@ -213,17 +213,18 @@ async function main() {
       if (sub === "add") {
         const name = rest.join(" ") || str("name");
         const t = store.add({ name: name ?? "", prompt: str("prompt") ?? "", schedule: str("every") ?? str("at") ?? "", allowTools: str("allow")?.split(",").filter(Boolean) });
-        return console.log(`${green("Scheduled")} ${bold(t.name)} ${mute(`(${t.id})`)} ${describeSchedule(t.schedule)} · next ${new Date(t.nextRun!).toLocaleString()}\n${mute("Runs while the desktop app or `enclave serve` is running.")}`);
+        return console.log(`${green("Scheduled")} ${bold(t.name)} ${mute(`(${t.id})`)} ${describeSchedule(t.schedule)} · next ${stamp(t.nextRun!)}\n${mute("Runs while the desktop app or `enclave serve` is running.")}`);
       }
       if (sub === "remove" || sub === "rm") return store.remove(rest[0]), console.log(`Removed ${rest[0]}`);
       if (sub === "enable" || sub === "disable") return store.update(rest[0], { enabled: sub === "enable" }), console.log(`${rest[0]} ${sub === "enable" ? green("on") : mute("off")}`);
+      if (sub && sub !== "list" && sub !== "ls") throw new Error(`unknown "schedule ${sub}". Use add, remove, enable, disable or list.`);
       console.log(ui.rule(bold("Scheduled tasks")));
       const list = store.list();
       if (!list.length) console.log(mute(' None yet. enclave schedule add "Morning brief" --every "weekdays 08:30" --prompt "Summarize new files in inbox/"'));
       for (const t of list)
         console.log(
-          ` ${t.enabled ? ui.ink("■") : mute("□")} ${ui.pad(bold(t.name), 28)} ${ui.pad(describeSchedule(t.schedule), 26)} ${mute(t.enabled && t.nextRun ? `next ${new Date(t.nextRun).toLocaleString()}` : "off")}  ${mute(t.id)}` +
-            (t.lastRun ? `\n   ${t.lastRun.ok ? mute("last ok") : red("last failed")} ${mute(new Date(t.lastRun.at).toLocaleString())} ${mute(short(t.lastRun.summary, 60))}` : ""),
+          ` ${t.enabled ? ui.ink("■") : mute("□")} ${ui.pad(bold(t.name), 28)} ${ui.pad(describeSchedule(t.schedule), 26)} ${mute(t.enabled && t.nextRun ? `next ${stamp(t.nextRun)}` : "off")}  ${mute(t.id)}` +
+            (t.lastRun ? `\n   ${t.lastRun.ok ? mute("last ok") : red("last failed")} ${mute(stamp(t.lastRun.at))} ${mute(short(t.lastRun.summary, 60))}` : ""),
         );
       return;
     }
@@ -418,6 +419,7 @@ function renderer() {
 }
 
 const short = ui.short;
+const stamp = (iso: string) => new Date(iso).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 async function runOnce(harness: Harness, prompt: string) {
   const files = str("attach") ? attachFiles(harness, str("attach")!.split(",").map((x) => x.trim()).filter(Boolean)) : [];

@@ -24,10 +24,26 @@ export function readConfig(base = appDataDir()): UserConfig {
   const f = configFile(base);
   if (!fs.existsSync(f)) return {};
   try {
-    return JSON.parse(fs.readFileSync(f, "utf8"));
+    return cleanConfig(JSON.parse(fs.readFileSync(f, "utf8")));
   } catch {
     return {};
   }
+}
+
+const isText = (v: unknown): v is string => typeof v === "string";
+const isTextList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+/** Drops settings of the wrong shape (a hand-edited file, an old version) instead of failing on them later. */
+export function cleanConfig(raw: unknown): UserConfig {
+  if (!isObject(raw)) return {};
+  const c: UserConfig = {};
+  for (const k of ["defaultTemplate", "workspace", "instructions"] as const) if (isText(raw[k])) c[k] = raw[k];
+  for (const k of ["templatePaths", "disabledSkills", "recentWorkspaces"] as const) if (isTextList(raw[k])) c[k] = raw[k];
+  if (raw.theme === "system" || raw.theme === "light" || raw.theme === "dark") c.theme = raw.theme;
+  if (isObject(raw.keys)) c.keys = Object.fromEntries(Object.entries(raw.keys).filter(([, v]) => isText(v))) as Record<string, string>;
+  if (isObject(raw.mcp)) c.mcp = Object.fromEntries(Object.entries(raw.mcp).filter(([, v]) => isObject(v))) as UserConfig["mcp"];
+  return c;
 }
 
 export function writeConfig(cfg: UserConfig, base = appDataDir()) {

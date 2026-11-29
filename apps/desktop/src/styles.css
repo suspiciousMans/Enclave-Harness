@@ -1566,6 +1566,10 @@ table.audit .num {
   .gutter {
     display: none;
   }
+  /* With the gutter gone the record is one column; otherwise it lands in the 0px gutter column. */
+  .entry {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .plate {
     grid-template-columns: 1fr 1fr;
     row-gap: 12px;
@@ -2243,11 +2247,22 @@ table.audit .num {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The sidebar is hidden here, so it takes no grid column: chat, resizer, pane. */
 @media (max-width: 1100px) {
   .chat-layout.with-preview {
-    grid-template-columns: 0 minmax(320px, 1fr) 6px var(--preview-w, 460px);
+    grid-template-columns: minmax(300px, 1fr) 6px min(var(--preview-w, 460px), 55vw);
   }
   .chat-layout.with-preview .sidebar {
+    display: none;
+  }
+}
+/* Too narrow for both: the pane takes the window until it is closed. */
+@media (max-width: 760px) {
+  .chat-layout.with-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chat-layout.with-preview > .main,
+  .chat-layout.with-preview > .resizer {
     display: none;
   }
 }

@@ -13,6 +13,8 @@ export const ARTIFACT_TYPES: ArtifactType[] = ["html", "svg", "markdown", "code"
 export interface ArtifactVersion {
   content: string;
   at: string;
+  /** Index of the chat message that made this version, so an edit or retry can take it back. */
+  msg?: number;
 }
 export interface Artifact {
   id: string;
@@ -72,16 +74,16 @@ export class ArtifactStore {
   }
 
   /** New artifact. The id comes from the title; a clash gets a number. */
-  create(session: string, o: { title: string; type: ArtifactType; content: string; language?: string; id?: string }): Artifact {
+  create(session: string, o: { title: string; type: ArtifactType; content: string; language?: string; id?: string; msg?: number }): Artifact {
     let id = o.id && /^[\w-]+$/.test(o.id) ? o.id : slug(o.title);
     for (let i = 2; this.get(session, id); i++) id = `${slug(o.title)}-${i}`;
-    const a: Artifact = { id, title: o.title, type: o.type, language: o.language, versions: [{ content: o.content, at: new Date().toISOString() }] };
+    const a: Artifact = { id, title: o.title, type: o.type, language: o.language, versions: [{ content: o.content, at: new Date().toISOString(), msg: o.msg }] };
     this.save(session, a);
     return a;
   }
 
   /** New version: the whole content, or one exact replacement in the latest version. */
-  update(session: string, id: string, o: { content?: string; old_string?: string; new_string?: string; title?: string }): Artifact {
+  update(session: string, id: string, o: { content?: string; old_string?: string; new_string?: string; title?: string; msg?: number }): Artifact {
     const a = this.get(session, id);
     if (!a) throw new Error(`No artifact "${id}" in this chat. Use action "create".`);
     const last = a.versions[a.versions.length - 1].content;
@@ -94,9 +96,20 @@ export class ArtifactStore {
       next = last.replace(o.old_string, () => o.new_string ?? "");
     } else throw new Error("give content, or old_string and new_string");
     if (o.title) a.title = o.title;
-    a.versions.push({ content: next, at: new Date().toISOString() });
+    a.versions.push({ content: next, at: new Date().toISOString(), msg: o.msg });
     this.save(session, a);
     return a;
+  }
+
+  /** After an edit or retry drops messages from `keep` on: drops the versions they made, and artifacts left with none. */
+  rollback(session: string, keep: number) {
+    for (const { id } of this.list(session)) {
+      const a = this.get(session, id)!;
+      const versions = a.versions.filter((v) => v.msg === undefined || v.msg < keep);
+      if (versions.length === a.versions.length) continue;
+      if (!versions.length) fs.rmSync(this.file(session, id), { force: true });
+      else this.save(session, { ...a, versions });
+    }
   }
 
   /** Writes a version into the workspace under artifacts/ and returns the workspace path. */

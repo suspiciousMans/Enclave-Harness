@@ -5,7 +5,7 @@ import { api, type Artifact, type ArtifactSummary, type DiffLine, type FileChang
 import { Icon } from "./icons";
 
 /** Lets any tool card open a file or an artifact in the side pane without threading props through the ledger. */
-export const PreviewContext = createContext<{ file: (path: string) => void; artifact: (id: string) => void }>({ file: () => {}, artifact: () => {} });
+export const PreviewContext = createContext<{ file: (path: string) => void; artifact: (id: string, version?: number) => void }>({ file: () => {}, artifact: () => {} });
 
 export const PREVIEWABLE = /\.(html?|svg|png|jpe?g|gif|webp|pdf|docx|pptx|xlsx|odt|ods|odp|csv|tsv|md|markdown|txt|json|ya?ml|css|js|ts|tsx|py)$/i;
 
@@ -305,6 +305,8 @@ export function ArtifactPane(props: {
   id: string;
   list: ArtifactSummary[];
   rev: number;
+  /** A version to show first (from a card in the chat); otherwise the latest. */
+  version?: number;
   onPick: (id: string) => void;
   onSaved: (path: string) => void;
   onClose: () => void;
@@ -320,10 +322,10 @@ export function ArtifactPane(props: {
       live = false;
     };
   }, [props.session, props.id, props.rev]);
-  useEffect(() => (setV(0), setShowSource(false)), [props.id]);
+  useEffect(() => (setV(props.version ?? 0), setShowSource(false)), [props.id, props.version]);
   if (!art) return <aside className="preview"><p className="muted small pad mono">Loading…</p></aside>;
   const n = art.versions.length;
-  const cur = v || n;
+  const cur = v && v < n ? v : n;
   const content = art.versions[cur - 1].content;
   const rendered = art.type === "html" || art.type === "svg" || art.type === "markdown" || art.type === "csv";
   return (

@@ -131,6 +131,7 @@ export default function App() {
   const [draft, setDraft] = useState("");
   const [previewPath, setPreviewPathState] = useState<string>();
   const [artifactId, setArtifactId] = useState<string>();
+  const [artifactVersion, setArtifactVersion] = useState<number>();
   const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
   const [artRev, setArtRev] = useState(0);
   // One side pane at a time: a workspace file or an artifact.
@@ -138,7 +139,7 @@ export default function App() {
     setArtifactId(undefined);
     setPreviewPathState(p);
   };
-  const openArtifact = useCallback((id: string) => (setPreviewPathState(undefined), setArtifactId(id)), []);
+  const openArtifact = useCallback((id: string, version?: number) => (setPreviewPathState(undefined), setArtifactId(id), setArtifactVersion(version)), []);
   const [previewRev, setPreviewRev] = useState(0);
   const [changes, setChanges] = useState<FileChange[]>([]);
   const [follow, setFollowState] = useState(() => store.get("enclave-follow") !== "0");
@@ -624,7 +625,12 @@ export default function App() {
             <WorkspaceSwitcher
               info={info}
               onSwitch={async (w) => {
-                await api.saveConfig({ workspace: w });
+                if (busy) return setNotice("Wait for the current reply to finish before switching folders.");
+                const ok = await api.saveConfig({ workspace: w }).then(
+                  () => true,
+                  (e) => (setNotice((e as Error).message), false),
+                );
+                if (!ok) return;
                 newChat();
                 await loadInfo();
                 await refreshSessions();
@@ -681,7 +687,8 @@ export default function App() {
                 id={artifactId}
                 list={artifacts}
                 rev={artRev}
-                onPick={openArtifact}
+                version={artifactVersion}
+                onPick={(id) => openArtifact(id)}
                 onSaved={(p) => setNotice(`Saved ${p}`)}
                 onClose={() => setArtifactId(undefined)}
               />
@@ -989,12 +996,12 @@ function ArtifactCard({ call, result }: { call: Extract<Part, { type: "tool_call
   const type = String(call.input.type ?? "");
   if (result?.isError) return <div className="tool err"><div className="art-card mono small">Artifact failed: {result.content.replace(/^Error: /, "")}</div></div>;
   return (
-    <button className={`art-card ${m ? "" : "pending"}`} disabled={!m} onClick={() => m && pane.artifact(m[2])}>
+    <button className={`art-card ${m ? "" : "pending"}`} disabled={!m} onClick={() => m && pane.artifact(m[2], Number(m[3]))}>
       <span className="art-icon">▣</span>
       <span className="art-text">
         <strong>{title}</strong>
         <span className="mono small muted">
-          {m ? `${type ? artifactLabel({ type: type as never, language: call.input.language as string | undefined }) + " · " : ""}version ${m[3]}` : call.input.action === "update" ? "Updating…" : "Making…"}
+          {m ? `${type ? artifactLabel({ type: type as never, language: call.input.language as string | undefined }) + " · " : call.input.action === "update" ? "Changed · " : ""}version ${m[3]}` : call.input.action === "update" ? "Updating…" : "Making…"}
         </span>
       </span>
       {m && <span className="mono small art-open">Open</span>}
@@ -1779,10 +1786,19 @@ function WorkspaceSwitcher({ info, onSwitch, onMore }: { info: Info; onSwitch: (
   const [open, setOpen] = useState(false);
   const name = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
   const recents = (info.recentWorkspaces ?? []).filter((w) => w !== info.workspace);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => (document.removeEventListener("mousedown", away), document.removeEventListener("keydown", esc));
+  }, [open]);
   return (
-    <div className="ws-switch">
+    <div className="ws-switch" ref={box}>
       {open && (
-        <div className="ws-menu" onMouseLeave={() => setOpen(false)}>
+        <div className="ws-menu">
           <div className="label">Recent folders</div>
           {recents.map((w) => (
             <button key={w} className="ws-item" title={w} onClick={() => (setOpen(false), onSwitch(w))}>
@@ -1956,10 +1972,15 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
             disabled={!!props.info.policy?.template && !props.info.policy.template.includes(",")}
             value={props.info.template.id}
             onChange={async (e) => {
-              await api.switchTemplate(e.target.value);
-              await props.onChanged();
+              try {
+                await api.switchTemplate(e.target.value);
+                await props.onChanged();
+              } catch (err) {
+                setMsg((err as Error).message);
+              }
             }}
           >
+            {!templates.some((t) => t.id === props.info.template.id) && <option value={props.info.template.id}>{props.info.template.name} (from a folder)</option>}
             {templates.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}

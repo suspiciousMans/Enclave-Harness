@@ -234,11 +234,11 @@ export class Harness {
           const session = ctx.sessionId ?? "scratch";
           const a =
             input.action === "update"
-              ? this.artifacts.update(session, String(input.id ?? ""), input as { content?: string; old_string?: string; new_string?: string; title?: string })
+              ? this.artifacts.update(session, String(input.id ?? ""), { ...(input as { content?: string; old_string?: string; new_string?: string; title?: string }), msg: ctx.messageIndex })
               : (() => {
                   if (!input.title || typeof input.content !== "string") throw new Error("create needs title, type and content");
                   const type = (ARTIFACT_TYPES.includes(input.type as ArtifactType) ? input.type : "markdown") as ArtifactType;
-                  return this.artifacts.create(session, { title: String(input.title), type, content: input.content, language: input.language as string | undefined });
+                  return this.artifacts.create(session, { title: String(input.title), type, content: input.content, language: input.language as string | undefined, msg: ctx.messageIndex });
                 })();
           ctx.emit?.({ type: "artifact", artifact: summary(a) });
           return `${input.action === "update" ? "Updated" : "Created"} artifact "${a.title}" (id: ${a.id}, version ${a.versions.length}). It is shown to the user beside the chat.`;
@@ -427,7 +427,7 @@ export class Harness {
                   /* the tool reports a bad path itself */
                 }
               }
-              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir, sessionId: opts.sessionId });
+              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir, sessionId: opts.sessionId, messageIndex: messages.length - 1 });
             } catch (e) {
               content = `Error: ${(e as Error).message}`;
               isError = true;

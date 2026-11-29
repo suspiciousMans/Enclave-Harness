@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import { Harness } from "./harness.js";
-import { readConfig, writeConfig, type UserConfig } from "./config.js";
+import { cleanConfig, readConfig, writeConfig, type UserConfig } from "./config.js";
 import { appDataDir, sessionsDir, userTemplatesDir } from "./paths.js";
 import { SessionStore, sessionMarkdown, titleFrom } from "./sessions.js";
 import { mimeFor, preview } from "./preview.js";
@@ -44,9 +44,11 @@ export async function startServer(opts: ServerOptions) {
   const policy = loadPolicy();
   const skillsLocked = policy?.skills?.create === false;
   let harness: Harness | undefined;
+  // The template as it was asked for (an id or a folder path), so a reload finds it again.
+  let templateRef = "";
   const loadHarness = async (ref: string) => {
-    await harness?.close();
-    harness = await Harness.create(loadTemplate(policy?.template ?? ref, searchPaths()), {
+    // Build the new one before closing the old, so a bad template or setting leaves the engine working.
+    const next = await Harness.create(loadTemplate(policy?.template ?? ref, searchPaths()), {
       policy: policy ?? null,
       workspace: opts.workspace ?? cfg.workspace,
       keys: cfg.keys,
@@ -55,6 +57,10 @@ export async function startServer(opts: ServerOptions) {
       instructions: cfg.instructions,
       mcp: cfg.mcp,
     });
+    const old = harness;
+    harness = next;
+    templateRef = ref;
+    await old?.close();
     return harness;
   };
   await loadHarness(opts.template ?? cfg.defaultTemplate ?? "default");
@@ -127,7 +133,7 @@ export async function startServer(opts: ServerOptions) {
         tools: [...h.tools.keys()].filter((k) => k.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "__")).length,
         error: h.mcpErrors[name],
       })),
-      recentWorkspaces: cfg.recentWorkspaces ?? [],
+      recentWorkspaces: (cfg.recentWorkspaces ?? []).filter((w) => fs.existsSync(w)),
       rawBase: `/raw/${previewToken}`,
       scheduler: !opts.noScheduler,
       sandbox: { ...h.sandbox, kind: sandboxKind() ?? null },
@@ -209,16 +215,25 @@ export async function startServer(opts: ServerOptions) {
         return send(res, 200, { ...cfg, keys: masked });
       }
       if (a === "config" && req.method === "PUT") {
-        const next = (await body(req)) as UserConfig;
+        const raw = await body(req);
+        const next = cleanConfig(raw);
+        for (const [k, v] of Object.entries(raw ?? {})) if (k !== "keys" && v !== null && !(k in next)) throw new HttpError(400, `the setting "${k}" has the wrong shape`);
+        if (next.workspace && !fs.statSync(next.workspace, { throwIfNoEntry: false })?.isDirectory()) throw new HttpError(400, `There is no folder at ${next.workspace}.`);
         const keys = { ...(cfg.keys ?? {}) };
         for (const [k, v] of Object.entries(next.keys ?? {})) {
           if (v === "") delete keys[k];
           else if (!v.startsWith("…")) keys[k] = v;
         }
+        const prev = cfg;
         cfg = { ...cfg, ...next, keys };
         if (next.workspace) cfg.recentWorkspaces = [next.workspace, ...(cfg.recentWorkspaces ?? []).filter((w) => w !== next.workspace)].slice(0, 8);
+        try {
+          await loadHarness(templateRef);
+        } catch (e) {
+          cfg = prev;
+          throw new HttpError(400, (e as Error).message);
+        }
         writeConfig(cfg, base);
-        await loadHarness(harness!.template.id);
         return send(res, 200, { ok: true });
       }
 
@@ -298,6 +313,7 @@ export async function startServer(opts: ServerOptions) {
         if (req.method === "GET") return send(res, 200, { text: fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "", file: f });
         if (req.method === "PUT") {
           const { text } = await body(req);
+          if (text !== undefined && typeof text !== "string") throw new HttpError(400, "text must be text");
           if (String(text ?? "").trim()) fs.writeFileSync(f, String(text));
           else fs.rmSync(f, { force: true });
           return send(res, 200, { ok: true });
@@ -311,12 +327,13 @@ export async function startServer(opts: ServerOptions) {
         req.on("close", () => (clearInterval(ping), listeners.delete(res)));
         return;
       }
-      if (a === "schedules") {
+      if (a === "schedules") try {
         if (!b && req.method === "GET") return send(res, 200, tasks.list().map(taskView));
         if (!b && req.method === "POST") return send(res, 200, taskView(tasks.add(await body(req))));
         if (!b && req.method === "PUT") {
           // Check a schedule as it is typed: its description and the next three times.
           const { schedule } = await body(req);
+          if (typeof schedule !== "string" || !schedule.trim()) return send(res, 200, { ok: false, error: "type a schedule" });
           try {
             const { nextRun } = await import("./scheduler.js");
             const times: string[] = [];
@@ -334,6 +351,10 @@ export async function startServer(opts: ServerOptions) {
           scheduler.runNow(b).catch(() => {});
           return send(res, 202, { ok: true });
         }
+      } catch (e) {
+        if (e instanceof HttpError) throw e;
+        const m = (e as Error).message;
+        throw new HttpError(m === "task not found" ? 404 : 400, m);
       }
       if (a === "search" && req.method === "GET") return send(res, 200, store.search(url.searchParams.get("q") ?? ""));
 
@@ -381,6 +402,7 @@ export async function startServer(opts: ServerOptions) {
           if (!e2 && req.method === "GET") return send(res, 200, { ...art, raw: `/art/${previewToken}/${s.id}/${art.id}` });
           if (e2 === "save" && req.method === "POST") {
             const { version } = await body(req);
+            if (version !== undefined && !art.versions[Number(version) - 1]) return send(res, 404, { error: "no such version" });
             return send(res, 200, { path: harness!.artifacts.saveToWorkspace(s.id, art.id, harness!.workspace, Number(version) || undefined) });
           }
         }
@@ -423,6 +445,7 @@ export async function startServer(opts: ServerOptions) {
           if (!Number.isInteger(n) || n < 0 || n > s.messages.length) return send(res, 400, { error: "bad keep" });
           s.messages = s.messages.slice(0, n);
           store.save(s);
+          harness!.artifacts.rollback(s.id, n);
           return send(res, 200, s);
         }
         if (c === "stop" && req.method === "POST") {
@@ -472,7 +495,7 @@ export async function startServer(opts: ServerOptions) {
       }
       return send(res, 404, { error: "not found" });
     } catch (e) {
-      if (!res.headersSent) send(res, 500, { error: (e as Error).message });
+      if (!res.headersSent) send(res, e instanceof HttpError ? e.status : /^bad \w+ id$/.test((e as Error).message) ? 400 : 500, { error: (e as Error).message });
       else res.end();
     }
   });
@@ -501,5 +524,19 @@ async function body(req: http.IncomingMessage): Promise<any> {
   for await (const c of req) chunks.push(c as Buffer);
   const raw = Buffer.concat(chunks).toString("utf8");
   if (raw.length > 150_000_000) throw new Error("request too large");
-  return raw ? JSON.parse(raw) : {};
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new HttpError(400, "the request body is not valid JSON");
+  }
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
 }

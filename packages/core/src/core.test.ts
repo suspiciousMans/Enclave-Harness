@@ -421,3 +421,24 @@ test("images go to the model as data, personal instructions in the prompt", asyn
   assert.match(JSON.stringify(seen.messages[0].content), /cannot see images/);
   await h.close();
 });
+
+test("an edit or retry takes back the artifact versions it dropped", () => {
+  const store = new ArtifactStore(fs.mkdtempSync(path.join(os.tmpdir(), "art-")));
+  store.create("s", { title: "Kept", type: "markdown", content: "a", msg: 1 });
+  store.update("s", "kept", { content: "b", msg: 3 });
+  store.create("s", { title: "Dropped", type: "markdown", content: "x", msg: 3 });
+  store.rollback("s", 3);
+  assert.deepEqual(store.list("s").map((a) => [a.id, a.version]), [["kept", 1]]);
+});
+
+test("cron with day of month and day of week fires on either, as cron does", async () => {
+  const { nextRun, TaskStore } = await import("./scheduler.js");
+  // Sunday 1 Nov 2026: the 1st of the month matches before the next Monday.
+  const d = nextRun("0 9 1 * 1", new Date(2026, 9, 31, 12));
+  assert.equal(d.getDate(), 1);
+  const ts = new TaskStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ts-")), "s.json"));
+  assert.throws(() => ts.remove("nope"), /not found/);
+  const t = ts.add({ name: "A", prompt: "B", schedule: "hourly" });
+  assert.throws(() => ts.update(t.id, { name: " " }), /name/);
+  assert.throws(() => ts.update(t.id, { schedule: "zzz" }), /could not read/);
+});

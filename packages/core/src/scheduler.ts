@@ -93,11 +93,15 @@ export function nextRun(schedule: string, from: Date, last?: Date): Date {
     return new Date(n > from.getTime() ? n : from.getTime() + p.everyMs);
   }
   const [mins, hours, doms, months, dows] = cronFields(p.cron);
+  // As in cron: when both day of month and day of week are set, either one matching is enough.
+  const [, , domF, , dowF] = p.cron.split(" ");
+  const either = domF !== "*" && dowF !== "*";
+  const dayOk = (d: Date) => (either ? doms.has(d.getDate()) || dows.has(d.getDay()) : doms.has(d.getDate()) && dows.has(d.getDay()));
   const d = new Date(from);
   d.setSeconds(0, 0);
   d.setMinutes(d.getMinutes() + 1);
   for (let i = 0; i < 366 * 24 * 60; i++) {
-    if (months.has(d.getMonth() + 1) && doms.has(d.getDate()) && dows.has(d.getDay()) && hours.has(d.getHours()) && mins.has(d.getMinutes())) return d;
+    if (months.has(d.getMonth() + 1) && dayOk(d) && hours.has(d.getHours()) && mins.has(d.getMinutes())) return d;
     // Skip whole hours when the hour cannot match.
     if (!hours.has(d.getHours())) {
       d.setMinutes(0);
@@ -161,7 +165,9 @@ export class TaskStore {
     const tasks = this.list();
     const i = tasks.findIndex((t) => t.id === id);
     if (i < 0) throw new Error("task not found");
-    const next = { ...tasks[i], ...patch, id };
+    const next = { ...tasks[i], ...patch, id, createdAt: tasks[i].createdAt };
+    if (!next.name?.trim() || !next.prompt?.trim()) throw new Error("a task needs a name and a prompt");
+    if (patch.schedule !== undefined) parseSchedule(next.schedule);
     if (patch.schedule !== undefined || (patch.enabled && !tasks[i].enabled)) next.nextRun = nextRun(next.schedule, new Date()).toISOString();
     tasks[i] = next;
     this.write(tasks);
@@ -169,7 +175,9 @@ export class TaskStore {
   }
 
   remove(id: string) {
-    this.write(this.list().filter((t) => t.id !== id));
+    const tasks = this.list();
+    if (!tasks.some((t) => t.id === id)) throw new Error("task not found");
+    this.write(tasks.filter((t) => t.id !== id));
   }
 
   /** Enabled tasks whose next run is due. A run missed while nothing was running counts once. */

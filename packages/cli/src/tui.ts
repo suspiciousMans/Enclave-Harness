@@ -615,6 +615,10 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         return true;
       }
       case "export": {
+        if (!session.messages.length) {
+          notice("Export", [ui.mute("Nothing to export yet.")]);
+          return true;
+        }
         const name = (session.title.replace(/[\\/:*?"<>|\x00-\x1f]/g, "").trim().slice(0, 60) || "chat") + ".md";
         const file = path.join(harness.workspace, "exports", name);
         fs.mkdirSync(path.dirname(file), { recursive: true });
