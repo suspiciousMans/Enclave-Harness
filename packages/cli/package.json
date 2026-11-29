@@ -10,6 +10,6 @@
     "compile": "node scripts/compile-engine.mjs"
   },
   "dependencies": {
-    "@enclave/core": "0.1.0"
+    "@enclave/core": "0.2.0"
   }
 }
