@@ -143,3 +143,42 @@ test("attachments land in the workspace and are announced to the model", async (
   assert.ok(hidden && hidden.type === "text" && hidden.files?.[0] === a && hidden.text.includes(a));
   assert.equal(m.content.at(-1)?.type === "text" && m.content.at(-1)?.type === "text" ? (m.content.at(-1) as { text: string }).text : "", "summarize this");
 });
+
+import { SearchIndex, chunkText, terms } from "./search-index.js";
+
+test("search index: words, meaning, pages and incremental updates", async () => {
+  const ws = tmp();
+  fs.mkdirSync(path.join(ws, "contracts"));
+  fs.copyFileSync(path.join(fixtures, "sample.pdf"), path.join(ws, "contracts", "northwind.pdf"));
+  fs.copyFileSync(path.join(fixtures, "sample.docx"), path.join(ws, "board.docx"));
+  fs.writeFileSync(path.join(ws, "notes.md"), "Standup: Marco fixes the scanner crash.\n\nDana chases the budget numbers.");
+  assert.deepEqual(terms("Payments were Pending"), ["payment", "pend"]);
+  assert.equal(chunkText("--- page 1 of 2 ---\nA\n\n--- page 2 of 2 ---\nB")[1].where, "page 2");
+
+  // A toy embedding: one dimension per concept, so "payment terms" lands near "net 30" with no shared word.
+  const concepts = [/net 30|payment|invoice/i, /hire|engineer|recruit/i, /scanner|crash/i];
+  let calls = 0;
+  const embed = async (texts: string[]) => (calls++, texts.map((t) => concepts.map((c) => (c.test(t) ? 1 : 0.01))));
+  const ix = new SearchIndex(ws, path.join(tmp(), "ix.json"), embed, "toy");
+  const meaning = await ix.search("payment terms");
+  assert.equal(meaning[0].file, "contracts/northwind.pdf");
+  assert.equal(meaning[0].where, "page 1");
+  assert.equal(meaning[0].via, "meaning");
+  const words = await ix.search("budget");
+  assert.ok(words.some((h) => h.file === "notes.md" && h.via !== "meaning"));
+  assert.ok((await ix.search("recruiting engineers"))[0].file === "board.docx");
+
+  // Unchanged files are not re-read or re-embedded; changed ones are.
+  const before = calls;
+  assert.equal((await ix.update()).added, 0);
+  fs.writeFileSync(path.join(ws, "notes.md"), "New: the invoice is overdue.");
+  assert.equal((await ix.update()).added, 1);
+  assert.equal(calls, before + 1);
+  fs.rmSync(path.join(ws, "board.docx"));
+  assert.equal((await ix.update()).removed, 1);
+
+  // Without embeddings, or when the model is missing, search still ranks by words.
+  const broken = new SearchIndex(ws, path.join(tmp(), "ix2.json"), async () => { throw new Error("model not found"); }, "missing");
+  assert.equal((await broken.search("invoice overdue"))[0].file, "notes.md");
+  assert.match(broken.embedError ?? "", /model not found/);
+});

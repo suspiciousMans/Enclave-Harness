@@ -25,6 +25,12 @@ export class OpenAICompatProvider implements Provider {
     });
   }
 
+  /** Embedding vectors for `texts` (OpenAI /v1/embeddings; Ollama, LM Studio and vLLM serve it too). */
+  async embed(model: string, texts: string[]): Promise<number[][]> {
+    const r = await this.client.embeddings.create({ model, input: texts }, { timeout: 120_000, maxRetries: 0 });
+    return [...r.data].sort((a, b) => a.index - b.index).map((d) => d.embedding as number[]);
+  }
+
   async listModels(): Promise<string[]> {
     const out: string[] = [];
     for await (const m of this.client.models.list()) out.push(m.id);

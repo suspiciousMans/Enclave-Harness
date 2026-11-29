@@ -8,6 +8,7 @@ import { appDataDir } from "./paths.js";
 import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skillInstructions, type Skill } from "./skills.js";
 import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
+import { SearchIndex, excerpt } from "./search-index.js";
 import type { HarnessTemplate, ModelConfig, ToolPolicy } from "./template.js";
 import type { AgentEvent, Message, Part, Provider, StopReason } from "./types.js";
 
@@ -89,8 +90,51 @@ export class Harness {
   }
 
   /** Tools that need the harness itself: skills and memory. */
+  private _index?: SearchIndex;
+  /** The workspace search index, created on first use. Embeddings come from the template's embeddings model. */
+  get index(): SearchIndex {
+    if (!this._index) {
+      const e = this.template.embeddings;
+      const p = e ? this.providers.get(e.provider) : undefined;
+      const embed = p && "embed" in p ? (texts: string[]) => (p as OpenAICompatProvider).embed(e!.model, texts) : undefined;
+      this._index = new SearchIndex(this.workspace, SearchIndex.fileFor(this.dataDir, this.workspace), embed, e ? `${e.provider}/${e.model}` : undefined);
+    }
+    return this._index;
+  }
+
+  /** Search the workspace and format the hits for the model or a terminal. */
+  async searchDocuments(query: string, limit = 6): Promise<string> {
+    const hits = await this.index.search(query, limit);
+    const e = this.template.embeddings;
+    const note = !e
+      ? "\n(Search by meaning is not set up for this template; results match words only.)"
+      : this.index.embedError
+        ? `\n(Search by meaning is unavailable: ${/connection|ECONNREFUSED|fetch failed/i.test(this.index.embedError) ? `${e.provider} is not running` : this.index.embedError.slice(0, 160).replace(/\.$/, "")}. Results match words only. To turn it on with Ollama: ollama pull ${e.model})`
+        : "";
+    if (!hits.length) return `No passages matched "${query}".${note}`;
+    return (
+      hits
+        .map((h, i) => `${i + 1}. ${h.file}${h.where ? ` · ${h.where}` : ""}  [${h.via === "both" ? "words + meaning" : h.via}]\n   ${excerpt(h.text, query)}`)
+        .join("\n") + note
+    );
+  }
+
   private harnessTools(): Tool[] {
     return [
+      {
+        spec: {
+          name: "search_documents",
+          description:
+            "Search every document and text file in the workspace (PDF, Word, Excel, PowerPoint, Markdown, text) by meaning and by words. Returns the best-matching passages with file and page. Use it to find where something is discussed before reading whole files.",
+          inputSchema: {
+            type: "object",
+            properties: { query: { type: "string", description: "A question or a few key words" }, limit: { type: "number", description: "Passages to return, default 6" } },
+            required: ["query"],
+            additionalProperties: false,
+          },
+        },
+        run: async (input) => this.searchDocuments(String(input.query ?? ""), Math.min(20, Number(input.limit) || 6)),
+      },
       {
         spec: {
           name: "load_skill",

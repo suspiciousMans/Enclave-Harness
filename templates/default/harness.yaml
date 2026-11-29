@@ -61,10 +61,15 @@ models:
 defaultModel: llama3.3
 
 # allow = runs without asking, ask = user approves each call, deny = not offered
+# Search by meaning (search_documents). Runs on this machine; needs: ollama pull nomic-embed-text.
+# Without it, search still works and ranks by matching words.
+embeddings: { provider: ollama, model: nomic-embed-text }
+
 tools:
   read_file: allow
   list_dir: allow
   search_files: allow
+  search_documents: allow
   fetch_url: allow
   update_plan: allow
   load_skill: allow

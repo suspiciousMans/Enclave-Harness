@@ -29,6 +29,7 @@ jobs:
           (ollama serve > /tmp/ollama.log 2>&1 &)
           sleep 5
           ollama pull "$DEMO_MODEL"
+          ollama pull nomic-embed-text
           ollama list
       - name: Build
         run: |
@@ -41,6 +42,21 @@ jobs:
           mkdir -p ~/demo-ws && cp -r demo/workspace/* ~/demo-ws/
       - name: Warm up the model
         run: curl -s http://localhost:11434/api/generate -d "{\"model\":\"$DEMO_MODEL\",\"prompt\":\"hi\",\"stream\":false}" > /dev/null
+      - name: Search by meaning with a real embedding model
+        env:
+          ENCLAVE_HOME: /tmp/enclave-search
+        run: |
+          mkdir -p demo-out ~/demo-ws/contracts
+          cp packages/core/fixtures/sample.pdf ~/demo-ws/contracts/northwind-renewal.pdf
+          cp packages/core/fixtures/sample.xlsx ~/demo-ws/budget.xlsx
+          {
+            echo '$ enclave index'; enclave index -t demo/template -w ~/demo-ws
+            echo; echo '$ enclave search "how long do we have to give notice to end the deal?"'
+            enclave search -t demo/template -w ~/demo-ws "how long do we have to give notice to end the deal?"
+            echo; echo '$ enclave search "what are we spending on hardware?"'
+            enclave search -t demo/template -w ~/demo-ws "what are we spending on hardware?"
+          } 2>&1 | tee demo-out/search.txt
+          grep -q "embedded with" demo-out/search.txt
       - name: Record CLI
         env:
           DEMO_ROOT: ${{ github.workspace }}

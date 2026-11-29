@@ -70,6 +70,8 @@ export interface HarnessTemplate {
   /** Folder the file and shell tools are confined to. Defaults to the current directory. */
   workspace?: string;
   maxTurns?: number;
+  /** Embedding model for search by meaning, e.g. { provider: ollama, model: nomic-embed-text }. Optional. */
+  embeddings?: { provider: string; model: string };
   /** Absolute folder the template was loaded from (set by the loader). */
   dir: string;
 }
@@ -132,6 +134,7 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     skills: raw.skills,
     workspace: raw.workspace,
     maxTurns: raw.maxTurns ?? 50,
+    embeddings: raw.embeddings,
     dir,
   };
   if (t.system.endsWith(".md") && fs.existsSync(t.system)) t.system = fs.readFileSync(t.system, "utf8");

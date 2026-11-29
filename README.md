@@ -93,6 +93,18 @@ Attach files to a message:
 
 Attachments are copied into `attachments/` in the workspace; nothing is uploaded anywhere. `enclave read <file>` prints a document's text.
 
+## Search by meaning
+
+`search_documents` (and `enclave search "<question>"`) searches every document and text file in the workspace and returns the best passages with file and page. It ranks by matching words (BM25) and, when an embedding model is available, by meaning, fusing both. The index is kept in the app data folder and only re-reads files that changed (`enclave index` builds it up front).
+
+Meaning needs a local embedding model; the default template uses Ollama's `nomic-embed-text` (`ollama pull nomic-embed-text`). Set another in a template:
+
+```yaml
+embeddings: { provider: enclave-os, model: local/embed }
+```
+
+Without one, search still works on words and says so.
+
 ## Audit log and memory
 
 Every tool call is appended to `<data folder>/audit/YYYY-MM-DD.jsonl`: time, chat, template, model, tool, input (secrets redacted), who allowed it (`auto`, `approved`, `declined`, `denied`), result and duration. See it in the app's Activity view, with `/log` in the TUI, or `enclave log [--json]`.

@@ -84,6 +84,8 @@ ${ui.label("usage")}
   enclave skills delete <name>        Delete one of your skills
   enclave log [-n 50] [--json]        Audit log of every tool call
   enclave read <file>                 Print the text of a PDF, Word, Excel or PowerPoint file
+  enclave search "<question>"         Search the workspace's documents by meaning and words
+  enclave index                       Build or refresh the workspace search index
   enclave memory [add <text>|clear]   What the assistant remembers
   enclave serve                       Local engine API (used by the desktop app)
   enclave templates                   List templates
@@ -191,6 +193,25 @@ async function main() {
       return;
     }
     if (cmd === "skills") return skillsCommand(harness);
+    if (cmd === "search") {
+      const q = positional.slice(1).join(" ");
+      if (!q) throw new Error('usage: enclave search "<question>"');
+      return console.log(await harness.searchDocuments(q, Number(str("limit")) || 8));
+    }
+    if (cmd === "index") {
+      const t = Date.now();
+      const r = await harness.index.update();
+      const st = harness.index.stats();
+      console.log(`${ui.label("indexed")} ${r.files} files · ${r.passages} passages · ${r.added} updated · ${r.removed} removed · ${((Date.now() - t) / 1000).toFixed(1)}s`);
+      console.log(
+        st.embedModel
+          ? st.embedError
+            ? amber(`Search by meaning unavailable (${st.embedError.slice(0, 120)}). Words only. Try: ollama pull ${harness.template.embeddings?.model}`)
+            : `${ui.label("meaning")} ${st.withMeaning}/${st.passages} passages embedded with ${st.embedModel}`
+          : mute("No embedding model in this template; search ranks by words."),
+      );
+      return;
+    }
     if (cmd === "log") return logCommand(harness);
     if (cmd === "memory") return memoryCommand(harness);
     if (cmd === "chat") return await chat(harness);

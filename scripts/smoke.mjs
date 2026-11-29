@@ -85,6 +85,18 @@ const run = (args, opts = {}) =>
   );
 }
 {
+  // Search: builds the index and ranks by words even when no embedding model is running.
+  const sw = path.join(tmp, "search-ws");
+  fs.mkdirSync(sw, { recursive: true });
+  const fx = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../packages/core/fixtures");
+  fs.copyFileSync(path.join(fx, "sample.pdf"), path.join(sw, "northwind.pdf"));
+  fs.writeFileSync(path.join(sw, "notes.md"), "Dana chases the budget numbers.");
+  const r = await run(["search", "-t", "default", "-w", sw, "termination notice"]);
+  check("cli search finds a passage in a PDF", r.code === 0 && r.out.includes("northwind.pdf · page 2") && r.out.includes("90 days"), r.out);
+  const i = await run(["index", "-t", "default", "-w", sw]);
+  check("cli index reports files and passages", i.code === 0 && /2 files/.test(i.out), i.out);
+}
+{
   const r = await run(["templates"]);
   check("cli templates lists default + client-example", r.code === 0 && r.out.includes("default") && r.out.includes("client-example"), r.out);
 }
