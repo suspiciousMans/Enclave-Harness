@@ -18,7 +18,7 @@ await page.waitForTimeout(1500);
 await page.screenshot({ path: `${out}/1-welcome.png` });
 
 // Runs a skill from the template: the slash menu completes it, the skill's steps guide the model.
-const prompt = "/meeting-actions Read the meeting notes in the notes folder, then write action-items.md with owner, task and due date.";
+const prompt = "/meeting-actions Read the meeting notes in the notes folder, then call write_file to save action-items.md with owner, task and due date. Do not ask first; the app will ask me to approve the write.";
 await page.click("textarea");
 await page.keyboard.type(prompt, { delay: 18 });
 await page.waitForTimeout(500);

@@ -8,7 +8,7 @@ STEPS = [
     (2.5, "/"),            # open the command and skill menu
     (1.5, "meet"),
     (1.2, "\t"),           # complete /meeting-actions
-    (0.6, "use the notes in the notes folder and write action-items.md"),
+    (0.6, "read the notes folder, then call write_file to save action-items.md (do not ask first)"),
     (0.8, "\r"),
     ("approve", "y"),       # approve the file write when the modal shows
     ("idle", ""),           # wait for the run to finish
