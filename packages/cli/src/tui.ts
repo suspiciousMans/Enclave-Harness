@@ -51,6 +51,7 @@ const visibleLen = (s: string) => s.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").lengt
 function fit(s: string, w: number): string {
   let out = "";
   let n = 0;
+  let lastVis = -1;
   for (let i = 0; i < s.length; ) {
     if (s[i] === "\x1b") {
       const m = s.slice(i).match(/^\x1b\[[0-9;?]*[a-zA-Z]/);
@@ -60,7 +61,12 @@ function fit(s: string, w: number): string {
         continue;
       }
     }
-    if (n >= w) break;
+    if (n >= w) {
+      // Cut short: the last column becomes an ellipsis so the reader knows there is more.
+      if (lastVis >= 0 && s.slice(i).replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").trim()) out = out.slice(0, lastVis) + "…" + out.slice(lastVis + 1);
+      break;
+    }
+    lastVis = out.length;
     out += s[i++];
     n++;
   }
@@ -68,6 +74,37 @@ function fit(s: string, w: number): string {
 }
 
 const wrap = ui.wrap;
+
+/** Wrap a styled line at `w` visible columns, breaking at spaces and carrying the active style onto each new line. */
+export function wrapStyled(s: string, w: number, indent = ""): string[] {
+  if (w < 8 || visibleLen(s) <= w) return [s];
+  const out: string[] = [];
+  let line = "", n = 0, style = "", lastSpace = -1, styleAtSpace = "";
+  for (let i = 0; i < s.length; ) {
+    const m = s[i] === "\x1b" ? s.slice(i).match(/^\x1b\[[0-9;?]*[a-zA-Z]/) : null;
+    if (m) {
+      line += m[0];
+      style = m[0] === "\x1b[0m" ? "" : style + m[0];
+      i += m[0].length;
+      continue;
+    }
+    if (n >= w) {
+      // Break at the last space on this line, or hard-break a long word.
+      const cut = lastSpace > 0 ? lastSpace : line.length;
+      const rest = lastSpace > 0 ? line.slice(lastSpace + 1) : "";
+      out.push(line.slice(0, cut) + "\x1b[0m");
+      const carry = lastSpace > 0 ? styleAtSpace : style;
+      line = indent + carry + rest;
+      n = indent.length + visibleLen(rest);
+      lastSpace = -1;
+    }
+    if (s[i] === " ") (lastSpace = line.length), (styleAtSpace = style);
+    line += s[i++];
+    n++;
+  }
+  if (line) out.push(line);
+  return out;
+}
 
 // The working animation; the style is a setting (shred, ledger, seal or minimal).
 let SPIN = ui.ANIMATIONS.shred;
@@ -199,10 +236,15 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       ["model", model.label ?? modelRef],
       ["data", model.local ? ui.blue("■ stays on this machine") : ui.amber("■ goes to a cloud provider")],
       ["workspace", tidy(harness.workspace)],
-      ["asks first", asks.join(" · ") || "nothing"],
+      ["asks first", ""],
     ];
     const wide = cw >= 104;
     const colW = Math.floor((cw - 4) / (wide ? 4 : 2));
+    // Name as many asking tools as fit whole, then say how many more.
+    let shown = asks.length;
+    const asksText = (k: number) => asks.slice(0, k).join(" · ") + (k < asks.length ? ` +${asks.length - k}` : "");
+    while (shown > 1 && asksText(shown).length > colW - 1) shown--;
+    cells[3][1] = asksText(shown) || "nothing";
     lines.push(left + corners(cw, true));
     for (let r = 0; r < (wide ? 1 : 2); r++) {
       const row = wide ? cells : cells.slice(r * 2, r * 2 + 2);
@@ -230,8 +272,9 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   const cache = new WeakMap<Block, { key: string; lines: string[] }>();
   /** Body lines for one block, cached until its content, state or the width changes. */
   function blockLines(b: Block, w: number): string[] {
-    const running = b.kind === "tool" && b.result === undefined;
-    const key = `${w}|${b.kind === "tool" ? `${b.result !== undefined}|${b.decision}|${b.isError}|${approval?.id === b.id}` : b.kind === "notice" ? b.lines.length : (b as { text: string }).text.length}`;
+    // Running tools and live reasoning animate, so they are drawn fresh each frame.
+    const running = (b.kind === "tool" && b.result === undefined) || (b.kind === "thinking" && !b.end);
+    const key = `${w}|${b.kind === "tool" ? `${b.result !== undefined}|${b.decision}|${b.isError}|${approval?.id === b.id}` : b.kind === "notice" ? b.lines.length : b.kind === "thinking" ? `${b.text.length}|${showThinking}` : (b as { text: string }).text.length}`;
     if (!running) {
       const hit = cache.get(b);
       if (hit && hit.key === key) return hit.lines;
@@ -312,7 +355,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
           // A write or edit shows as a diff: blue lines are added, red removed.
           const body = change
             ? [
-                ui.mute(`${change.isNew ? "new file" : "changes"} · `) + ui.blue(`+${change.added}`) + " " + ui.red(`−${change.removed}`),
+                !change.isNew && !change.added && !change.removed ? ui.mute("same as the file already there") : ui.mute(`${change.isNew ? "new file" : "changes"} · `) + ui.blue(`+${change.added}`) + " " + ui.red(`−${change.removed}`),
                 ...change.diff.slice(0, 14).map((l) => {
                   const t = ui.short(l.text, w - 9);
                   return l.op === "+" ? ui.blue(`+ ${t}`) : l.op === "-" ? ui.red(`- ${t}`) : l.op === "…" ? ui.mute(`⋯ ${t}`) : ui.mute(`  ${t}`);
@@ -320,22 +363,25 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
                 ...(change.diff.length > 14 ? [ui.mute(`⋯ ${change.diff.length - 14} more lines`)] : []),
               ]
             : detail.split("\n").flatMap((x) => wrap(x, w - 6)).slice(0, 8);
+          // Long lines wrap inside the slip so nothing runs off the right edge.
+          const slip = (x: string) => wrapStyled(x, w - 2).map((y) => bar + y);
+          const allowArg = arg && `Allow ${b.name} on ${arg}?`.length > (w - 2) * 2 ? ui.short(arg, Math.max(12, (w - 2) * 2 - b.name.length - 12)) : arg;
           l.push(
             ui.amber("┄".repeat(w)),
             bar + ui.amber("PERMIT · HELD FOR YOU"),
-            bar + ui.bold(`Allow ${b.name}${arg ? ` on ${arg}` : ""}?`),
+            ...slip(ui.bold(`Allow ${b.name}${allowArg ? ` on ${allowArg}` : ""}?`)),
             ...body.map((x) => bar + (change ? "  " + x : ui.mute("  " + x))),
-            ...(b.name === "run_shell" ? [bar + shellNote()] : []),
-            bar + ui.mute("Nothing runs until you decide. Every decision goes in the log."),
+            ...(b.name === "run_shell" ? slip(shellNote()) : []),
+            ...slip(ui.mute("Nothing runs until you decide. Every decision goes in the log.")),
             bar,
-            bar + `${ui.inv(ui.bold(" y "))} allow    ${ui.bold("a")} always in this chat    ${ui.bold(ui.red("n"))} decline`,
+            bar + (w >= 52 ? `${ui.inv(ui.bold(" y "))} allow    ${ui.bold("a")} always in this chat    ${ui.bold(ui.red("n"))} decline` : `${ui.inv(ui.bold(" y "))} allow  ${ui.bold("a")} always  ${ui.bold(ui.red("n"))} decline`),
             ui.amber("┄".repeat(w)),
           );
         }
         return l;
       }
       case "notice":
-        return [`${ui.ink("━━")} ${ui.bold(b.title)} ${ui.ink("━".repeat(Math.max(0, w - b.title.length - 4)))}`, ...b.lines];
+        return [`${ui.ink("━━")} ${ui.bold(b.title)} ${ui.ink("━".repeat(Math.max(0, w - b.title.length - 4)))}`, ...b.lines.flatMap((x) => wrapStyled(x, w, /^\S*\/\S/.test(x) || x.includes("\x1b[1m/") ? " ".repeat(13) : "  "))];
       case "error":
         return wrap(b.text, w).map((x) => ui.red(x));
     }
@@ -504,7 +550,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     let body: string[];
     if (!blocks.length && !running) body = welcome(mw, bodyH);
     else {
-      const all = ["", ...ledger(mw)];
+      const all = ["", ...ledger(sw ? mw - 2 : mw)]; // keep a gap before the side panel
       const maxScroll = Math.max(0, all.length - bodyH);
       scroll = Math.min(scroll, maxScroll);
       const end = all.length - scroll;
