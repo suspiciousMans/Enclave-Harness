@@ -51,18 +51,18 @@ for wait, keys in STEPS:
     if wait == "approve":
         # Wait for the permit slip. Small CPU models sometimes ask in words instead of calling the tool;
         # if the run ends without a permit, nudge once and wait again. Never type "y" into the composer.
-        nudged = False
+        nudged = 0
         start = time.time()
         while time.time() < deadline and b"PERMIT" not in screen[-6000:]:
             if not pump(0.5):
                 break
             if time.time() - start > 5 and b"READY" in screen[-1500:]:
-                if nudged:
+                if nudged >= 2:
                     keys = ""
                     break
-                nudged = True
+                nudged += 1
                 pump(1.5)
-                type_text("yes, call write_file now to save action-items.md")
+                type_text("yes, save it: call write_file now with path action-items.md" if nudged == 1 else "do not ask again, just call the write_file tool now")
                 pump(0.4)
                 os.write(fd, b"\r")
                 start = time.time()
