@@ -15,9 +15,12 @@ export interface OpenAICompatOptions {
 export class OpenAICompatProvider implements Provider {
   readonly id: string;
   private client: OpenAI;
+  /** A server on this machine; they turn reasoning off with "none" rather than "minimal". */
+  private local: boolean;
 
   constructor(id: string, opts: OpenAICompatOptions = {}) {
     this.id = id;
+    this.local = /^https?:\/\/(localhost|127\.|\[::1\])/.test(opts.baseURL ?? "");
     this.client = new OpenAI({
       apiKey: opts.apiKey || "not-needed",
       baseURL: opts.baseURL,
@@ -44,6 +47,8 @@ export class OpenAICompatProvider implements Provider {
         max_tokens: req.maxTokens,
         stream: true,
         messages: toOpenAI(req.system, req.messages) as never,
+        // Only sent when the template says the model can reason; servers differ on the lowest step.
+        ...(req.thinking ? { reasoning_effort: req.thinking === "off" ? (this.local ? "none" : "minimal") : req.thinking === "max" ? "high" : req.thinking } : {}),
         ...(req.tools.length
           ? {
               tools: req.tools.map((t) => ({

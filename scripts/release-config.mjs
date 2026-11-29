@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const env = process.env;
 const repo = env.GITHUB_REPOSITORY || "suspiciousMans/Enclave-Harness";
-const conf = { version: `0.1.${env.GITHUB_RUN_NUMBER || 0}`, bundle: {}, plugins: {} };
+const conf = { version: `0.2.${env.GITHUB_RUN_NUMBER || 0}`, bundle: {}, plugins: {} };
 const on = [];
 
 if (env.TAURI_SIGNING_PRIVATE_KEY && env.UPDATER_PUBKEY) {

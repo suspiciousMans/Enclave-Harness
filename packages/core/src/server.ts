@@ -17,6 +17,8 @@ import { sandboxKind } from "./sandbox.js";
 import { Scheduler, TaskStore, describeSchedule, type ScheduledTask } from "./scheduler.js";
 import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
 import { priceLabel } from "./models.js";
+import { NoticeCenter, type UpdateSettings } from "./notices.js";
+import { VERSION } from "./version.js";
 import { BUILTIN_CONNECTORS, detectDriveFolders, emailPreset, testConnector, type BuiltinConnector } from "./connectors/index.js";
 import { connectorAllowed } from "./policy.js";
 import { downloadWhisperModel, speak, stopSpeaking, transcribe, voiceStatus, WHISPER_MODELS, type VoiceSettings } from "./voice.js";
@@ -24,7 +26,7 @@ import { newTeamCode, readFolder, Shelf, TeamSharing, writeFolder, type ShareKin
 import { parseSkill, skillSlug } from "./skills.js";
 import YAML from "yaml";
 import { findBrowser } from "./browser.js";
-import type { AgentEvent } from "./types.js";
+import { isThinkingLevel, type AgentEvent } from "./types.js";
 
 export interface ServerOptions {
   port: number;
@@ -123,6 +125,9 @@ export async function startServer(opts: ServerOptions) {
   if (!opts.noScheduler) scheduler.start();
   const taskView = (t: ScheduledTask) => ({ ...t, when: describeSchedule(t.schedule) });
 
+  const notices = new NoticeCenter(path.join(base, "notices.json"));
+  const updateSettings = (): UpdateSettings =>
+    policy?.updates === false ? { check: false } : { repo: harness!.template.updates?.repo, ...(cfg.updates ?? {}) };
   const voice = (): VoiceSettings => ({ ...(harness!.template.voice ?? {}), ...(cfg.voice ?? {}) });
   let modelDownload: { name: string; progress: number; error?: string } | undefined;
 
@@ -213,6 +218,7 @@ export async function startServer(opts: ServerOptions) {
     const h = harness!;
     const t = h.template;
     return {
+      version: VERSION,
       template: { id: t.id, name: t.name, description: t.description, brand: { ...t.brand, logo: t.brand.logo ? "/api/logo" : undefined } },
       models: t.models.map((m) => {
         const ref = `${m.provider}/${m.id}`;
@@ -299,6 +305,22 @@ export async function startServer(opts: ServerOptions) {
       const [, a, b, c, d, e2] = parts;
 
       if (a === "health") return send(res, 200, { ok: true });
+      if (a === "notices") {
+        if (req.method === "GET") {
+          // The update check runs in the background; this answers with what is known now.
+          void notices.checkForUpdate(updateSettings());
+          return send(res, 200, { version: notices.version, notices: notices.list(await harness!.health(url.searchParams.get("model") ?? undefined)) });
+        }
+        if (b === "dismiss" && req.method === "POST") {
+          const { id } = await body(req);
+          notices.dismiss(String(id ?? ""));
+          return send(res, 200, { ok: true });
+        }
+        if (b === "check" && req.method === "POST") {
+          const r = await notices.checkForUpdate(updateSettings(), true);
+          return send(res, 200, { version: notices.version, available: r ?? null, enabled: updateSettings().check !== false });
+        }
+      }
       if (a === "info" && req.method === "GET") return send(res, 200, info());
       if (a === "logo" && req.method === "GET") {
         const logo = harness!.template.brand.logo;
@@ -712,9 +734,10 @@ export async function startServer(opts: ServerOptions) {
           return send(res, 200, { ok: true });
         }
         if (c === "messages" && req.method === "POST") {
-          const { text, model, files } = await body(req);
+          const { text, model, files, thinking } = await body(req);
           if (running.has(s.id)) return send(res, 409, { error: "already running" });
           if (model) s.model = model;
+          if (isThinkingLevel(thinking)) s.thinking = thinking;
           if (!s.messages.length) s.title = titleFrom(text);
           s.messages.push(harness!.userMessage(text, Array.isArray(files) ? files.map(String) : []));
           store.save(s);
@@ -730,6 +753,7 @@ export async function startServer(opts: ServerOptions) {
           try {
             await harness!.run(s.messages, {
               model: s.model,
+              thinking: s.thinking,
               signal: ac.signal,
               sessionId: s.id,
               project: s.project,

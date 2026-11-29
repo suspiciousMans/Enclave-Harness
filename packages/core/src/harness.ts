@@ -13,13 +13,15 @@ import { ProjectStore, projectTool } from "./projects.js";
 import { BrowserController, browserTools, findBrowser, type BrowserSettings } from "./browser.js";
 import { describeTables, loadTables, runAnalysis, type Table } from "./analysis.js";
 import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
-import { ModelStats } from "./models.js";
+import { ModelStats, tokenCost } from "./models.js";
+import { AgentStore, agentToolPolicies, stricterPolicy, type AgentDef } from "./agents.js";
+import type { Notice } from "./notices.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
-import { stricterMode, type SandboxSettings } from "./sandbox.js";
+import { sandboxKind, stricterMode, type SandboxSettings } from "./sandbox.js";
 import { applyPolicy, auditExporter, connectorAllowed, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
 import { BUILTIN_CONNECTORS, connectorConfigured, connectorTools, type BuiltinConnector, type ConnectorSettings } from "./connectors/index.js";
 import { deepMerge, type HarnessTemplate, type McpServerConfig, type ModelConfig, type ToolPolicy } from "./template.js";
-import type { AgentEvent, Message, Part, Provider, StopReason } from "./types.js";
+import type { AgentEvent, Message, ModelTurn, Part, Provider, StopReason, ThinkingLevel } from "./types.js";
 
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 
@@ -66,6 +68,10 @@ export class Harness {
   /** Artifacts per chat, with every version. */
   readonly artifacts: ArtifactStore;
   readonly stats: ModelStats;
+  readonly agents: AgentStore;
+  /** Cloud providers with no key set: their models cannot answer yet. */
+  readonly keyMissing = new Set<string>();
+  private reach = new Map<string, { ok: boolean; at: number }>();
   private disabledSkills: string[];
   private mcp = new McpManager();
   readonly template: HarnessTemplate;
@@ -91,6 +97,7 @@ export class Harness {
     this.instructions = opts.instructions?.trim() || undefined;
     this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
     this.artifacts = new ArtifactStore(path.join(this.dataDir, "artifacts"));
+    this.agents = new AgentStore(path.join(this.dataDir, "agents"));
     this.stats = new ModelStats(path.join(this.dataDir, "model-stats.json"));
     this.projects = new ProjectStore(path.join(this.dataDir, "projects"));
     this.checkpoints = new Checkpoints(path.join(this.dataDir, "checkpoints"));
@@ -101,6 +108,7 @@ export class Harness {
       const envKey = (k: string) => process.env[`ENCLAVE_${id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_${k}`] || undefined;
       const apiKey =
         opts.keys?.[id] ?? (cfg.apiKeyEnv ? opts.keys?.[cfg.apiKeyEnv] ?? process.env[cfg.apiKeyEnv] : undefined) ?? cfg.apiKey;
+      if (cfg.apiKeyEnv && !apiKey) this.keyMissing.add(id);
       this.providers.set(
         id,
         cfg.type === "anthropic"
@@ -347,11 +355,7 @@ export class Harness {
             additionalProperties: false,
           },
         },
-        run: async (input) => {
-          if (input.action === "add") return this.memory.add(String(input.text ?? "")), "Saved to memory.";
-          if (input.action === "remove") return `Removed ${this.memory.remove(String(input.text ?? ""))} item(s).`;
-          return this.memory.items().map((i) => `- ${i}`).join("\n") || "Memory is empty.";
-        },
+        run: memoryTool(this.memory).run,
       },
     ];
   }
@@ -421,6 +425,44 @@ export class Harness {
     return this.mcp.errors;
   }
 
+  /**
+   * Problems worth telling the person about now: the model they use has no key or its local
+   * server is not running, a connector failed to start, the sandbox they rely on is missing.
+   * Cheap: one short request to a local model server, cached for a minute.
+   */
+  async health(modelRef?: string): Promise<Notice[]> {
+    const out: Notice[] = [];
+    let mc: ModelConfig | undefined;
+    try {
+      mc = this.model(modelRef);
+    } catch {
+      /* a model the policy removed: the picker shows that */
+    }
+    if (mc && this.keyMissing.has(mc.provider))
+      out.push({ id: `key:${mc.provider}`, level: "warn", sticky: true, title: `${mc.label ?? mc.id} needs an API key`, body: `Add a key for ${mc.provider} in Settings, or pick a local model.`, action: { label: "Add key", settings: "keys" } });
+    else if (mc?.local) {
+      const p = this.providers.get(mc.provider);
+      const c = this.reach.get(mc.provider);
+      let ok = c && Date.now() - c.at < 60_000 ? c.ok : undefined;
+      if (ok === undefined && p?.listModels) {
+        ok = await Promise.race([p.listModels().then(() => true, () => false), new Promise<boolean>((r) => setTimeout(() => r(false), 1500))]);
+        this.reach.set(mc.provider, { ok, at: Date.now() });
+      }
+      if (ok === false)
+        out.push({
+          id: `reach:${mc.provider}`,
+          level: "warn",
+          sticky: true,
+          title: `${mc.label ?? mc.id} is not running`,
+          body: mc.provider === "ollama" ? "Start Ollama (or run `ollama serve`), then try again." : `Start the ${mc.provider} model server on this machine, then try again.`,
+        });
+    }
+    for (const [name, err] of Object.entries(this.mcpErrors)) out.push({ id: `mcp:${name}:${err.slice(0, 40)}`, level: "warn", title: `The ${name} connector did not start`, body: err.slice(0, 300), action: { label: "Connectors", settings: "connectors" } });
+    if (this.sandbox.mode === "required" && !sandboxKind())
+      out.push({ id: "sandbox", level: "warn", sticky: true, title: "Shell commands are blocked", body: "Your organisation requires a sandbox for shell commands, and none is available on this machine." });
+    return out;
+  }
+
   async close() {
     this.stats.save();
     await this.browser?.close();
@@ -449,66 +491,172 @@ export class Harness {
     return this.projects.index(id, this.dataDir, embed, e ? `${e.provider}/${e.model}` : undefined);
   }
 
-  systemPrompt(project?: string): string {
+  systemPrompt(project?: string, o: { agent?: AgentDef; memory?: MemoryStore; callable?: AgentDef[]; hasSkills?: boolean } = {}): string {
     let s = this.template.system.trim();
     s += `\n\nWorkspace folder: ${this.workspace}\nOperating system: ${process.platform}\nToday's date: ${new Date().toISOString().slice(0, 10)}`;
     if (this.instructions) s += `\n\n<user_instructions>\nThe user asks you to always keep to these:\n${this.instructions}\n</user_instructions>`;
+    if (o.agent) s += this.agents.prompt(o.agent, o.callable);
     if (project) s += this.projects.prompt(project);
     const notes = projectNotes(this.workspace);
     if (notes) s += `\n\n<project_notes file="ENCLAVE.md">\n${notes.trim()}\n</project_notes>`;
-    const mem = this.memory.items();
+    const mem = o.agent?.memory === "off" ? [] : (o.memory ?? this.memory).items();
     if (mem.length) s += `\n\n<memory>\nThings you saved earlier with the memory tool:\n${mem.map((m) => `- ${m}`).join("\n")}\n</memory>`;
-    const skills = this.activeSkills;
-    if (skills.length && this.tools.has("load_skill")) {
+    const skills = this.activeSkills.filter((k) => !o.agent?.skills || o.agent.skills.includes(k.name));
+    if (skills.length && (o.hasSkills ?? this.tools.has("load_skill"))) {
       s += "\n\nSkills available. When a task matches one, call load_skill first and follow it:\n";
       s += skills.map((k) => `- ${k.name}: ${k.description}`).join("\n");
     }
     return s;
   }
 
+  /** The call_agent tool: hands a task to another agent, which runs with no more access than this one. */
+  private callAgentTool(callable: AgentDef[], callerTools: () => Map<string, { policy: ToolPolicy }>, parent: RunOptions, depth: number): Tool {
+    return {
+      spec: {
+        name: "call_agent",
+        description: `Hand a self-contained task to another agent and get its answer back. It cannot see this chat, so include everything it needs. Agents: ${callable.map((c) => `${c.id} (${c.name}${c.role ? `: ${c.role}` : ""})`).join("; ")}`,
+        inputSchema: {
+          type: "object",
+          properties: { agent: { type: "string", enum: callable.map((c) => c.id) }, task: { type: "string", description: "The full task, with any facts or files it needs" } },
+          required: ["agent", "task"],
+          additionalProperties: false,
+        },
+      },
+      run: async (input) => {
+        const target = callable.find((c) => c.id === input.agent);
+        if (!target) throw new Error(`You cannot call ${input.agent}. You can call: ${callable.map((c) => c.id).join(", ")}`);
+        const ceiling = new Map([...callerTools()].filter(([k]) => k !== "call_agent").map(([k, t]) => [k, t.policy]));
+        const msgs: Message[] = [this.userMessage(String(input.task ?? ""))];
+        parent.emit({ type: "agent_call", agent: target.id, name: target.name, phase: "start" });
+        try {
+          await this.run(msgs, {
+            approve: parent.approve,
+            signal: parent.signal,
+            sessionId: parent.sessionId,
+            agent: target.id,
+            depth: depth + 1,
+            ceiling,
+            // Approvals and tool activity show in the caller's chat; the callee's text does not.
+            emit: (e) => {
+              if (e.type === "approval_required" || e.type === "tool_call" || e.type === "tool_result" || e.type === "artifact" || e.type === "agent_call" || e.type === "usage") parent.emit(e);
+            },
+          });
+        } finally {
+          parent.emit({ type: "agent_call", agent: target.id, name: target.name, phase: "end" });
+        }
+        const last = [...msgs].reverse().find((m) => m.role === "assistant");
+        const text = last?.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").trim();
+        return `${target.name} answered:\n${text || "(no answer)"}`;
+      },
+    };
+  }
+
   /**
    * Run the agent loop from the given history until the model stops calling tools.
    * Appends new messages to `messages` in place and streams events to `emit`.
    */
-  async run(
-    messages: Message[],
-    opts: { model?: string; emit: (e: AgentEvent) => void; approve: ApprovalHandler; signal?: AbortSignal; sessionId?: string; project?: string },
-  ): Promise<StopReason> {
-    const mc = this.model(opts.model);
-    const provider = this.providers.get(mc.provider);
+  async run(messages: Message[], opts: RunOptions): Promise<StopReason> {
+    const agent = opts.agent ? this.agents.get(opts.agent) : undefined;
+    if (opts.agent && !agent) throw new Error(`No agent named ${opts.agent}.`);
+    const depth = opts.depth ?? 0;
+    // The models to try, in order: the one asked for (or the agent's), then the agent's fallbacks.
+    const candidates = [opts.model ?? agent?.model, ...(agent?.fallbackModels ?? [])].filter((m, i, a) => i === 0 || (m && a.indexOf(m) === i));
+    let ci = 0;
+    let mc = this.model(candidates[0]);
+    let provider = this.providers.get(mc.provider);
     if (!provider) throw new Error(`Provider not configured: ${mc.provider}`);
-    // A chat in a project also gets the project's files tool.
-    const project = opts.project && this.projects.get(opts.project) ? opts.project : undefined;
-    const tools = new Map(this.tools);
-    if (project) tools.set("project_files", { ...projectTool(this.projects, project, (q) => this.searchDocuments(q, 6, this.projectIndex(project))), policy: toolPolicy(this.policy, "project_files", "allow") });
-    const specs = [...tools.values()].filter((t) => t.policy !== "deny").map((t) => t.spec);
-    const system = this.systemPrompt(project);
+    const thinking = opts.thinking ?? agent?.thinking;
+    // A chat in a project (or with an agent tied to one) also gets the project's files tool.
+    const projectId = opts.project ?? agent?.project;
+    const project = projectId && this.projects.get(projectId) ? projectId : undefined;
 
-    for (let turn = 0; turn < (this.template.maxTurns ?? 50); turn++) {
+    // Tools: what the harness allows, narrowed by the agent, then by whoever called it.
+    let tools = new Map(this.tools);
+    if (project) tools.set("project_files", { ...projectTool(this.projects, project, (q) => this.searchDocuments(q, 6, this.projectIndex(project))), policy: toolPolicy(this.policy, "project_files", "allow") });
+    const memory = agent?.memory === "own" ? new MemoryStore(this.agents.memoryFile(agent.id)) : this.memory;
+    if (agent) {
+      const allowed = agentToolPolicies(agent, new Map([...tools].map(([k, t]) => [k, t.policy])), {
+        connectorOf: (n) => this.connectors.find((c) => c.tools.includes(n))?.name,
+        mcpOf: (n) => (n.includes("__") ? n.split("__")[0] : undefined),
+      });
+      tools = new Map([...tools].filter(([k]) => allowed.has(k)).map(([k, t]) => [k, { ...t, policy: allowed.get(k)! }]));
+      if (tools.has("memory") && memory !== this.memory) tools.set("memory", { ...tools.get("memory")!, ...memoryTool(memory) });
+      if (agent.skills && tools.has("load_skill")) {
+        const base = tools.get("load_skill")!;
+        tools.set("load_skill", { ...base, run: (input, ctx) => (agent.skills!.includes(String(input.name)) ? base.run(input, ctx) : Promise.reject(new Error(`${agent.name} cannot use the skill ${input.name}.`))) });
+      }
+      if (this.agents.files(agent.id).length) tools.set("agent_knowledge", { ...knowledgeTool(this.agents, agent.id), policy: "allow" });
+    }
+    const callable = agent && depth < 3 ? (agent.canCall ?? []).map((id) => this.agents.get(id)).filter((a): a is AgentDef => !!a && a.id !== agent.id) : [];
+    if (callable.length) tools.set("call_agent", { ...this.callAgentTool(callable, () => tools, opts, depth), policy: "allow" });
+    if (opts.ceiling) {
+      // A called agent never gets a tool its caller lacked, nor a looser policy for it.
+      const ceiling = opts.ceiling;
+      tools = new Map([...tools].filter(([k]) => ceiling.has(k) || k === "agent_knowledge" || k === "call_agent").map(([k, t]) => [k, { ...t, policy: stricterPolicy(t.policy, ceiling.get(k)) }]));
+    }
+    const specs = [...tools.values()].filter((t) => t.policy !== "deny").map((t) => t.spec);
+    const system = this.systemPrompt(project, { agent, memory, callable, hasSkills: tools.has("load_skill") });
+
+    const maxTurns = Math.min(this.template.maxTurns ?? 50, agent?.limits?.maxTurns ?? Infinity);
+    const deadline = agent?.limits?.maxMinutes ? Date.now() + agent.limits.maxMinutes * 60_000 : Infinity;
+    let spent = 0;
+    for (let turn = 0; turn < maxTurns; turn++) {
+      if (Date.now() > deadline) {
+        opts.emit({ type: "error", error: `${agent!.name} reached its time limit of ${agent!.limits!.maxMinutes} min and stopped.` });
+        opts.emit({ type: "done", stopReason: "max_tokens" });
+        return "max_tokens";
+      }
       opts.emit({ type: "turn_start" });
       const t0 = Date.now();
       let first = -1;
-      const result = await provider.generate({
-        model: mc.id,
-        system,
-        messages: this.withImages(messages, mc),
-        tools: specs,
-        maxTokens: mc.maxTokens,
-        signal: opts.signal,
-        onEvent: (e) => {
-          if (first < 0) first = Date.now();
-          opts.emit(e);
-        },
-      });
+      let result!: ModelTurn;
+      for (;;) {
+        try {
+          result = await provider.generate({
+            model: mc.id,
+            system,
+            messages: this.withImages(messages, mc),
+            tools: specs,
+            maxTokens: mc.maxTokens,
+            thinking: thinking && (mc.thinking ?? this.template.providers[mc.provider]?.type === "anthropic") ? thinking : undefined,
+            signal: opts.signal,
+            onEvent: (e) => {
+              if (first < 0) first = Date.now();
+              opts.emit(e);
+            },
+          });
+          break;
+        } catch (e) {
+          // Before anything streamed, an unreachable model falls back to the agent's next one.
+          if (opts.signal?.aborted || first >= 0 || ci + 1 >= candidates.length) throw e;
+          let nmc: ModelConfig;
+          try {
+            nmc = this.model(candidates[++ci]);
+          } catch {
+            throw e;
+          }
+          const np = this.providers.get(nmc.provider);
+          if (!np) throw e;
+          opts.emit({ type: "notice", text: `${mc.label ?? mc.id} did not answer (${(e as Error).message.slice(0, 120)}). Trying ${nmc.label ?? nmc.id}.` });
+          mc = nmc;
+          provider = np;
+        }
+      }
       if (first >= 0) this.stats.record(`${mc.provider}/${mc.id}`, first - t0, result.usage?.outputTokens, Date.now() - first);
       messages.push(result.message);
       if (result.usage) opts.emit({ type: "usage", ...result.usage });
       opts.emit({ type: "message", message: result.message });
+      spent += tokenCost(mc, result.usage?.inputTokens, result.usage?.outputTokens) ?? 0;
 
       const calls = result.message.content.filter((p): p is Extract<Part, { type: "tool_call" }> => p.type === "tool_call");
       if (result.stopReason !== "tool_use" || !calls.length) {
         opts.emit({ type: "done", stopReason: result.stopReason });
         return result.stopReason;
+      }
+      if (agent?.limits?.maxCostUsd && spent >= agent.limits.maxCostUsd) {
+        opts.emit({ type: "error", error: `${agent.name} reached its budget of $${agent.limits.maxCostUsd} for one run and stopped.` });
+        opts.emit({ type: "done", stopReason: "max_tokens" });
+        return "max_tokens";
       }
 
       // Run all calls from this turn, then return every result in one user message.
@@ -605,4 +753,48 @@ export function providerHeaders(id: string, base?: Record<string, string>): Reco
   if (process.env.ENCLAVE_AGENT) h["X-Enclave-Agent"] = process.env.ENCLAVE_AGENT;
   if (process.env.ENCLAVE_DATA_CLASS) h["X-Enclave-Data-Class"] = process.env.ENCLAVE_DATA_CLASS;
   return h;
+}
+
+export interface RunOptions {
+  model?: string;
+  emit: (e: AgentEvent) => void;
+  approve: ApprovalHandler;
+  signal?: AbortSignal;
+  sessionId?: string;
+  project?: string;
+  thinking?: ThinkingLevel;
+  /** A custom agent to run as. */
+  agent?: string;
+  /** How deep in a chain of agents calling agents this run is (max 3). */
+  depth?: number;
+  /** Tools and policies of the agent that called this one: a ceiling it cannot rise above. */
+  ceiling?: Map<string, ToolPolicy>;
+}
+
+/** The memory tool's behaviour over a given memory file (shared, or an agent's own). */
+function memoryTool(memory: MemoryStore): Pick<Tool, "run"> {
+  return {
+    run: async (input) => {
+      if (input.action === "add") return memory.add(String(input.text ?? "")), "Saved to memory.";
+      if (input.action === "remove") return `Removed ${memory.remove(String(input.text ?? ""))} item(s).`;
+      return memory.items().map((i) => `- ${i}`).join("\n") || "Memory is empty.";
+    },
+  };
+}
+
+function knowledgeTool(store: AgentStore, id: string): Tool {
+  return {
+    spec: {
+      name: "agent_knowledge",
+      description: "Your own knowledge files: list them or read one (PDF, Word, Excel and PowerPoint become text).",
+      inputSchema: { type: "object", properties: { action: { type: "string", enum: ["list", "read"] }, name: { type: "string" } }, required: ["action"], additionalProperties: false },
+    },
+    run: async (input) => {
+      if (input.action === "read") {
+        const t = await store.readFile(id, String(input.name ?? ""));
+        return t.length > 100_000 ? t.slice(0, 100_000) + "\n… [truncated]" : t;
+      }
+      return store.files(id).map((f) => `${f.name}  ${Math.max(1, Math.round(f.size / 1024))} KB`).join("\n") || "No knowledge files.";
+    },
+  };
 }

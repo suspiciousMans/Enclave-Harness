@@ -35,8 +35,8 @@ export class AnthropicProvider implements Provider {
       system: req.system,
       messages: toAnthropic(req.messages, this.id),
       tools: req.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema })),
-      thinking: { type: "adaptive", display: "summarized" },
-      ...(this.opts.effort ? { output_config: { effort: this.opts.effort } } : {}),
+      thinking: req.thinking === "off" ? { type: "disabled" } : { type: "adaptive", display: "summarized" },
+      ...(req.thinking && req.thinking !== "off" ? { output_config: { effort: req.thinking } } : this.opts.effort && req.thinking !== "off" ? { output_config: { effort: this.opts.effort } } : {}),
       ...(useFallbacks ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" } : {}),
     };
     if (!req.tools.length) delete params.tools;

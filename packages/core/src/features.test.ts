@@ -9,26 +9,12 @@ import { driveRoots, resolveDrivePath, searchDrive, driveTools } from "./connect
 import { attachmentsOf, emailPreset, htmlToText, textPart } from "./connectors/email.js";
 import { connectorConfigured } from "./connectors/index.js";
 import { Harness } from "./harness.js";
-import type { HarnessTemplate } from "./template.js";
+import { fakeTemplate } from "./test-helpers.js";
+export { fakeTemplate };
 import type { Provider } from "./types.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "enclave-feat-"));
 
-export function fakeTemplate(over: Partial<HarnessTemplate> = {}): HarnessTemplate {
-  return {
-    id: "t",
-    name: "T",
-    brand: { productName: "T" },
-    system: "sys",
-    providers: {},
-    models: [{ id: "m", provider: "fake", local: true }],
-    defaultModel: "m",
-    tools: { read_file: "allow" },
-    mcp: {},
-    dir: tmp(),
-    ...over,
-  };
-}
 
 const ICS = `BEGIN:VCALENDAR
 VERSION:2.0
