@@ -10,6 +10,8 @@ import {
   type Config,
   type ConnectorSettings,
   type DriveRoot,
+  type VoiceSettings,
+  type VoiceStatus,
   type ArtifactSummary,
   type FileChange,
   type McpServer,
@@ -25,6 +27,7 @@ import { Icon } from "./icons";
 import { checkForUpdate, type UpdateState } from "./updates";
 import { ScheduleView } from "./Schedules";
 import { notify, onQuickEntry } from "./desktop";
+import { blobToBase64, startRecording, type Recording } from "./voice";
 
 /** Edit and retry, reachable from any entry in the ledger. */
 const ChatActions = createContext<{ edit: (m: Message) => void; retry: (m: Message) => void; rawBase?: string }>({ edit: () => {}, retry: () => {} });
@@ -334,7 +337,9 @@ export default function App() {
         setCurrent(id);
       }
       setMessages((m) => [...m, { role: "user", content: [...(files.length ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text }] }]);
+      lastReply.current = "";
       await api.send(id, text, model, (e) => handleEvent(e), files);
+      if (autoSpeak.get() && lastReply.current) speech.say(`auto-${id}-${Date.now()}`, lastReply.current).catch(() => {});
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
@@ -345,6 +350,7 @@ export default function App() {
     }
   };
 
+  const lastReply = useRef("");
   const sendRef = useRef(send);
   sendRef.current = send;
   const alwaysRef = useRef(alwaysAllow);
@@ -391,6 +397,10 @@ export default function App() {
         if (!frame.current) frame.current = requestAnimationFrame(flush);
         break;
       case "message":
+        if (e.message.role === "assistant") {
+          const t = e.message.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join("\n").trim();
+          if (t) lastReply.current = t;
+        }
         setMessages((m) => {
           const last = m[m.length - 1];
           if (e.message.role === "assistant" && last?.streaming) return [...m.slice(0, -1), { ...e.message, thinking: last.thinking, streaming: false }];
@@ -974,7 +984,8 @@ const Entry = memo(
               <Icon.Reload /> Retry
             </button>
           )}
-          {!streaming && <CopyButton text={() => ms.flatMap((m) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : ""))).filter(Boolean).join("\n\n")} label="Copy reply" />}
+          {!streaming && <CopyButton text={() => replyText(ms)} label="Copy reply" />}
+          {!streaming && <ReadAloudButton id={`reply-${no}`} text={() => replyText(ms)} />}
           {busy && !(tail.streaming && tail.content.some((p) => p.type === "text")) && !Object.values(approvals).includes("pending") && <Working />}
         </div>
       </article>
@@ -989,6 +1000,8 @@ const Entry = memo(
     return true;
   },
 );
+
+const replyText = (ms: Message[]) => ms.flatMap((m) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : ""))).filter(Boolean).join("\n\n");
 
 /** An artifact in the ledger: a titled card that opens it beside the chat. */
 function ArtifactCard({ call, result }: { call: Extract<Part, { type: "tool_call" }>; result?: Extract<Part, { type: "tool_result" }> }) {
@@ -1007,6 +1020,49 @@ function ArtifactCard({ call, result }: { call: Extract<Part, { type: "tool_call
         </span>
       </span>
       {m && <span className="mono small art-open">Open</span>}
+    </button>
+  );
+}
+
+/** One voice at a time across the app: which reply is being read, so its button can offer Stop. */
+const speech = {
+  id: "" as string,
+  subs: new Set<() => void>(),
+  set(id: string) {
+    this.id = id;
+    this.subs.forEach((f) => f());
+  },
+  async say(id: string, text: string) {
+    this.set(id);
+    try {
+      await api.speak(text);
+    } finally {
+      if (this.id === id) this.set("");
+    }
+  },
+  stop() {
+    this.set("");
+    api.stopSpeaking().catch(() => {});
+  },
+};
+const autoSpeak = { get: () => store.get("enclave-autospeak") === "1", set: (on: boolean) => store.set("enclave-autospeak", on ? "1" : "0") };
+
+function ReadAloudButton({ id, text }: { id: string; text: () => string }) {
+  const [, tick] = useState(0);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    const f = () => tick((n) => n + 1);
+    speech.subs.add(f);
+    return () => void speech.subs.delete(f);
+  }, []);
+  const on = speech.id === id;
+  return (
+    <button
+      className={`copy-btn mono ${on ? "on" : ""}`}
+      title={err || (on ? "Stop reading" : "Read this reply aloud, using this computer's voice")}
+      onClick={() => (on ? speech.stop() : speech.say(id, text()).catch((e) => setErr((e as Error).message)))}
+    >
+      <Icon.Speaker /> {on ? "Stop" : err ? "No voice" : "Read aloud"}
     </button>
   );
 }
@@ -1223,6 +1279,47 @@ function Composer(props: {
   };
   const [menuIdx, setMenuIdx] = useState(0);
   const ta = useRef<HTMLTextAreaElement>(null);
+  // Voice input: record, then the engine transcribes on this machine and the text joins the draft.
+  const rec = useRef<Recording | undefined>(undefined);
+  const [listening, setListening] = useState<"off" | "on" | "busy">("off");
+  const [level, setLevel] = useState(0);
+  const [voiceErr, setVoiceErr] = useState("");
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    if (listening !== "on") return;
+    const started = Date.now();
+    const t = setInterval(() => (setLevel(rec.current?.level() ?? 0), setSecs(Math.floor((Date.now() - started) / 1000))), 100);
+    return () => clearInterval(t);
+  }, [listening]);
+  useEffect(() => () => rec.current?.cancel(), []);
+  const voiceReady = !!props.info.voice?.transcribe;
+  const toggleMic = async () => {
+    setVoiceErr("");
+    if (listening === "busy") return;
+    if (listening === "on") {
+      setListening("busy");
+      try {
+        const wav = await rec.current!.stop();
+        rec.current = undefined;
+        const { text: said } = await api.transcribe(await blobToBase64(wav));
+        if (said) setText((t) => (t && !/\s$/.test(t) ? t + " " : t) + said);
+        else setVoiceErr("Heard nothing. Try again a little closer to the microphone.");
+      } catch (e) {
+        setVoiceErr((e as Error).message);
+      } finally {
+        setListening("off");
+        ta.current?.focus();
+      }
+      return;
+    }
+    if (!voiceReady) return setVoiceErr(props.info.voice?.hint ?? "Voice input is not set up. See Settings > Voice.");
+    try {
+      rec.current = await startRecording();
+      setListening("on");
+    } catch (e) {
+      setVoiceErr(/denied|NotAllowed/i.test(String(e)) ? "The microphone is blocked. Allow it for this app in your system's privacy settings." : (e as Error).message);
+    }
+  };
   useEffect(() => {
     const el = ta.current;
     if (!el) return;
@@ -1280,6 +1377,30 @@ function Composer(props: {
           </button>
         </div>
       )}
+      {listening !== "off" && (
+        <div className="voice-bar mono small">
+          <span className="rec-dot" />
+          {listening === "on" ? (
+            <>
+              <span>Listening {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, "0")}</span>
+              <span className="meter">
+                <span style={{ width: `${Math.min(100, Math.round(level * 160))}%` }} />
+              </span>
+              <span className="muted">click the mic or press ↵ to finish · esc cancels</span>
+            </>
+          ) : (
+            <span>Transcribing on this computer…</span>
+          )}
+        </div>
+      )}
+      {voiceErr && (
+        <div className="voice-bar err mono small">
+          <span>{voiceErr}</span>
+          <button className="link-btn mono" onClick={() => setVoiceErr("")}>
+            Dismiss
+          </button>
+        </div>
+      )}
       {drag && <div className="drop-hint mono">Drop to attach. Files are copied into the workspace, nothing is uploaded.</div>}
       {!!files.length && (
         <div className="file-chips">
@@ -1327,6 +1448,12 @@ function Composer(props: {
             pick(items[menuIdx].cmd);
             return;
           }
+          if (listening === "on" && (e.key === "Escape" || e.key === "Enter")) {
+            e.preventDefault();
+            if (e.key === "Enter") toggleMic();
+            else (rec.current?.cancel(), (rec.current = undefined), setListening("off"));
+            return;
+          }
           if (e.key === "Escape" && props.busy) props.onStop();
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -1337,6 +1464,14 @@ function Composer(props: {
       <div className="composer-row">
         <button className="icon-btn attach" title="Attach files (PDF, Word, Excel, PowerPoint, text)" onClick={() => picker.current?.click()}>
           <Icon.Clip />
+        </button>
+        <button
+          className={`icon-btn mic ${listening !== "off" ? "on" : ""} ${voiceReady ? "" : "dim"}`}
+          title={listening === "on" ? "Finish and transcribe" : voiceReady ? "Speak instead of typing (transcribed on this computer)" : props.info.voice?.hint ?? "Voice input is not set up"}
+          aria-pressed={listening === "on"}
+          onClick={toggleMic}
+        >
+          <Icon.Mic />
         </button>
         <input
           ref={picker}
@@ -2111,6 +2246,76 @@ function ManagedPanel({ policy: p }: { policy: NonNullable<Info["policy"]> }) {
   );
 }
 
+/** Voice: what this computer can do, the speech model, and reading replies aloud. */
+function VoiceSettingsPanel(props: { value: VoiceSettings; setValue: (v: VoiceSettings) => void }) {
+  const [st, setSt] = useState<VoiceStatus>();
+  const [auto, setAuto] = useState(autoSpeak.get());
+  const refresh = useCallback(() => api.voice().then(setSt).catch(() => {}), []);
+  useEffect(() => void refresh(), [refresh]);
+  const downloading = st?.download && !st.download.error && st.download.progress < 1;
+  useEffect(() => {
+    if (!downloading) return;
+    const t = setInterval(refresh, 700);
+    return () => clearInterval(t);
+  }, [downloading, refresh]);
+  const v = props.value;
+  return (
+    <section>
+      <h3>Voice</h3>
+      <p className="muted small">Speak instead of typing, and hear replies. Both run on this computer; no audio is sent anywhere.</p>
+      <div className="ruled tool-list">
+        <div className="tool-row">
+          <span className="grow">
+            <span className="mono">Voice input</span>
+            <br />
+            <span className="small muted">
+              {st?.transcribe ? `Ready · ${st.transcribe.kind === "server" ? `Whisper server ${st.transcribe.detail}` : st.transcribe.kind === "whisper.cpp" ? `whisper.cpp · ${st.transcribe.detail}` : st.transcribe.detail}` : st?.hint ?? "Checking…"}
+            </span>
+          </span>
+          <span className={`tag ${st?.transcribe ? "allow" : "ask"}`}>{st?.transcribe ? "ready" : "set up"}</span>
+        </div>
+        {st?.needsModel && (
+          <div className="tool-row">
+            <span className="grow small">
+              {downloading ? `Downloading ${st.download!.name}… ${Math.round(st.download!.progress * 100)}%` : st.download?.error ? <span className="err-text">Download failed: {st.download.error}</span> : "whisper.cpp is installed. Download a speech model (once) to turn on voice input."}
+            </span>
+            {!downloading &&
+              Object.entries(st.models ?? {}).map(([k, m]) => (
+                <button key={k} className="btn ghost" title={m.note} onClick={() => api.downloadVoiceModel(k).then(refresh)}>
+                  {k} · {m.mb} MB
+                </button>
+              ))}
+          </div>
+        )}
+        <div className="tool-row">
+          <span className="grow">
+            <span className="mono">Read aloud</span>
+            <br />
+            <span className="small muted">{st?.speak ? `${st.speak}` : "No speech engine found. On Linux: install speech-dispatcher or espeak-ng."}</span>
+          </span>
+          <label className="check">
+            <input type="checkbox" checked={auto} onChange={(e) => (autoSpeak.set(e.target.checked), setAuto(e.target.checked))} /> Read every reply
+          </label>
+        </div>
+      </div>
+      <label className="field">
+        <span>Whisper server</span>
+        <input className="input mono" placeholder="optional, e.g. http://127.0.0.1:8178/inference" value={v.transcribeUrl ?? ""} onChange={(e) => props.setValue({ ...v, transcribeUrl: e.target.value || undefined })} />
+      </label>
+      <div className="field-row">
+        <label className="field">
+          <span>Voice</span>
+          <input className="input mono" placeholder="system default" value={v.voice ?? ""} onChange={(e) => props.setValue({ ...v, voice: e.target.value || undefined })} />
+        </label>
+        <label className="field narrow">
+          <span>Speed</span>
+          <input className="input mono" placeholder="1.0" value={v.rate ?? ""} onChange={(e) => props.setValue({ ...v, rate: Number(e.target.value) || undefined })} />
+        </label>
+      </div>
+    </section>
+  );
+}
+
 function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => void; onClose: () => void; onChanged: () => Promise<void> }) {
   const [cfg, setCfg] = useState<Config>();
   const [templates, setTemplates] = useState<{ id: string; name: string; description?: string }[]>([]);
@@ -2119,6 +2324,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [instructions, setInstructions] = useState("");
   const [mcp, setMcp] = useState<Record<string, McpServer>>({});
   const [connectors, setConnectors] = useState<ConnectorSettings>({});
+  const [voice, setVoice] = useState<VoiceSettings>({});
   const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -2131,6 +2337,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setInstructions(c.instructions ?? "");
       setMcp(c.mcp ?? {});
       setConnectors(c.connectors ?? {});
+      setVoice(c.voice ?? {});
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -2139,7 +2346,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -2233,6 +2440,8 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
             </label>
           ))}
         </section>
+
+        <VoiceSettingsPanel value={voice} setValue={setVoice} />
 
         <BuiltinConnectors info={props.info} value={connectors} setValue={setConnectors} keys={keys} setKeys={setKeys} />
 

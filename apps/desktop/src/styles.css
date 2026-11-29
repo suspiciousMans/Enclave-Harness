@@ -2665,3 +2665,70 @@ table.audit .num {
 .conn-actions .spacer {
   flex: 1;
 }
+
+/* Voice */
+.icon-btn.mic {
+  width: 30px;
+  height: 30px;
+}
+.icon-btn.mic.dim {
+  opacity: 0.55;
+}
+.icon-btn.mic.on {
+  background: var(--danger);
+  color: var(--on-ink);
+  border-color: var(--danger);
+}
+.voice-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  margin: -2px -2px 8px;
+  border-left: 3px solid var(--danger);
+  background: var(--tint);
+}
+.voice-bar.err {
+  border-left-color: var(--warn);
+  background: var(--warn-bg);
+  justify-content: space-between;
+}
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--danger);
+  animation: rec-blink 1s steps(2, start) infinite;
+}
+@keyframes rec-blink {
+  to {
+    visibility: hidden;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rec-dot {
+    animation: none;
+  }
+}
+.meter {
+  width: 90px;
+  height: 6px;
+  border: 1px solid var(--line);
+  display: inline-block;
+}
+.meter span {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+}
+.voice-bar .muted {
+  margin-left: auto;
+}
+.entry.assistant .body > .copy-btn + .copy-btn {
+  margin-left: 6px;
+}
+.copy-btn.on {
+  color: var(--on-ink);
+  background: var(--ink);
+  border-color: var(--ink);
+  opacity: 1 !important;
+}

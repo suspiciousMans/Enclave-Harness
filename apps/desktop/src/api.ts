@@ -48,6 +48,7 @@ export interface Info {
   builtinConnectors?: { name: "email" | "calendar" | "drive"; on: boolean; tools: string[]; allowed: boolean; preset: boolean }[];
   recentWorkspaces?: string[];
   scheduler?: boolean;
+  voice?: VoiceStatus;
   /** Prefix for workspace files on the preview route, e.g. image thumbnails. */
   rawBase?: string;
   /** Set when IT manages this machine with an admin policy file. */
@@ -75,7 +76,26 @@ export interface Config {
   instructions?: string;
   mcp?: Record<string, McpServer>;
   connectors?: ConnectorSettings;
+  voice?: VoiceSettings;
   recentWorkspaces?: string[];
+}
+export interface VoiceStatus {
+  speak: string | null;
+  transcribe: { kind: string; detail: string } | null;
+  whisperBinary: string | null;
+  model: string | null;
+  needsModel: boolean;
+  hint?: string;
+  download?: { name: string; progress: number; error?: string };
+  models?: Record<string, { file: string; mb: number; note: string }>;
+}
+export interface VoiceSettings {
+  transcribeUrl?: string;
+  transcribeModel?: string;
+  whisperModel?: string;
+  language?: string;
+  voice?: string;
+  rate?: number;
 }
 export interface ConnectorSettings {
   email?: { enabled?: boolean; user?: string; imapHost?: string; imapPort?: number; smtpHost?: string; smtpPort?: number; from?: string };
@@ -302,6 +322,11 @@ export const api = {
   exportChat: (id: string) => req<{ path: string }>("POST", `/api/sessions/${id}/export`),
   detectConnectors: (email?: string) => req<{ drive: DriveRoot[]; email?: { imapHost?: string; smtpHost?: string } }>("GET", `/api/connectors/detect${email ? `?email=${encodeURIComponent(email)}` : ""}`),
   testConnector: (name: string, settings?: unknown, password?: string) => req<{ ok: boolean; message: string }>("POST", "/api/connectors/test", { name, settings, password }),
+  voice: () => req<VoiceStatus>("GET", "/api/voice"),
+  speak: (text: string) => req<{ ok: true }>("POST", "/api/voice/speak", { text }),
+  stopSpeaking: () => req<{ ok: true }>("POST", "/api/voice/stop"),
+  transcribe: (data: string) => req<{ text: string }>("POST", "/api/voice/transcribe", { data }),
+  downloadVoiceModel: (name: string) => req<{ download: VoiceStatus["download"] }>("POST", "/api/voice/model", { name }),
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */

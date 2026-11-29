@@ -17,6 +17,7 @@ import { Scheduler, TaskStore, describeSchedule, type ScheduledTask } from "./sc
 import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
 import { BUILTIN_CONNECTORS, detectDriveFolders, emailPreset, testConnector, type BuiltinConnector } from "./connectors/index.js";
 import { connectorAllowed } from "./policy.js";
+import { downloadWhisperModel, speak, stopSpeaking, transcribe, voiceStatus, WHISPER_MODELS, type VoiceSettings } from "./voice.js";
 import type { AgentEvent } from "./types.js";
 
 export interface ServerOptions {
@@ -113,6 +114,9 @@ export async function startServer(opts: ServerOptions) {
   if (!opts.noScheduler) scheduler.start();
   const taskView = (t: ScheduledTask) => ({ ...t, when: describeSchedule(t.schedule) });
 
+  const voice = (): VoiceSettings => ({ ...(harness!.template.voice ?? {}), ...(cfg.voice ?? {}) });
+  let modelDownload: { name: string; progress: number; error?: string } | undefined;
+
   const pendingApprovals = new Map<string, (ok: boolean) => void>();
   const running = new Map<string, AbortController>();
 
@@ -146,6 +150,7 @@ export async function startServer(opts: ServerOptions) {
       recentWorkspaces: (cfg.recentWorkspaces ?? []).filter((w) => fs.existsSync(w)),
       rawBase: `/raw/${previewToken}`,
       scheduler: !opts.noScheduler,
+      voice: voiceStatus(base, voice()),
       sandbox: { ...h.sandbox, kind: sandboxKind() ?? null },
     };
   };
@@ -383,6 +388,42 @@ export async function startServer(opts: ServerOptions) {
           } catch (e) {
             return send(res, 200, { ok: false, message: (e as Error).message });
           }
+        }
+      }
+      if (a === "voice") {
+        if (!b && req.method === "GET") return send(res, 200, { ...voiceStatus(base, voice()), download: modelDownload, models: WHISPER_MODELS });
+        if (b === "speak" && req.method === "POST") {
+          const { text } = await body(req);
+          if (typeof text !== "string") throw new HttpError(400, "text is required");
+          // Answers when the speech ends or is stopped, so the app knows when to take down its Stop button.
+          try {
+            await speak(text, voice());
+          } catch (e) {
+            throw new HttpError(422, (e as Error).message);
+          }
+          return send(res, 200, { ok: true });
+        }
+        if (b === "stop" && req.method === "POST") return stopSpeaking(), send(res, 200, { ok: true });
+        if (b === "transcribe" && req.method === "POST") {
+          const { data } = await body(req);
+          if (typeof data !== "string" || !data) throw new HttpError(400, "data (base64 WAV) is required");
+          const wav = Buffer.from(data, "base64");
+          if (wav.subarray(0, 4).toString() !== "RIFF") throw new HttpError(400, "send 16 kHz mono WAV audio");
+          try {
+            return send(res, 200, { text: await transcribe(wav, base, voice()) });
+          } catch (e) {
+            throw new HttpError(422, (e as Error).message);
+          }
+        }
+        if (b === "model" && req.method === "POST") {
+          const { name } = await body(req);
+          if (!(name in WHISPER_MODELS)) throw new HttpError(400, "unknown model");
+          if (modelDownload && !modelDownload.error && modelDownload.progress < 1) return send(res, 202, { download: modelDownload });
+          modelDownload = { name, progress: 0 };
+          downloadWhisperModel(base, name, (p) => (modelDownload!.progress = Math.min(0.999, p)))
+            .then(() => (modelDownload!.progress = 1))
+            .catch((e) => (modelDownload!.error = (e as Error).message));
+          return send(res, 202, { download: modelDownload });
         }
       }
       if (a === "search" && req.method === "GET") return send(res, 200, store.search(url.searchParams.get("q") ?? ""));

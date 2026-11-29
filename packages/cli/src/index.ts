@@ -38,13 +38,18 @@ import {
   serveToolsOverStdio,
   testConnector,
   type BuiltinConnector,
+  speak,
+  transcribe,
+  voiceStatus,
+  downloadWhisperModel,
+  WHISPER_MODELS,
 } from "@enclave/core";
 
 const VERSION = "0.1.0";
 
 // ---------- tiny arg parser ----------
 const argv = process.argv.slice(2);
-const BOOLEAN_FLAGS = new Set(["yes", "help", "version", "remote", "json", "plain"]);
+const BOOLEAN_FLAGS = new Set(["yes", "help", "version", "remote", "json", "plain", "speak"]);
 const flags: Record<string, string | boolean> = {};
 const positional: string[] = [];
 for (let i = 0; i < argv.length; i++) {
@@ -126,6 +131,9 @@ ${ui.label("usage")}
   enclave index                       Build or refresh the workspace search index
   enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
   enclave mcp serve <name>            Serve a built-in connector over MCP (stdio) to other apps
+  enclave voice [download <model>]    Voice input and read-aloud on this machine
+  enclave say "<text>"                Read text aloud with this computer's voice
+  enclave transcribe <file.wav>       Speech to text, run locally with Whisper
   enclave memory [add <text>|clear]   What the assistant remembers
   enclave serve                       Local engine API (used by the desktop app)
   enclave templates                   List templates
@@ -142,6 +150,7 @@ ${ui.label("options")}
   -y, --yes                  Auto-approve tools that ask (run mode)
       --resume <id>          Continue a saved chat
       --plain                Line-by-line chat instead of the full-screen UI
+      --speak                Read each reply aloud
   -p, --port <n>             Port for serve (default 4317, 0 = random)
       --token <t>            Bearer token required by serve
 `;
@@ -282,6 +291,30 @@ async function main() {
     }
     if (cmd === "skills") return skillsCommand(harness);
     if (cmd === "connectors") return await connectorsCommand(harness);
+    if (cmd === "say" || cmd === "transcribe" || cmd === "voice") {
+      const vs = { ...(harness.template.voice ?? {}), ...(cfg.voice ?? {}) };
+      if (cmd === "say") return await speak(positional.slice(1).join(" ") || (await readStdin()), vs);
+      if (cmd === "transcribe") {
+        const f = positional[1];
+        if (!f) throw new Error("usage: enclave transcribe <recording.wav>");
+        return console.log(await transcribe(fs.readFileSync(f), harness.dataDir, vs));
+      }
+      const st = voiceStatus(harness.dataDir, vs);
+      console.log(ui.rule(bold("Voice")));
+      console.log(` ${ui.pad(ui.label("read aloud"), 16)}${st.speak ?? red("none (install speech-dispatcher or espeak-ng)")}`);
+      console.log(` ${ui.pad(ui.label("voice input"), 16)}${st.transcribe ? `${st.transcribe.kind} · ${st.transcribe.detail}` : amber(st.hint ?? "not set up")}`);
+      if (st.needsModel) console.log(mute(`   Fetch a model: enclave voice download base.en (${Object.keys(WHISPER_MODELS).join(", ")})`));
+      if (positional[1] === "download") {
+        const name = (positional[2] ?? "base.en") as keyof typeof WHISPER_MODELS;
+        let last = -1;
+        const f = await downloadWhisperModel(harness.dataDir, name, (p) => {
+          const pc = Math.floor(p * 20);
+          if (pc !== last) (last = pc), process.stdout.write(`\r ${ui.label("downloading")} ${"■".repeat(pc)}${"□".repeat(20 - pc)} ${Math.round(p * 100)}%`);
+        });
+        console.log(`\n ${green("Saved")} ${f}`);
+      }
+      return;
+    }
     if (cmd === "mcp") {
       // enclave mcp serve <email|calendar|drive>: the built-in connector as an MCP server on stdio.
       const name = positional[2] as BuiltinConnector;
@@ -473,7 +506,7 @@ async function runOnce(harness: Harness, prompt: string) {
   try {
     await harness.run(messages, {
       model: str("model"),
-      emit: renderer(),
+      emit: speakReplies(harness, renderer()),
       approve: async (call) => {
         if (flags.yes) return true;
         if (!process.stdin.isTTY) return false;
@@ -483,6 +516,19 @@ async function runOnce(harness: Harness, prompt: string) {
   } finally {
     rl?.close();
   }
+}
+
+/** With --speak, reads each finished reply aloud (and waits for it before the next prompt). */
+function speakReplies(harness: Harness, emit: (e: AgentEvent) => void): (e: AgentEvent) => void {
+  if (!flags.speak) return emit;
+  const vs = { ...(harness.template.voice ?? {}), ...(readConfig().voice ?? {}) };
+  return (e) => {
+    emit(e);
+    if (e.type === "message" && e.message.role === "assistant") {
+      const t = e.message.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").trim();
+      if (t) speak(t, vs).catch((err) => console.error(mute(`(could not read aloud: ${(err as Error).message})`)));
+    }
+  };
 }
 
 async function confirm(rl: readline.Interface, name: string, input: Record<string, unknown>) {
@@ -605,7 +651,7 @@ async function chat(harness: Harness) {
   session ??= store.create(harness.template.id, modelRef);
 
   if (process.stdin.isTTY && process.stdout.isTTY && !flags.plain && !process.env.ENCLAVE_PLAIN) {
-    return runTui({ harness, store, session, modelRef });
+    return runTui({ harness, store, session, modelRef, speak: !!flags.speak });
   }
 
   const home = process.env.HOME || process.env.USERPROFILE || "";
@@ -712,10 +758,10 @@ async function chat(harness: Harness) {
         model: modelRef,
         signal: ac.signal,
         sessionId: session.id,
-        emit: (e) => {
+        emit: speakReplies(harness, (e) => {
           render(e);
           if (e.type === "message") store.save(session!);
-        },
+        }),
         approve: (call) => confirm(rl, call.name, call.input),
       });
     } catch (e) {

@@ -168,3 +168,30 @@ export const fakeProvider = (reply: (n: number, req: any) => any): Provider => {
   let n = 0;
   return { id: "fake", generate: async (req) => reply(n++, req) };
 };
+
+test("voice: speech text drops markdown, WAV is well formed, a local Whisper server transcribes", async () => {
+  const { speakable, pcmToWav, transcribe, voiceStatus } = await import("./voice.js");
+  assert.equal(speakable("## Plan\n- **Call** [Ann](https://x.y)\n```js\nx()\n```\nSee `cfg` at https://a.b/c"), "Plan\nCall Ann\n (code shown on screen) \nSee cfg at a link");
+  const wav = pcmToWav(new Int16Array([0, 1000, -1000, 0]));
+  assert.equal(wav.subarray(0, 4).toString(), "RIFF");
+  assert.equal(wav.readUInt32LE(24), 16000);
+  assert.equal(wav.length, 44 + 8);
+  const http = await import("node:http");
+  let got = "";
+  const srv = http.createServer((req, res) => {
+    let b = "";
+    req.on("data", (c) => (b += c.toString("latin1")));
+    req.on("end", () => {
+      got = b;
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ text: " Book the room for Tuesday. " }));
+    });
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}/v1/audio/transcriptions`;
+  const dir = tmp();
+  assert.equal(await transcribe(wav, dir, { transcribeUrl: url, language: "en" }), "Book the room for Tuesday.");
+  assert.match(got, /name="file"; filename="speech\.wav"/);
+  assert.match(got, /name="language"\r\n\r\nen/);
+  srv.close();
+  assert.equal(voiceStatus(dir, { transcribeUrl: url }).transcribe?.kind, "server");
+});

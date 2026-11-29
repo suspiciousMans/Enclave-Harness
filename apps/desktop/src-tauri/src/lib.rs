@@ -149,6 +149,35 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Voice input records in the web view. macOS asks once (Info.plist explains why) and WebView2 on
+/// Windows asks itself; WebKitGTK on Linux has capture off and no prompt, so turn it on and allow
+/// microphone-only requests from the app's own page.
+#[cfg(target_os = "linux")]
+fn enable_microphone(app: &tauri::App) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.with_webview(|wv| {
+            use webkit2gtk::glib::prelude::*;
+            use webkit2gtk::{PermissionRequestExt, SettingsExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt};
+            let view = wv.inner();
+            if let Some(settings) = WebViewExt::settings(&view) {
+                settings.set_enable_media_stream(true);
+            }
+            view.connect_permission_request(|_, req| {
+                if let Some(m) = req.downcast_ref::<UserMediaPermissionRequest>() {
+                    if m.is_for_audio_device() && !m.is_for_video_device() {
+                        req.allow();
+                        return true;
+                    }
+                }
+                false
+            });
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn enable_microphone(_app: &tauri::App) {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default()
@@ -185,6 +214,7 @@ pub fn run() {
             if let Err(e) = setup_tray(app) {
                 eprintln!("tray unavailable: {e}");
             }
+            enable_microphone(app);
             let mods = if cfg!(target_os = "macos") { Modifiers::SUPER | Modifiers::SHIFT } else { Modifiers::CONTROL | Modifiers::SHIFT };
             if let Err(e) = app.global_shortcut().register(Shortcut::new(Some(mods), Code::Space)) {
                 eprintln!("quick-open shortcut unavailable: {e}");

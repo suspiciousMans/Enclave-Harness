@@ -179,6 +179,52 @@ jobs:
             apps/desktop/src-tauri/binaries/enclave-engine-*
           if-no-files-found: warn
 
+  # Voice round trip on a real machine: the OS voice speaks a sentence into a file, then local
+  # whisper.cpp turns it back into text through `enclave transcribe`.
+  voice:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w @enclave/core -w @enclave/cli
+      - name: whisper.cpp and a speech recording (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y espeak-ng ffmpeg cmake
+          git clone --depth 1 https://github.com/ggml-org/whisper.cpp /tmp/whisper.cpp
+          cmake -S /tmp/whisper.cpp -B /tmp/whisper.cpp/build -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF
+          cmake --build /tmp/whisper.cpp/build -j4 --target whisper-cli
+          sudo cp /tmp/whisper.cpp/build/bin/whisper-cli /usr/local/bin/
+          sudo cp /tmp/whisper.cpp/build/src/libwhisper.so* /tmp/whisper.cpp/build/ggml/src/libggml*.so* /usr/local/lib/ 2>/dev/null || true
+          sudo ldconfig
+          espeak-ng -w /tmp/raw.wav "Please book the meeting room for Tuesday afternoon."
+          ffmpeg -loglevel error -i /tmp/raw.wav -ar 16000 -ac 1 /tmp/speech.wav
+      - name: whisper.cpp and a speech recording (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install whisper-cpp
+          say -o /tmp/speech.wav --data-format=LEI16@16000 "Please book the meeting room for Tuesday afternoon."
+      - name: Status, model download, transcription
+        shell: bash
+        env:
+          ENCLAVE_HOME: ${{ runner.temp }}/enclave-home
+        run: |
+          node packages/cli/dist/index.js voice
+          node packages/cli/dist/index.js voice download tiny.en
+          node packages/cli/dist/index.js voice | tee /tmp/status.txt
+          grep -q "whisper.cpp" /tmp/status.txt
+          node packages/cli/dist/index.js transcribe /tmp/speech.wav | tee /tmp/text.txt
+          grep -qi "meeting room" /tmp/text.txt
+          grep -qi "tuesday" /tmp/text.txt
+
   # Builds a branded app from a client template to prove the template pipeline end to end.
   client-build:
     runs-on: ubuntu-22.04
