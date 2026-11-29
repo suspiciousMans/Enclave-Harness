@@ -2612,3 +2612,56 @@ table.audit .num {
   gap: 6px;
   margin-top: 8px;
 }
+
+/* Built-in connectors (email, calendar, drive) */
+.builtin-conn.open {
+  background: var(--tint);
+}
+.builtin-conn .tool-row .btn {
+  flex: none;
+}
+.conn-form {
+  padding: 4px 10px 12px 26px;
+  border-top: 1px dashed var(--line);
+}
+.conn-form .field {
+  grid-template-columns: 150px 1fr;
+}
+.field-row {
+  display: grid;
+  grid-template-columns: 1fr 140px;
+  gap: 10px;
+}
+.field-row .field.narrow {
+  grid-template-columns: 44px 1fr;
+}
+.conn-form p.small {
+  margin: 6px 0 4px 160px;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding: 6px 0;
+}
+.check input {
+  accent-color: var(--ink);
+}
+.drive-row .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conn-form > .input {
+  margin-top: 8px;
+}
+.conn-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.conn-actions .spacer {
+  flex: 1;
+}

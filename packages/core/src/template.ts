@@ -78,6 +78,8 @@ export interface HarnessTemplate {
   sandbox?: "auto" | "required" | "off";
   /** Network inside sandboxed shell commands (default off). */
   sandboxNetwork?: boolean;
+  /** Presets for the built-in connectors, e.g. the client's mail server. Passwords never go here. */
+  connectors?: import("./connectors/index.js").ConnectorSettings;
   /** Absolute folder the template was loaded from (set by the loader). */
   dir: string;
 }
@@ -143,6 +145,7 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     embeddings: raw.embeddings,
     sandbox: raw.sandbox,
     sandboxNetwork: raw.sandboxNetwork,
+    connectors: raw.connectors,
     dir,
   };
   if (t.system.endsWith(".md") && fs.existsSync(t.system)) t.system = fs.readFileSync(t.system, "utf8");

@@ -61,3 +61,27 @@ export class McpManager {
     this.clients.clear();
   }
 }
+
+/**
+ * Serves tools over MCP on stdin/stdout, so another MCP client (Claude Desktop, an IDE) can use
+ * the built-in connectors: `enclave mcp serve email`.
+ */
+export async function serveToolsOverStdio(name: string, tools: Tool[], workspace: string): Promise<void> {
+  const { Server } = await import("@modelcontextprotocol/sdk/server/index.js");
+  const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
+  const { ListToolsRequestSchema, CallToolRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+  const server = new Server({ name: `enclave-${name}`, version: "0.1.0" }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: tools.map((t) => ({ name: t.spec.name, description: t.spec.description, inputSchema: t.spec.inputSchema as { type: "object" } })),
+  }));
+  server.setRequestHandler(CallToolRequestSchema, async (req) => {
+    const t = tools.find((x) => x.spec.name === req.params.name);
+    if (!t) return { content: [{ type: "text", text: `Unknown tool: ${req.params.name}` }], isError: true };
+    try {
+      return { content: [{ type: "text", text: await t.run((req.params.arguments ?? {}) as Record<string, unknown>, { workspace }) }] };
+    } catch (e) {
+      return { content: [{ type: "text", text: `Error: ${(e as Error).message}` }], isError: true };
+    }
+  });
+  await server.connect(new StdioServerTransport());
+}

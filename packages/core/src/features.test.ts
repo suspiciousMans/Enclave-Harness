@@ -1,0 +1,170 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { eventIcs, freeSlots, parseIcs, parseWhen } from "./connectors/calendar.js";
+import { driveRoots, resolveDrivePath, searchDrive, driveTools } from "./connectors/drive.js";
+import { attachmentsOf, emailPreset, htmlToText, textPart } from "./connectors/email.js";
+import { connectorConfigured } from "./connectors/index.js";
+import { Harness } from "./harness.js";
+import type { HarnessTemplate } from "./template.js";
+import type { Provider } from "./types.js";
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "enclave-feat-"));
+
+export function fakeTemplate(over: Partial<HarnessTemplate> = {}): HarnessTemplate {
+  return {
+    id: "t",
+    name: "T",
+    brand: { productName: "T" },
+    system: "sys",
+    providers: {},
+    models: [{ id: "m", provider: "fake", local: true }],
+    defaultModel: "m",
+    tools: { read_file: "allow" },
+    mcp: {},
+    dir: tmp(),
+    ...over,
+  };
+}
+
+const ICS = `BEGIN:VCALENDAR
+VERSION:2.0
+X-WR-CALNAME:Work
+BEGIN:VTIMEZONE
+TZID:Europe/London
+BEGIN:STANDARD
+DTSTART:19701025T020000
+TZOFFSETFROM:+0100
+TZOFFSETTO:+0000
+RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU
+END:STANDARD
+BEGIN:DAYLIGHT
+DTSTART:19700329T010000
+TZOFFSETFROM:+0000
+TZOFFSETTO:+0100
+RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU
+END:DAYLIGHT
+END:VTIMEZONE
+BEGIN:VEVENT
+UID:standup
+DTSTART;TZID=Europe/London:20261130T093000
+DTEND;TZID=Europe/London:20261130T094500
+RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR;COUNT=6
+EXDATE;TZID=Europe/London:20261202T093000
+SUMMARY:Standup
+END:VEVENT
+BEGIN:VEVENT
+UID:standup
+RECURRENCE-ID;TZID=Europe/London:20261204T093000
+DTSTART;TZID=Europe/London:20261204T110000
+DTEND;TZID=Europe/London:20261204T111500
+SUMMARY:Standup (moved)
+END:VEVENT
+BEGIN:VEVENT
+UID:offsite
+DTSTART;VALUE=DATE:20261203
+DTEND;VALUE=DATE:20261204
+SUMMARY:Offsite
+LOCATION:Leeds
+END:VEVENT
+BEGIN:VEVENT
+UID:gone
+STATUS:CANCELLED
+DTSTART:20261201T120000Z
+SUMMARY:Cancelled lunch
+END:VEVENT
+END:VCALENDAR`;
+
+test("calendar feeds expand repeats, skip exceptions and cancelled events, and honour time zones", () => {
+  const ev = parseIcs(ICS, new Date("2026-11-30T00:00:00Z"), new Date("2026-12-12T00:00:00Z"));
+  const standups = ev.filter((e) => e.title.startsWith("Standup"));
+  // Mon 30, (Wed 2 excluded), Fri 4 moved, Mon 7, Wed 9, Fri 11 → 5
+  assert.equal(standups.length, 5);
+  assert.ok(standups.some((e) => e.title === "Standup (moved)" && e.start.toISOString() === "2026-12-04T11:00:00.000Z"));
+  assert.ok(!standups.some((e) => e.start.toISOString() === "2026-12-04T09:30:00.000Z"));
+  assert.equal(standups[0].start.toISOString(), "2026-11-30T09:30:00.000Z");
+  assert.ok(ev.some((e) => e.title === "Offsite" && e.allDay && e.location === "Leeds" && e.calendar === "Work"));
+  assert.ok(!ev.some((e) => e.title === "Cancelled lunch"));
+  // An event written by the connector reads back the same.
+  const mine = parseIcs(eventIcs({ title: "Call, with Ann; re: Q4", start: new Date("2026-12-01T15:00:00Z"), end: new Date("2026-12-01T15:30:00Z") }), new Date("2026-12-01"), new Date("2026-12-02"));
+  assert.equal(mine[0].title, "Call, with Ann; re: Q4");
+});
+
+test("free time skips busy events and weekends", () => {
+  const day = new Date(2026, 11, 1); // Tue
+  const events = [{ title: "x", start: new Date(2026, 11, 1, 10), end: new Date(2026, 11, 1, 12), allDay: false, calendar: "c" }];
+  const slots = freeSlots(events, day, new Date(2026, 11, 2), 30);
+  assert.deepEqual(slots.map((s) => [s.start.getHours(), s.end.getHours()]), [[9, 10], [12, 17]]);
+  assert.equal(freeSlots([], new Date(2026, 11, 5), new Date(2026, 11, 7), 30).length, 0, "weekend");
+  assert.equal(parseWhen("2026-12-01", new Date()).getHours(), 0);
+  assert.throws(() => parseWhen("next blursday", new Date()), /could not read/);
+});
+
+test("drive paths stay inside a drive and search finds names", async () => {
+  const home = tmp();
+  fs.mkdirSync(path.join(home, "Dropbox", "Reports", "2026"), { recursive: true });
+  fs.writeFileSync(path.join(home, "Dropbox", "Reports", "2026", "Q3 board report.md"), "# Q3\nrevenue up");
+  fs.writeFileSync(path.join(home, "Dropbox", "notes.gdoc"), JSON.stringify({ doc_id: "abc123" }));
+  const roots = driveRoots({ folders: [path.join(home, "Dropbox")] });
+  assert.equal(roots[0].name, "Dropbox");
+  assert.throws(() => resolveDrivePath(roots, "Dropbox/../../etc/passwd"), /leaves the drive/);
+  assert.throws(() => resolveDrivePath(roots, "Elsewhere/x"), /Not in a connected drive/);
+  assert.deepEqual(searchDrive(roots, "board q3").hits, ["Dropbox/Reports/2026/Q3 board report.md"]);
+  const tools = Object.fromEntries(driveTools({ folders: [path.join(home, "Dropbox")] }).map((t) => [t.spec.name, t]));
+  const ws = tmp();
+  assert.match(await tools.drive_read.run({ path: "Dropbox/Reports/2026/Q3 board report.md" }, { workspace: ws }), /revenue up/);
+  assert.match(await tools.drive_read.run({ path: "Dropbox/notes.gdoc" }, { workspace: ws }), /docs\.google\.com\/document\/d\/abc123/);
+  assert.match(await tools.drive_copy_to_workspace.run({ path: "Dropbox/Reports/2026/Q3 board report.md" }, { workspace: ws }), /attachments\/Q3 board report\.md/);
+  assert.ok(fs.existsSync(path.join(ws, "attachments", "Q3 board report.md")));
+  assert.match(await tools.drive_list.run({}, { workspace: ws }), /^Dropbox\//);
+});
+
+test("email helpers pick the text part, list attachments and know common servers", () => {
+  const tree = {
+    type: "multipart/mixed",
+    childNodes: [
+      { type: "multipart/alternative", childNodes: [{ type: "text/html", part: "1.2" }, { type: "text/plain", part: "1.1" }] },
+      { type: "application/pdf", part: "2", disposition: "attachment", dispositionParameters: { filename: "invoice.pdf" }, size: 20480 },
+    ],
+  } as any;
+  assert.deepEqual(textPart(tree), { part: "1.1", html: false });
+  assert.deepEqual(attachmentsOf(tree), ["invoice.pdf (application/pdf, 20 KB)"]);
+  assert.equal(htmlToText("<p>Hi&nbsp;Ann</p><style>p{}</style><br>Thanks &amp; bye"), "Hi Ann\n\nThanks & bye");
+  assert.equal(emailPreset("me@gmail.com").imapHost, "imap.gmail.com");
+  assert.equal(connectorConfigured("email", { email: { user: "me@gmail.com" } }), true);
+  assert.equal(connectorConfigured("email", { email: { user: "me@gmail.com", enabled: false } }), false);
+  assert.equal(connectorConfigured("drive", {}), false);
+});
+
+test("connectors add tools with read allowed, writing asking, and the admin policy on top", async () => {
+  const dir = tmp();
+  const t = fakeTemplate({ tools: { read_file: "allow", email_draft: "deny" } });
+  const h = await Harness.create(t, {
+    policy: null,
+    dataDir: dir,
+    workspace: dir,
+    connectors: { email: { user: "me@example.com", imapHost: "127.0.0.1" }, calendar: { feeds: ["x.ics"] }, drive: { enabled: true } },
+  });
+  assert.equal(h.tools.get("email_search")?.policy, "allow");
+  assert.equal(h.tools.get("email_send")?.policy, "ask");
+  assert.equal(h.tools.has("email_draft"), false, "template can deny a connector tool");
+  assert.equal(h.tools.get("calendar_add_event")?.policy, "ask");
+  assert.ok(h.tools.has("drive_search"));
+  await h.close();
+  const locked = await Harness.create(t, { policy: { source: "test", connectors: ["drive"] }, dataDir: dir, workspace: dir, connectors: { email: { user: "me@example.com" }, drive: { enabled: true } } });
+  assert.equal(locked.tools.has("email_search"), false);
+  assert.ok(locked.tools.has("drive_list"));
+  await locked.close();
+  // The password comes from the user's keys, never the template.
+  const h2 = await Harness.create(t, { policy: null, dataDir: dir, workspace: dir, keys: { "connector.email": "pw" }, connectors: { email: { user: "a@b.c", imapHost: "127.0.0.1", imapPort: 1, tls: false } } });
+  assert.equal(h2.secret("connector.email"), "pw");
+  await assert.rejects(h2.tools.get("email_search")!.run({}, { workspace: dir }), /Could not reach 127\.0\.0\.1/);
+  await h2.close();
+});
+
+export const fakeProvider = (reply: (n: number, req: any) => any): Provider => {
+  let n = 0;
+  return { id: "fake", generate: async (req) => reply(n++, req) };
+};

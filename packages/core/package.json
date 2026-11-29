@@ -9,12 +9,15 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "test": "tsc -b && node --test dist/core.test.js"
+    "test": "tsc -b && node --test dist/*.test.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fflate": "^0.8.3",
+    "ical.js": "^2.2.1",
+    "imapflow": "^2.12.2",
+    "nodemailer": "^10.6.1",
     "openai": "^7.65.0",
     "unpdf": "^2.2.3",
     "yaml": "^2.9.1"

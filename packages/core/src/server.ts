@@ -15,6 +15,8 @@ import { listTemplates, loadTemplate } from "./template.js";
 import { sandboxKind } from "./sandbox.js";
 import { Scheduler, TaskStore, describeSchedule, type ScheduledTask } from "./scheduler.js";
 import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
+import { BUILTIN_CONNECTORS, detectDriveFolders, emailPreset, testConnector, type BuiltinConnector } from "./connectors/index.js";
+import { connectorAllowed } from "./policy.js";
 import type { AgentEvent } from "./types.js";
 
 export interface ServerOptions {
@@ -56,6 +58,7 @@ export async function startServer(opts: ServerOptions) {
       disabledSkills: cfg.disabledSkills,
       instructions: cfg.instructions,
       mcp: cfg.mcp,
+      connectors: cfg.connectors,
     });
     const old = harness;
     harness = next;
@@ -132,6 +135,13 @@ export async function startServer(opts: ServerOptions) {
         target: c.url ?? [c.command, ...(c.args ?? [])].join(" "),
         tools: [...h.tools.keys()].filter((k) => k.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "__")).length,
         error: h.mcpErrors[name],
+      })),
+      builtinConnectors: BUILTIN_CONNECTORS.map((name) => ({
+        name,
+        on: h.connectors.some((c) => c.name === name),
+        tools: h.connectors.find((c) => c.name === name)?.tools ?? [],
+        allowed: connectorAllowed(policy, name),
+        preset: !!h.template.connectors?.[name],
       })),
       recentWorkspaces: (cfg.recentWorkspaces ?? []).filter((w) => fs.existsSync(w)),
       rawBase: `/raw/${previewToken}`,
@@ -355,6 +365,25 @@ export async function startServer(opts: ServerOptions) {
         if (e instanceof HttpError) throw e;
         const m = (e as Error).message;
         throw new HttpError(m === "task not found" ? 404 : 400, m);
+      }
+      if (a === "connectors") {
+        if (b === "detect" && req.method === "GET") {
+          const email = url.searchParams.get("email");
+          return send(res, 200, { drive: detectDriveFolders(), email: email ? emailPreset(email) : undefined });
+        }
+        if (b === "test" && req.method === "POST") {
+          // Settings as typed (not yet saved) can be tried; a password left masked uses the saved one.
+          const { name, settings, password } = await body(req);
+          if (!BUILTIN_CONNECTORS.includes(name)) return send(res, 400, { error: "unknown connector" });
+          if (!connectorAllowed(policy, name)) return send(res, 403, { error: "Your organisation's policy turns this connector off." });
+          const all = settings && typeof settings === "object" ? { ...harness!.connectorSettings, [name]: { ...harness!.template.connectors?.[name as BuiltinConnector], ...settings } } : harness!.connectorSettings;
+          const secret = (k: string) => (typeof password === "string" && password && !password.startsWith("…") ? password : harness!.secret(k));
+          try {
+            return send(res, 200, { ok: true, message: await testConnector(name as BuiltinConnector, all, secret) });
+          } catch (e) {
+            return send(res, 200, { ok: false, message: (e as Error).message });
+          }
+        }
       }
       if (a === "search" && req.method === "GET") return send(res, 200, store.search(url.searchParams.get("q") ?? ""));
 

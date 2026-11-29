@@ -12,8 +12,9 @@ import { SearchIndex, excerpt } from "./search-index.js";
 import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
 import { stricterMode, type SandboxSettings } from "./sandbox.js";
-import { applyPolicy, auditExporter, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
-import type { HarnessTemplate, McpServerConfig, ModelConfig, ToolPolicy } from "./template.js";
+import { applyPolicy, auditExporter, connectorAllowed, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
+import { BUILTIN_CONNECTORS, connectorConfigured, connectorTools, type BuiltinConnector, type ConnectorSettings } from "./connectors/index.js";
+import { deepMerge, type HarnessTemplate, type McpServerConfig, type ModelConfig, type ToolPolicy } from "./template.js";
 import type { AgentEvent, Message, Part, Provider, StopReason } from "./types.js";
 
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
@@ -33,6 +34,8 @@ export interface HarnessOptions {
   instructions?: string;
   /** Connectors the user added in Settings, on top of the template's. The admin policy still applies. */
   mcp?: Record<string, McpServerConfig>;
+  /** Built-in connectors (email, calendar, drive) the user set up, over the template's presets. */
+  connectors?: ConnectorSettings;
   /** The admin policy. Left out, the machine's policy file is read; null runs without one (tests). */
   policy?: LoadedPolicy | null;
 }
@@ -60,6 +63,11 @@ export class Harness {
   readonly instructions?: string;
   /** The admin policy in force, if any. */
   readonly policy?: LoadedPolicy;
+  /** Built-in connectors in effect (template presets with the user's settings on top). */
+  readonly connectorSettings: ConnectorSettings;
+  /** Built-in connectors that are switched on, with how many tools each added. */
+  readonly connectors: { name: BuiltinConnector; tools: string[] }[] = [];
+  private keys: Record<string, string>;
 
   private constructor(template: HarnessTemplate, opts: HarnessOptions) {
     this.policy = opts.policy === undefined ? loadPolicy() : (opts.policy ?? undefined);
@@ -91,10 +99,28 @@ export class Harness {
       const t = BUILTIN_TOOLS[name];
       if (t && policy !== "deny") this.tools.set(name, { ...t, policy });
     }
+    this.keys = opts.keys ?? {};
+    this.connectorSettings = deepMerge(template.connectors ?? {}, opts.connectors ?? {}) as ConnectorSettings;
+    for (const name of BUILTIN_CONNECTORS) {
+      if (!connectorConfigured(name, this.connectorSettings) || !connectorAllowed(this.policy, name)) continue;
+      const added: string[] = [];
+      for (const t of connectorTools(name, this.connectorSettings, (k) => this.secret(k))) {
+        const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? t.policy);
+        if (policy === "deny") continue;
+        this.tools.set(t.spec.name, { ...t, policy });
+        added.push(t.spec.name);
+      }
+      this.connectors.push({ name, tools: added });
+    }
     for (const t of this.harnessTools()) {
       const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? (t.spec.name === "save_skill" ? "ask" : "allow"));
       if (policy !== "deny") this.tools.set(t.spec.name, { ...t, policy });
     }
+  }
+
+  /** A saved secret (connector password) by key name, or ENCLAVE_<KEY> from the environment. */
+  secret(key: string): string | undefined {
+    return this.keys[key] || process.env[`ENCLAVE_${key.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`] || undefined;
   }
 
   /** How run_shell is sandboxed: the template's choice, raised by the admin policy. */

@@ -31,6 +31,13 @@ import {
   auditCsv,
   TaskStore,
   describeSchedule,
+  BUILTIN_CONNECTORS,
+  connectorAllowed,
+  connectorTools,
+  detectDriveFolders,
+  serveToolsOverStdio,
+  testConnector,
+  type BuiltinConnector,
 } from "@enclave/core";
 
 const VERSION = "0.1.0";
@@ -117,6 +124,8 @@ ${ui.label("usage")}
   enclave read <file>                 Print the text of a PDF, Word, Excel or PowerPoint file
   enclave search "<question>"         Search the workspace's documents by meaning and words
   enclave index                       Build or refresh the workspace search index
+  enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
+  enclave mcp serve <name>            Serve a built-in connector over MCP (stdio) to other apps
   enclave memory [add <text>|clear]   What the assistant remembers
   enclave serve                       Local engine API (used by the desktop app)
   enclave templates                   List templates
@@ -242,6 +251,7 @@ async function main() {
     disabledSkills: cfg.disabledSkills,
     instructions: cfg.instructions,
     mcp: cfg.mcp,
+    connectors: cfg.connectors,
   });
   for (const [name, err] of Object.entries(harness.mcpErrors)) console.error(red(`MCP ${name} failed: ${err}`));
 
@@ -271,6 +281,15 @@ async function main() {
       return;
     }
     if (cmd === "skills") return skillsCommand(harness);
+    if (cmd === "connectors") return await connectorsCommand(harness);
+    if (cmd === "mcp") {
+      // enclave mcp serve <email|calendar|drive>: the built-in connector as an MCP server on stdio.
+      const name = positional[2] as BuiltinConnector;
+      if (positional[1] !== "serve" || !BUILTIN_CONNECTORS.includes(name)) throw new Error(`usage: enclave mcp serve <${BUILTIN_CONNECTORS.join("|")}>`);
+      if (!connectorAllowed(policy, name)) throw new Error("Your organisation's policy turns this connector off.");
+      await serveToolsOverStdio(name, connectorTools(name, harness.connectorSettings, (k) => harness.secret(k)), harness.workspace);
+      await new Promise(() => {});
+    }
     if (cmd === "search") {
       const q = positional.slice(1).join(" ");
       if (!q) throw new Error('usage: enclave search "<question>"');
@@ -297,6 +316,31 @@ async function main() {
   } finally {
     await harness.close();
   }
+}
+
+async function connectorsCommand(harness: Harness) {
+  const [, sub, name] = positional;
+  if (sub === "test") {
+    if (!BUILTIN_CONNECTORS.includes(name as BuiltinConnector)) throw new Error(`usage: enclave connectors test <${BUILTIN_CONNECTORS.join("|")}>`);
+    try {
+      return console.log(green(await testConnector(name as BuiltinConnector, harness.connectorSettings, (k) => harness.secret(k))));
+    } catch (e) {
+      console.log(red((e as Error).message));
+      process.exitCode = 1;
+      return;
+    }
+  }
+  console.log(ui.rule(bold("Connectors")));
+  for (const n of BUILTIN_CONNECTORS) {
+    const on = harness.connectors.find((c) => c.name === n);
+    console.log(` ${on ? ui.ink("■") : mute("□")} ${ui.pad(bold(n), 12)} ${on ? on.tools.join(", ") : mute("not set up")}`);
+  }
+  if (!harness.connectors.some((c) => c.name === "drive")) {
+    const found = detectDriveFolders();
+    if (found.length) console.log(mute(`   drive folders on this machine: ${found.map((f) => f.name).join(", ")} (turn on in the app's Settings)`));
+  }
+  for (const [n, c] of Object.entries(harness.template.mcp)) console.log(` ${harness.mcpErrors[n] ? red("■") : ui.ink("■")} ${ui.pad(bold(n), 12)} ${mute(c.url ?? [c.command, ...(c.args ?? [])].join(" "))}${harness.mcpErrors[n] ? red(` ${harness.mcpErrors[n]}`) : ""}`);
+  console.log(mute(" Set up in the app (Settings > Connectors) or in config.json under \"connectors\". enclave connectors test <name> checks one."));
 }
 
 async function readStdin(): Promise<string> {

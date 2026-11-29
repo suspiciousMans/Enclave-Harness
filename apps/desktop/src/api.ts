@@ -45,6 +45,7 @@ export interface Info {
   /** How shell commands are confined; kind is null when this machine has no sandbox. */
   sandbox?: { mode: "auto" | "required" | "off"; network: boolean; kind: string | null };
   connectors?: { name: string; source: "user" | "template"; target: string; tools: number; error?: string }[];
+  builtinConnectors?: { name: "email" | "calendar" | "drive"; on: boolean; tools: string[]; allowed: boolean; preset: boolean }[];
   recentWorkspaces?: string[];
   scheduler?: boolean;
   /** Prefix for workspace files on the preview route, e.g. image thumbnails. */
@@ -73,7 +74,18 @@ export interface Config {
   theme?: "system" | "light" | "dark";
   instructions?: string;
   mcp?: Record<string, McpServer>;
+  connectors?: ConnectorSettings;
   recentWorkspaces?: string[];
+}
+export interface ConnectorSettings {
+  email?: { enabled?: boolean; user?: string; imapHost?: string; imapPort?: number; smtpHost?: string; smtpPort?: number; from?: string };
+  calendar?: { enabled?: boolean; feeds?: string[]; caldavUrl?: string; user?: string };
+  drive?: { enabled?: boolean; folders?: string[] };
+}
+export interface DriveRoot {
+  name: string;
+  path: string;
+  kind: string;
 }
 export interface McpServer {
   command?: string;
@@ -288,6 +300,8 @@ export const api = {
   artifact: (id: string, aid: string) => req<Artifact>("GET", `/api/sessions/${id}/artifacts/${aid}`),
   saveArtifact: (id: string, aid: string, version?: number) => req<{ path: string }>("POST", `/api/sessions/${id}/artifacts/${aid}/save`, { version }),
   exportChat: (id: string) => req<{ path: string }>("POST", `/api/sessions/${id}/export`),
+  detectConnectors: (email?: string) => req<{ drive: DriveRoot[]; email?: { imapHost?: string; smtpHost?: string } }>("GET", `/api/connectors/detect${email ? `?email=${encodeURIComponent(email)}` : ""}`),
+  testConnector: (name: string, settings?: unknown, password?: string) => req<{ ok: boolean; message: string }>("POST", "/api/connectors/test", { name, settings, password }),
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */

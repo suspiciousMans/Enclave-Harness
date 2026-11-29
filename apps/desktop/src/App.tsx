@@ -8,6 +8,8 @@ import {
   type AgentEvent,
   type AuditEntry,
   type Config,
+  type ConnectorSettings,
+  type DriveRoot,
   type ArtifactSummary,
   type FileChange,
   type McpServer,
@@ -1824,6 +1826,200 @@ function WorkspaceSwitcher({ info, onSwitch, onMore }: { info: Info; onSwitch: (
   );
 }
 
+type BuiltinName = "email" | "calendar" | "drive";
+const CONNECTOR_INFO: Record<BuiltinName, { title: string; blurb: string }> = {
+  email: { title: "Email", blurb: "Search, read and draft mail over IMAP; send over SMTP. Use an app password." },
+  calendar: { title: "Calendar", blurb: "Read events and find free time from .ics feeds or a CalDAV calendar; add events." },
+  drive: { title: "Drive", blurb: "Google Drive, OneDrive, Dropbox or iCloud Drive folders synced to this computer." },
+};
+
+/** Email, calendar and drive, run by the engine on this computer. Passwords are kept with the API keys. */
+function BuiltinConnectors(props: {
+  info: Info;
+  value: ConnectorSettings;
+  setValue: (v: ConnectorSettings) => void;
+  keys: Record<string, string>;
+  setKeys: (f: (k: Record<string, string>) => Record<string, string>) => void;
+}) {
+  const [open, setOpen] = useState<BuiltinName>();
+  const [result, setResult] = useState<Partial<Record<BuiltinName, { ok: boolean; message: string } | "testing">>>({});
+  const [drives, setDrives] = useState<DriveRoot[]>();
+  const [hint, setHint] = useState<{ imapHost?: string; smtpHost?: string }>();
+  useEffect(() => {
+    api.detectConnectors().then((d) => setDrives(d.drive)).catch(() => setDrives([]));
+  }, []);
+  const v = props.value;
+  const set = <K extends BuiltinName>(k: K, patch: NonNullable<ConnectorSettings[K]>) => props.setValue({ ...v, [k]: { ...(v[k] ?? {}), ...patch } });
+  const status = new Map((props.info.builtinConnectors ?? []).map((c) => [c.name, c]));
+  const test = async (name: BuiltinName) => {
+    setResult((r) => ({ ...r, [name]: "testing" }));
+    const r = await api.testConnector(name, v[name] ?? {}, props.keys[`connector.${name}`]).catch((e) => ({ ok: false, message: (e as Error).message }));
+    setResult((x) => ({ ...x, [name]: r }));
+  };
+  const on = (name: BuiltinName) => (name === "drive" ? v.drive?.enabled === true || !!v.drive?.folders?.length : !!v[name] && v[name]!.enabled !== false);
+  const email = v.email ?? {};
+  const cal = v.calendar ?? {};
+  const folders = v.drive?.folders ?? [];
+  return (
+    <section>
+      <h3>Connectors</h3>
+      <p className="muted small">Your mail, calendar and drive, reached from this computer. Nothing goes through Enclave's servers. Reading runs without asking; sending, drafting and adding events ask first.</p>
+      <div className="ruled tool-list">
+        {(["email", "calendar", "drive"] as BuiltinName[]).map((name) => {
+          const st = status.get(name);
+          const r = result[name];
+          const locked = st && !st.allowed;
+          return (
+            <div key={name} className={`builtin-conn ${open === name ? "open" : ""}`}>
+              <div className="tool-row connector">
+                <span className={`sq ${st?.on ? "ok" : ""}`} />
+                <span className="grow">
+                  <span className="mono">{CONNECTOR_INFO[name].title}</span>
+                  {locked && <span className="lock-tag">Off by policy</span>}
+                  <br />
+                  <span className="small muted">{st?.on ? `${st.tools.length} tools · ${st.tools.join(", ")}` : CONNECTOR_INFO[name].blurb}</span>
+                </span>
+                {!locked && (
+                  <button className="btn ghost" onClick={() => setOpen((o) => (o === name ? undefined : name))}>
+                    {open === name ? "Done" : on(name) ? "Edit" : "Set up"}
+                  </button>
+                )}
+              </div>
+              {open === name && (
+                <div className="conn-form">
+                  {name === "email" && (
+                    <>
+                      <label className="field">
+                        <span>Address</span>
+                        <input
+                          className="input mono"
+                          placeholder="you@company.com"
+                          value={email.user ?? ""}
+                          onChange={(e) => set("email", { user: e.target.value, enabled: true })}
+                          onBlur={(e) => e.target.value.includes("@") && api.detectConnectors(e.target.value).then((d) => setHint(d.email)).catch(() => {})}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>App password</span>
+                        <input className="input mono" type="password" placeholder="connector.email" value={props.keys["connector.email"] ?? ""} onChange={(e) => props.setKeys((k) => ({ ...k, "connector.email": e.target.value }))} />
+                      </label>
+                      <div className="field-row">
+                        <label className="field">
+                          <span>IMAP server</span>
+                          <input className="input mono" placeholder={hint?.imapHost ?? "imap.company.com"} value={email.imapHost ?? ""} onChange={(e) => set("email", { imapHost: e.target.value })} />
+                        </label>
+                        <label className="field narrow">
+                          <span>Port</span>
+                          <input className="input mono" placeholder="993" value={email.imapPort ?? ""} onChange={(e) => set("email", { imapPort: Number(e.target.value) || undefined })} />
+                        </label>
+                      </div>
+                      <div className="field-row">
+                        <label className="field">
+                          <span>SMTP server</span>
+                          <input className="input mono" placeholder={hint?.smtpHost ?? "smtp.company.com"} value={email.smtpHost ?? ""} onChange={(e) => set("email", { smtpHost: e.target.value })} />
+                        </label>
+                        <label className="field narrow">
+                          <span>Port</span>
+                          <input className="input mono" placeholder="465" value={email.smtpPort ?? ""} onChange={(e) => set("email", { smtpPort: Number(e.target.value) || undefined })} />
+                        </label>
+                      </div>
+                      <p className="muted small">Gmail, Outlook, iCloud, Yahoo and Fastmail fill in the servers from the address. They need an app password, made in your account's security settings.</p>
+                    </>
+                  )}
+                  {name === "calendar" && (
+                    <>
+                      <label className="field">
+                        <span>Calendar addresses</span>
+                        <textarea
+                          className="input mono"
+                          rows={3}
+                          placeholder={"https://calendar.google.com/calendar/ical/…/basic.ics\nwebcal://p01-caldav.icloud.com/published/…\n~/Calendars/team.ics"}
+                          value={(cal.feeds ?? []).join("\n")}
+                          onChange={(e) => set("calendar", { feeds: e.target.value.split("\n"), enabled: true })}
+                        />
+                      </label>
+                      <p className="muted small">One per line. Google: Settings › your calendar › Secret address in iCal format. Outlook: Settings › Calendar › Shared calendars › Publish.</p>
+                      <label className="field">
+                        <span>CalDAV calendar (to add events)</span>
+                        <input className="input mono" placeholder="https://caldav.fastmail.com/dav/calendars/user/you@fastmail.com/Default/" value={cal.caldavUrl ?? ""} onChange={(e) => set("calendar", { caldavUrl: e.target.value, enabled: true })} />
+                      </label>
+                      <div className="field-row">
+                        <label className="field">
+                          <span>CalDAV user</span>
+                          <input className="input mono" value={cal.user ?? ""} onChange={(e) => set("calendar", { user: e.target.value })} />
+                        </label>
+                        <label className="field">
+                          <span>Password</span>
+                          <input className="input mono" type="password" value={props.keys["connector.calendar"] ?? ""} onChange={(e) => props.setKeys((k) => ({ ...k, "connector.calendar": e.target.value }))} />
+                        </label>
+                      </div>
+                      <p className="muted small">Without CalDAV, new events are saved as .ics files in the workspace for you to open.</p>
+                    </>
+                  )}
+                  {name === "drive" && (
+                    <>
+                      <label className="check">
+                        <input type="checkbox" checked={on("drive")} onChange={(e) => set("drive", { enabled: e.target.checked })} /> Let the assistant read these folders
+                      </label>
+                      <div className="ruled">
+                        {(drives ?? []).map((d) => (
+                          <label key={d.path} className="check drive-row">
+                            <input
+                              type="checkbox"
+                              checked={!folders.length || folders.includes(d.path)}
+                              onChange={(e) => {
+                                const all = folders.length ? folders : (drives ?? []).map((x) => x.path);
+                                set("drive", { folders: e.target.checked ? [...new Set([...all, d.path])] : all.filter((f) => f !== d.path) });
+                              }}
+                            />
+                            <span>{d.name}</span> <span className="mono small muted">{d.path}</span>
+                          </label>
+                        ))}
+                        {folders
+                          .filter((f) => !(drives ?? []).some((d) => d.path === f))
+                          .map((f) => (
+                            <label key={f} className="check drive-row">
+                              <input type="checkbox" checked onChange={() => set("drive", { folders: folders.filter((x) => x !== f) })} /> <span className="mono small">{f}</span>
+                            </label>
+                          ))}
+                        {drives && !drives.length && !folders.length && <p className="muted small pad">No Google Drive, OneDrive, Dropbox or iCloud Drive folder found. Add a folder below.</p>}
+                      </div>
+                      <input
+                        className="input mono"
+                        placeholder="Add a folder path and press Enter"
+                        onKeyDown={(e) => {
+                          const val = e.currentTarget.value.trim();
+                          if (e.key === "Enter" && val) {
+                            const base = folders.length ? folders : (drives ?? []).map((x) => x.path);
+                            set("drive", { folders: [...new Set([...base, val])], enabled: true });
+                            e.currentTarget.value = "";
+                          }
+                        }}
+                      />
+                    </>
+                  )}
+                  <div className="conn-actions">
+                    <button className="btn ghost" onClick={() => test(name)} disabled={r === "testing"}>
+                      {r === "testing" ? "Checking…" : "Test"}
+                    </button>
+                    {r && r !== "testing" && <span className={`small ${r.ok ? "" : "err-text"}`}>{r.message}</span>}
+                    <span className="spacer" />
+                    {on(name) && (
+                      <button className="link-btn mono small" onClick={() => props.setValue({ ...v, [name]: { ...(v[name] ?? {}), enabled: false } })}>
+                        Turn off
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 /** Connectors: MCP servers the user adds on top of the template's. */
 function Connectors(props: { info: Info; mcp: Record<string, McpServer>; setMcp: (m: Record<string, McpServer>) => void }) {
   const [name, setName] = useState("");
@@ -1841,7 +2037,7 @@ function Connectors(props: { info: Info; mcp: Record<string, McpServer>; setMcp:
   const names = [...new Set([...(props.info.connectors ?? []).map((c) => c.name), ...Object.keys(props.mcp)])];
   return (
     <section>
-      <h3>Connectors</h3>
+      <h3>MCP servers</h3>
       <p className="muted small">Tools from other systems over MCP: a local command (stdio) or an HTTP address. Their tools ask before running unless you allow them. Saved changes reconnect.</p>
       <div className="ruled tool-list">
         {names.map((n) => {
@@ -1922,6 +2118,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [workspace, setWorkspace] = useState("");
   const [instructions, setInstructions] = useState("");
   const [mcp, setMcp] = useState<Record<string, McpServer>>({});
+  const [connectors, setConnectors] = useState<ConnectorSettings>({});
   const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -1933,6 +2130,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setWorkspace(c.workspace ?? props.info.workspace);
       setInstructions(c.instructions ?? "");
       setMcp(c.mcp ?? {});
+      setConnectors(c.connectors ?? {});
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -1941,7 +2139,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -2035,6 +2233,8 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
             </label>
           ))}
         </section>
+
+        <BuiltinConnectors info={props.info} value={connectors} setValue={setConnectors} keys={keys} setKeys={setKeys} />
 
         <Connectors info={props.info} mcp={mcp} setMcp={setMcp} />
 

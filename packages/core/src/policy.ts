@@ -25,6 +25,8 @@ export interface AdminPolicy {
   tools?: Record<string, ToolPolicy>;
   /** Allowed MCP server names; `false` turns off every MCP server. */
   mcp?: string[] | false;
+  /** Allowed built-in connectors (email, calendar, drive); `false` turns them all off. */
+  connectors?: string[] | false;
   skills?: {
     /** false stops users and the assistant from creating, editing or deleting skills. */
     create?: boolean;
@@ -132,6 +134,11 @@ export function applyPolicy(t: HarnessTemplate, p: AdminPolicy | undefined): Har
   return { ...t, models, defaultModel: def.id, tools, mcp };
 }
 
+export function connectorAllowed(p: AdminPolicy | undefined, name: string): boolean {
+  if (!p || p.connectors === undefined) return true;
+  return p.connectors !== false && p.connectors.includes(name);
+}
+
 /** Checks the workspace against workspaceRoots. */
 export function workspaceAllowed(p: AdminPolicy | undefined, workspace: string): boolean {
   if (!p?.workspaceRoots?.length) return true;
@@ -154,6 +161,7 @@ export function policySummary(p: LoadedPolicy | undefined) {
     localOnly: !!p.localOnly,
     tools: p.tools,
     mcp: p.mcp === false ? "off" : p.mcp?.join(", "),
+    connectors: p.connectors === false ? "off" : p.connectors?.join(", "),
     skillsLocked: p.skills?.create === false,
     userSkills: p.skills?.userSkills !== false,
     workspaceRoots: p.workspaceRoots,
