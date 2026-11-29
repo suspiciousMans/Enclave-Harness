@@ -27,6 +27,8 @@ import { parseSkill, skillSlug } from "./skills.js";
 import YAML from "yaml";
 import { findBrowser } from "./browser.js";
 import { isThinkingLevel, type AgentEvent } from "./types.js";
+import { body, HttpError, send } from "./http-util.js";
+import { createStudio } from "./studio.js";
 
 export interface ServerOptions {
   port: number;
@@ -121,6 +123,7 @@ export async function startServer(opts: ServerOptions) {
     broadcast({ type: "task_done", task: { id: t.id, name: t.name }, ...r });
     return r;
   };
+  const studio = createStudio({ base, harness: () => harness!, store, broadcast, noTriggers: opts.noScheduler, defaultModel: () => info().defaultModel });
   const scheduler = new Scheduler(tasks, runTask);
   if (!opts.noScheduler) scheduler.start();
   const taskView = (t: ScheduledTask) => ({ ...t, when: describeSchedule(t.schedule) });
@@ -165,6 +168,18 @@ export async function startServer(opts: ServerOptions) {
       if (!t) throw new HttpError(404, "template not found");
       return { title: t.name, description: t.description ?? `Template ${t.id}`, files: readFolder(t.dir) };
     }
+    if (kind === "agent") {
+      const ag = h.agents.get(ref);
+      if (!ag) throw new HttpError(404, "agent not found");
+      return { title: ag.name, description: ag.role || "Custom agent", files: { "agent.json": Buffer.from(JSON.stringify(h.agents.exportAgent(ref))).toString("base64") } };
+    }
+    if (kind === "workflow") {
+      const w = studio.workflows.get(ref);
+      if (!w) throw new HttpError(404, "workflow not found");
+      const { id: _i, createdAt: _c, updatedAt: _u, version: _v, ...def } = w;
+      void _i, _c, _u, _v;
+      return { title: w.name, description: w.description || `${w.steps.length} steps`, files: { "workflow.json": Buffer.from(JSON.stringify(def)).toString("base64") } };
+    }
     const sess = store.get(ref);
     if (!sess) throw new HttpError(404, "chat not found");
     // Images stay behind as paths; their data lives in the sender's workspace.
@@ -200,6 +215,16 @@ export async function startServer(opts: ServerOptions) {
       if (typeof raw.extends === "string" && /[\\/]/.test(raw.extends)) raw.extends = raw.extends.split(/[\\/]/).filter(Boolean).pop();
       writeFolder(path.join(dir, id), { ...p.files, "harness.yaml": Buffer.from(YAML.stringify(raw)).toString("base64") });
       return { kind: "template", name: id };
+    }
+    if (p.item.kind === "agent" && p.files?.["agent.json"]) {
+      const a = h.agents.importAgent(JSON.parse(Buffer.from(p.files["agent.json"], "base64").toString("utf8")));
+      return { kind: "agent", name: a.name };
+    }
+    if (p.item.kind === "workflow" && p.files?.["workflow.json"]) {
+      const def = JSON.parse(Buffer.from(p.files["workflow.json"], "base64").toString("utf8"));
+      // A shared workflow arrives switched off, with a fresh hook token, for its new owner to check.
+      const w = studio.workflows.create({ ...def, enabled: false, trigger: def?.trigger?.kind === "hook" ? { kind: "hook" } : def?.trigger });
+      return { kind: "workflow", name: w.name };
     }
     if (p.item.kind === "chat" && p.chat) {
       const sess = store.create(h.template.id, p.chat.model, `${p.chat.title} (from ${p.item.by})`.slice(0, 120));
@@ -295,6 +320,8 @@ export async function startServer(opts: ServerOptions) {
     // route, so a previewed web page cannot use it to call the API; relative links keep working.
     if (url.pathname.startsWith("/raw/")) return serveRaw(url, res);
     if (url.pathname.startsWith("/art/")) return serveArtifact(url, res);
+    // The local workflow hook checks its own per-workflow token, not the app's.
+    if (url.pathname.startsWith("/hooks/")) return studio.hook(req, res, url).catch((e) => send(res, e instanceof HttpError ? e.status : 500, { error: (e as Error).message }));
     // <img> tags cannot send headers, so the logo also accepts the token as ?t=.
     const authed = req.headers.authorization === `Bearer ${opts.token}` || (url.pathname === "/api/logo" && url.searchParams.get("t") === opts.token);
     if (opts.token && !authed) return send(res, 401, { error: "unauthorized" });
@@ -305,6 +332,7 @@ export async function startServer(opts: ServerOptions) {
       const [, a, b, c, d, e2] = parts;
 
       if (a === "health") return send(res, 200, { ok: true });
+      if ((a === "agents" || a === "workflows") && (await studio.handle(req, res, parts))) return;
       if (a === "notices") {
         if (req.method === "GET") {
           // The update check runs in the background; this answers with what is known now.
@@ -602,7 +630,7 @@ export async function startServer(opts: ServerOptions) {
         if (b === "code" && req.method === "POST") return send(res, 200, { code: newTeamCode() });
         if (b === "share" && req.method === "POST") {
           const { kind, ref } = await body(req);
-          if (!["skill", "template", "chat"].includes(kind) || typeof ref !== "string") throw new HttpError(400, "kind (skill, template or chat) and ref are required");
+          if (!["skill", "template", "chat", "agent", "workflow"].includes(kind) || typeof ref !== "string") throw new HttpError(400, "kind (skill, template, chat, agent or workflow) and ref are required");
           const snap = snapshot(kind, ref);
           const item = shelf.add({ item: { kind, title: snap.title, description: snap.description, by: team?.name ?? cfg.sharing?.name ?? os.userInfo().username }, files: snap.files, chat: snap.chat });
           return send(res, 200, item);
@@ -662,9 +690,14 @@ export async function startServer(opts: ServerOptions) {
           return send(res, 200, pr ? store.list().filter((x) => x.project === pr) : store.list());
         }
         if (!b && req.method === "POST") {
-          const { model, project } = await body(req);
-          const s = store.create(harness!.template.id, model ?? info().defaultModel);
-          if (typeof project === "string" && harness!.projects.get(project)) (s.project = project), store.save(s);
+          const { model, project, agent, thinking } = await body(req);
+          const ag = typeof agent === "string" ? harness!.agents.get(agent) : undefined;
+          // A chat with an agent starts on the agent's model and thinking level.
+          const s = store.create(harness!.template.id, model ?? ag?.model ?? info().defaultModel);
+          if (typeof project === "string" && harness!.projects.get(project)) s.project = project;
+          if (ag) s.agent = ag.id;
+          if (isThinkingLevel(thinking ?? ag?.thinking ?? cfg.thinking)) s.thinking = thinking ?? ag?.thinking ?? cfg.thinking;
+          store.save(s);
           return send(res, 200, s);
         }
         const s = b ? store.get(b) : undefined;
@@ -754,6 +787,7 @@ export async function startServer(opts: ServerOptions) {
             await harness!.run(s.messages, {
               model: s.model,
               thinking: s.thinking,
+              agent: s.agent && harness!.agents.get(s.agent) ? s.agent : undefined,
               signal: ac.signal,
               sessionId: s.id,
               project: s.project,
@@ -791,6 +825,7 @@ export async function startServer(opts: ServerOptions) {
     port,
     close: async () => {
       scheduler.stop();
+      studio.close();
       await team?.stop();
       for (const r of listeners) r.end();
       await harness?.close();
@@ -799,29 +834,3 @@ export async function startServer(opts: ServerOptions) {
   };
 }
 
-function send(res: http.ServerResponse, status: number, data: unknown) {
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(data));
-}
-
-async function body(req: http.IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c as Buffer);
-  const raw = Buffer.concat(chunks).toString("utf8");
-  if (raw.length > 150_000_000) throw new Error("request too large");
-  if (!raw) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new HttpError(400, "the request body is not valid JSON");
-  }
-}
-
-class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
