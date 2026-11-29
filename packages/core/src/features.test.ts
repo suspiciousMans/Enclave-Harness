@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { eventIcs, freeSlots, parseIcs, parseWhen } from "./connectors/calendar.js";
 import { driveRoots, resolveDrivePath, searchDrive, driveTools } from "./connectors/drive.js";
 import { attachmentsOf, emailPreset, htmlToText, textPart } from "./connectors/email.js";
@@ -234,7 +235,7 @@ test("team sharing: a teammate with the code imports a shared skill and chat; a 
   const code = newTeamCode();
   assert.match(code, /^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/);
   assert.throws(() => open(teamKey("other-code-123"), seal(teamKey(code), { a: 1 })), /team codes do not match/);
-  const templates = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../templates");
+  const templates = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../templates");
   const mk = async (name: string, port: number, peerPort: number, teamCode = code) => {
     const dir = tmp();
     fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ workspace: dir, sharing: { enabled: true, name, teamCode, port, peers: [`127.0.0.1:${peerPort}`] } }));
