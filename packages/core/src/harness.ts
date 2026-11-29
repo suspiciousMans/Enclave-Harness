@@ -13,6 +13,7 @@ import { ProjectStore, projectTool } from "./projects.js";
 import { BrowserController, browserTools, findBrowser, type BrowserSettings } from "./browser.js";
 import { describeTables, loadTables, runAnalysis, type Table } from "./analysis.js";
 import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
+import { ModelStats } from "./models.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
 import { stricterMode, type SandboxSettings } from "./sandbox.js";
 import { applyPolicy, auditExporter, connectorAllowed, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
@@ -64,6 +65,7 @@ export class Harness {
   readonly projects: ProjectStore;
   /** Artifacts per chat, with every version. */
   readonly artifacts: ArtifactStore;
+  readonly stats: ModelStats;
   private disabledSkills: string[];
   private mcp = new McpManager();
   readonly template: HarnessTemplate;
@@ -89,6 +91,7 @@ export class Harness {
     this.instructions = opts.instructions?.trim() || undefined;
     this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
     this.artifacts = new ArtifactStore(path.join(this.dataDir, "artifacts"));
+    this.stats = new ModelStats(path.join(this.dataDir, "model-stats.json"));
     this.projects = new ProjectStore(path.join(this.dataDir, "projects"));
     this.checkpoints = new Checkpoints(path.join(this.dataDir, "checkpoints"));
     this.audit = new AuditLog(path.join(this.dataDir, "audit"), auditExporter(this.policy, this.dataDir));
@@ -419,6 +422,7 @@ export class Harness {
   }
 
   async close() {
+    this.stats.save();
     await this.browser?.close();
     await this.mcp.close();
   }
@@ -482,6 +486,8 @@ export class Harness {
 
     for (let turn = 0; turn < (this.template.maxTurns ?? 50); turn++) {
       opts.emit({ type: "turn_start" });
+      const t0 = Date.now();
+      let first = -1;
       const result = await provider.generate({
         model: mc.id,
         system,
@@ -489,8 +495,12 @@ export class Harness {
         tools: specs,
         maxTokens: mc.maxTokens,
         signal: opts.signal,
-        onEvent: (e) => opts.emit(e),
+        onEvent: (e) => {
+          if (first < 0) first = Date.now();
+          opts.emit(e);
+        },
       });
+      if (first >= 0) this.stats.record(`${mc.provider}/${mc.id}`, first - t0, result.usage?.outputTokens, Date.now() - first);
       messages.push(result.message);
       if (result.usage) opts.emit({ type: "usage", ...result.usage });
       opts.emit({ type: "message", message: result.message });

@@ -36,6 +36,9 @@ export interface ModelInfo {
   label?: string;
   local?: boolean;
   ref: string;
+  price?: { input: number; output: number };
+  priceLabel?: string;
+  speed?: { firstTokenMs?: number; tokensPerSec?: number; runs: number };
 }
 export interface Info {
   template: {

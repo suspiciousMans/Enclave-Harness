@@ -20,7 +20,7 @@ skills: skills
 models:
   - { id: local/default, provider: enclave-os, label: On-box model, local: true }
   - { id: llama3.3, provider: ollama, label: Llama 3.3 (dev laptop), local: true }
-  - { id: claude-opus-5-5, provider: anthropic, label: Claude Opus 5.5 (cloud) }
+  - { id: claude-opus-5-5, provider: anthropic, label: Claude Opus 5.5 (cloud), price: { input: 4, output: 20 } }
 defaultModel: llama3.3
 
 tools:

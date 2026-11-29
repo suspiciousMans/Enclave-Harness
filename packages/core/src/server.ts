@@ -16,6 +16,7 @@ import { listTemplates, loadTemplate } from "./template.js";
 import { sandboxKind } from "./sandbox.js";
 import { Scheduler, TaskStore, describeSchedule, type ScheduledTask } from "./scheduler.js";
 import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
+import { priceLabel } from "./models.js";
 import { BUILTIN_CONNECTORS, detectDriveFolders, emailPreset, testConnector, type BuiltinConnector } from "./connectors/index.js";
 import { connectorAllowed } from "./policy.js";
 import { downloadWhisperModel, speak, stopSpeaking, transcribe, voiceStatus, WHISPER_MODELS, type VoiceSettings } from "./voice.js";
@@ -213,7 +214,10 @@ export async function startServer(opts: ServerOptions) {
     const t = h.template;
     return {
       template: { id: t.id, name: t.name, description: t.description, brand: { ...t.brand, logo: t.brand.logo ? "/api/logo" : undefined } },
-      models: t.models.map((m) => ({ ...m, ref: `${m.provider}/${m.id}` })),
+      models: t.models.map((m) => {
+        const ref = `${m.provider}/${m.id}`;
+        return { ...m, ref, speed: h.stats.speed(ref), priceLabel: priceLabel(m) };
+      }),
       defaultModel: `${h.model().provider}/${h.model().id}`,
       tools: [...h.tools.values()].map((x) => ({ name: x.spec.name, description: x.spec.description, policy: x.policy })),
       skills: h.skills.map((s) => ({ name: s.name, description: s.description, source: s.source, enabled: s.enabled })),

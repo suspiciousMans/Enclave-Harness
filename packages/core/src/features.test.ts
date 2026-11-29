@@ -346,3 +346,34 @@ test("browser control opens a page, numbers its controls, types, submits and cli
     srv.close();
   }
 });
+
+test("model switcher: prices give a cost, real turns give a measured speed that survives a restart", async () => {
+  const { tokenCost, formatCost, priceLabel, speedLabel, ModelStats } = await import("./models.js");
+  assert.equal(tokenCost({ price: { input: 2, output: 10 } }, 1_000_000, 100_000), 3);
+  assert.equal(tokenCost({ local: true }, 5e6, 5e6), 0);
+  assert.equal(tokenCost({}, 10, 10), undefined);
+  assert.equal(formatCost(0.004), "<$0.01");
+  assert.equal(formatCost(0), "free");
+  assert.equal(priceLabel({ price: { input: 0.1, output: 0.5 } }), "$0.1 in / $0.5 out per M tokens");
+  const dir = tmp();
+  const h = await Harness.create(fakeTemplate(), { policy: null, dataDir: dir, workspace: dir });
+  const ref = `${h.model().provider}/${h.model().id}`;
+  assert.equal(speedLabel(h.stats.speed(ref)), "speed not measured yet");
+  h.providers.set("fake", {
+    id: "fake",
+    generate: async (req) => {
+      await new Promise((r) => setTimeout(r, 30));
+      req.onEvent?.({ type: "text_delta", text: "hel" });
+      await new Promise((r) => setTimeout(r, 100));
+      req.onEvent?.({ type: "text_delta", text: "lo" });
+      return { message: { role: "assistant", content: [{ type: "text", text: "hello" }] }, stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 20 } };
+    },
+  });
+  await h.run([h.userMessage("hi")], { emit: () => {}, approve: async () => true });
+  const s = h.stats.speed(ref);
+  assert.equal(s.runs, 1);
+  assert.ok(s.firstTokenMs! >= 25 && s.firstTokenMs! < 1000, `first token ${s.firstTokenMs}`);
+  assert.ok(s.tokensPerSec! > 50 && s.tokensPerSec! <= 220, `tok/s ${s.tokensPerSec}`);
+  await h.close();
+  assert.equal(new ModelStats(path.join(dir, "model-stats.json")).speed(ref).runs, 1);
+});

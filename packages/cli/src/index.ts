@@ -45,6 +45,8 @@ import {
   WHISPER_MODELS,
   analysisWorkerMain,
   setAnalysisWorker,
+  priceLabel,
+  speedLabel,
 } from "@enclave/core";
 
 const VERSION = "0.1.0";
@@ -287,8 +289,11 @@ async function main() {
         }
       } else {
         const def = harness.model();
-        for (const m of template.models)
-          console.log(`${m.id === def.id ? accent("●") : " "} ${`${m.provider}/${m.id}`.padEnd(36)} ${m.label ?? ""}${m.local ? dim(" (local)") : ""}`);
+        for (const m of template.models) {
+          const ref = `${m.provider}/${m.id}`;
+          console.log(`${m.id === def.id ? accent("●") : " "} ${ref.padEnd(36)} ${m.label ?? ""}${m.local ? dim(" (local)") : ""}`);
+          console.log(dim(`  ${[priceLabel(m), speedLabel(harness.stats.speed(ref))].filter(Boolean).join(" · ")}`));
+        }
       }
       return;
     }
@@ -764,7 +769,7 @@ async function chat(harness: Harness) {
         for (const [c, d] of COMMANDS) console.log(` ${ui.pad(bold(c), 22)} ${mute(d)}`);
       } else if (cmd === "models") {
         for (const m of harness.template.models)
-          console.log(` ${`${m.provider}/${m.id}` === modelRef ? ui.ink("■") : " "} ${ui.pad(`${m.provider}/${m.id}`, 36)} ${mute(m.label ?? "")}${m.local ? cyan("  local") : ""}`);
+          console.log(` ${`${m.provider}/${m.id}` === modelRef ? ui.ink("■") : " "} ${ui.pad(`${m.provider}/${m.id}`, 36)} ${mute(m.label ?? "")}${m.local ? cyan("  local") : ""}  ${mute([priceLabel(m), speedLabel(harness.stats.speed(`${m.provider}/${m.id}`))].filter(Boolean).join(" · "))}`);
       } else if (cmd === "model" && rest[0]) {
         try {
           model = harness.model(rest[0]);

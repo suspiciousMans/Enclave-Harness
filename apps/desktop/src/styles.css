@@ -1022,11 +1022,75 @@ textarea.input {
 .model-picker:hover {
   border-color: var(--ink);
 }
-.model-picker select {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
+.model-picker {
+  background: none;
+  font: inherit;
+  font-size: 12px;
   cursor: pointer;
+}
+.model-switch {
+  position: relative;
+}
+.model-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  width: min(560px, 86vw);
+  background: var(--surface);
+  max-height: 70vh;
+  overflow: auto;
+  border: 1px solid var(--ink);
+  border-radius: var(--r);
+  padding: 4px;
+}
+.model-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  background: none;
+  border: 0;
+  border-radius: var(--r);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.model-menu > button:hover,
+.model-menu > button.on {
+  background: var(--tint);
+}
+.model-menu .sq.inside {
+  background: var(--inside);
+}
+.model-menu .sq.outside {
+  background: var(--warn);
+}
+.mm-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.mm-name {
+  font-size: 13px;
+}
+.mm-meta,
+.mm-speed,
+.mm-foot {
+  font-size: 11px;
+  color: var(--mute);
+}
+.mm-speed {
+  text-align: right;
+  white-space: nowrap;
+}
+.mm-foot {
+  padding: 6px 8px 4px;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
 }
 .model-picker .sq.inside {
   background: var(--inside);

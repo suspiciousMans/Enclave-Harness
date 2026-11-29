@@ -22,6 +22,7 @@ import {
   type McpServer,
   type ProposedChange,
   type Info,
+  type ModelInfo,
   type Message,
   type Part,
   type PlanStep,
@@ -135,7 +136,7 @@ export default function App() {
   const [alwaysAllow, setAlwaysAllow] = useState<Set<string>>(new Set());
   const [plan, setPlan] = useState<PlanStep[]>([]);
   const [trace, setTrace] = useState<{ id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[]>([]);
-  const [tokens, setTokens] = useState({ in: 0, out: 0 });
+  const [tokens, setTokens] = useState<{ in: number; out: number; cost?: number }>({ in: 0, out: 0, cost: 0 });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(true);
   const [notice, setNotice] = useState("");
@@ -290,7 +291,7 @@ export default function App() {
     setApprovals({});
     setPlan([]);
     setTrace([]);
-    setTokens({ in: 0, out: 0 });
+    setTokens({ in: 0, out: 0, cost: 0 });
     setAlwaysAllow(new Set());
   };
 
@@ -453,7 +454,10 @@ export default function App() {
         setPlan(e.steps);
         break;
       case "usage":
-        setTokens((t) => ({ in: t.in + (e.inputTokens ?? 0), out: t.out + (e.outputTokens ?? 0) }));
+        setTokens((t) => {
+          const c = turnCost(info?.models.find((m) => m.ref === model), e.inputTokens, e.outputTokens);
+          return { in: t.in + (e.inputTokens ?? 0), out: t.out + (e.outputTokens ?? 0), cost: t.cost === undefined || c === undefined ? undefined : t.cost + c };
+        });
         break;
       case "error":
         setNotice(e.error);
@@ -715,7 +719,7 @@ export default function App() {
                   {info.workspace}
                 </span>
                 <span className="nowrap">
-                  {tokens.in ? `${fmt(tokens.in)} in · ${fmt(tokens.out)} out · ` : ""}
+                  {tokens.in ? `${fmt(tokens.in)} in · ${fmt(tokens.out)} out · ${tokens.cost !== undefined ? `${money(tokens.cost)} · ` : ""}` : ""}
                   {local ? "stays on this machine" : "goes to a cloud provider"}
                 </span>
               </div>
@@ -803,6 +807,80 @@ export default function App() {
             await refreshSessions();
           }}
         />
+      )}
+    </div>
+  );
+}
+
+const turnCost = (m: ModelInfo | undefined, i = 0, o = 0): number | undefined => (!m ? undefined : m.local ? 0 : m.price ? (i * m.price.input + o * m.price.output) / 1e6 : undefined);
+const usd = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+const money =(d: number) => (d === 0 ? "free" : d < 0.01 ? "<$0.01" : `$${d.toFixed(2)}`);
+const speedText = (s: ModelInfo["speed"]) => {
+  if (!s?.runs) return "not measured yet";
+  const b: string[] = [];
+  if (s.tokensPerSec) b.push(`${s.tokensPerSec} tok/s`);
+  if (s.firstTokenMs !== undefined) b.push(`${s.firstTokenMs < 1000 ? `${Math.round(s.firstTokenMs)} ms` : `${(s.firstTokenMs / 1000).toFixed(1)} s`} first token`);
+  return b.join(" · ");
+};
+
+/** The composer's model switcher: local or cloud, price and measured speed for each model. */
+function ModelSwitcher(props: { models: ModelInfo[]; value: string; onChange: (ref: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const cur = props.models.find((m) => m.ref === props.value);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", off);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  return (
+    <div className="model-switch" ref={box}>
+      <button
+        className="model-picker"
+        onClick={() => setOpen(!open)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={cur ? [cur.priceLabel, speedText(cur.speed)].filter(Boolean).join(" · ") : undefined}
+      >
+        <span className={`sq ${cur?.local ? "inside" : "outside"}`} />
+        <span className="mono">{cur?.label ?? props.value}</span>
+        <Icon.Chevron />
+      </button>
+      {open && (
+        <div className="model-menu" role="listbox">
+          {props.models.map((m) => (
+            <button
+              key={m.ref}
+              role="option"
+              aria-selected={m.ref === props.value}
+              className={m.ref === props.value ? "on" : ""}
+              onClick={() => {
+                props.onChange(m.ref);
+                setOpen(false);
+              }}
+            >
+              <span className={`sq ${m.local ? "inside" : "outside"}`} />
+              <span className="mm-main">
+                <span className="mm-name">{m.label ?? m.ref}</span>
+                <span className="mm-meta mono">
+                  {m.local ? "local · free" : m.price ? `cloud · ${usd(m.price.input)} in / ${usd(m.price.output)} out per M` : "cloud"}
+                </span>
+              </span>
+              <span className="mm-speed mono">{speedText(m.speed)}</span>
+            </button>
+          ))}
+          <div className="mm-foot mono">Prices are per million tokens. Speed is measured on this machine from your own chats.</div>
+        </div>
       )}
     </div>
   );
@@ -1544,19 +1622,7 @@ function Composer(props: {
             e.target.value = "";
           }}
         />
-        <label className="model-picker">
-          <span className={`sq ${props.info.models.find((m) => m.ref === props.model)?.local ? "inside" : "outside"}`} />
-          <span className="mono">{props.info.models.find((m) => m.ref === props.model)?.label ?? props.model}</span>
-          <Icon.Chevron />
-          <select value={props.model} onChange={(e) => props.setModel(e.target.value)}>
-            {props.info.models.map((m) => (
-              <option key={m.ref} value={m.ref}>
-                {m.label ?? m.ref}
-                {m.local ? " (local)" : " (cloud)"}
-              </option>
-            ))}
-          </select>
-        </label>
+        <ModelSwitcher models={props.info.models} value={props.model} onChange={props.setModel} />
         <div className="spacer" />
         <span className="hints mono">{props.busy ? "esc stop" : "drop files · / skills · ↵ send"}</span>
         {props.busy ? (

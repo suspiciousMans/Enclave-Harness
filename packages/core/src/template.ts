@@ -30,6 +30,8 @@ export interface ModelConfig {
   maxTokens?: number;
   /** false for models that cannot read images; attached images then go as a note instead. */
   vision?: boolean;
+  /** Dollars per million tokens, for the cost shown in the model picker. */
+  price?: { input: number; output: number };
 }
 
 export interface McpServerConfig {

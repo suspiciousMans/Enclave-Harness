@@ -26,3 +26,4 @@ export * from "./projects.js";
 export * from "./sharing.js";
 export * from "./analysis.js";
 export * from "./browser.js";
+export * from "./models.js";
