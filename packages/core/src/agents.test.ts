@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { Harness } from "./harness.js";
 import { fakeTemplate } from "./test-helpers.js";
+import { cleanWorkflow, WORKFLOW_STARTERS } from "./workflows.js";
+import { AGENT_STARTERS, cleanAgent } from "./agents.js";
 import type { GenerateRequest, ModelTurn } from "./types.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "enclave-agents-"));
@@ -237,4 +239,9 @@ test("engine API: agents from starters, notices, workflows with a local hook gua
   } finally {
     await srv.close();
   }
+});
+
+test("every starter agent and workflow is valid as shipped", () => {
+  for (const w of WORKFLOW_STARTERS) assert.doesNotThrow(() => cleanWorkflow(w as never), w.name);
+  for (const a of AGENT_STARTERS) assert.doesNotThrow(() => cleanAgent(a as never), a.name);
 });

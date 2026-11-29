@@ -650,7 +650,7 @@ export const WORKFLOW_STARTERS: Array<Omit<Workflow, "id" | "createdAt" | "updat
     name: "Morning inbox brief",
     description: "Every weekday at 8am, list what needs a reply and draft answers for approval.",
     enabled: false,
-    trigger: { kind: "schedule", schedule: "every weekday at 8am" },
+    trigger: { kind: "schedule", schedule: "weekdays 8:00" },
     inputs: [],
     steps: [
       { id: "triage", kind: "agent", name: "Triage", prompt: "Look at email from the last day. List what needs my reply, most urgent first, with one line each." },

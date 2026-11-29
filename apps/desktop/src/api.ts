@@ -18,6 +18,8 @@ export interface SessionSummary {
   pinned?: boolean;
   source?: string;
   project?: string;
+  agent?: string;
+  thinking?: ThinkingLevel;
 }
 export interface Project {
   id: string;
@@ -41,6 +43,7 @@ export interface ModelInfo {
   speed?: { firstTokenMs?: number; tokensPerSec?: number; runs: number };
 }
 export interface Info {
+  version?: string;
   template: {
     id: string;
     name: string;
@@ -80,9 +83,13 @@ export interface Info {
     auditExport?: string;
     sharing?: string;
     connectors?: string;
+    updates?: boolean;
   };
 }
 export interface Config {
+  thinking?: ThinkingLevel;
+  animation?: AnimationStyle;
+  updates?: { check?: boolean; repo?: string };
   defaultTemplate?: string;
   workspace?: string;
   keys?: Record<string, string>;
@@ -126,7 +133,7 @@ export interface SharingSettings {
 }
 export interface ShelfItem {
   id: string;
-  kind: "skill" | "template" | "chat";
+  kind: "skill" | "template" | "chat" | "agent" | "workflow";
   title: string;
   description?: string;
   by: string;
@@ -176,7 +183,10 @@ export interface ScheduledTask {
 }
 export type BackgroundEvent =
   | { type: "task_started"; task: { id: string; name: string }; session: string }
-  | { type: "task_done"; task: { id: string; name: string }; session: string; ok: boolean; summary: string };
+  | { type: "task_done"; task: { id: string; name: string }; session: string; ok: boolean; summary: string }
+  | { type: "workflow_run"; run: RunBrief }
+  | { type: "notify"; title: string; text: string }
+  | { type: "workflow_trigger_error"; text: string };
 export interface SkillInfo {
   name: string;
   description: string;
@@ -249,6 +259,8 @@ export type AgentEvent =
   | { type: "artifact"; artifact: ArtifactSummary }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: string }
+  | { type: "notice"; text: string }
+  | { type: "agent_call"; agent: string; name: string; phase: "start" | "end" }
   | { type: "error"; error: string };
 
 let base = "";
@@ -290,7 +302,41 @@ export const api = {
   saveConfig: (c: Config) => req<{ ok: true }>("PUT", "/api/config", c),
   sessions: () => req<SessionSummary[]>("GET", "/api/sessions"),
   session: (id: string) => req<Session>("GET", `/api/sessions/${id}`),
-  createSession: (model: string, project?: string) => req<Session>("POST", "/api/sessions", { model, project: project || undefined }),
+  createSession: (model: string, project?: string, agent?: string, thinking?: ThinkingLevel) =>
+    req<Session>("POST", "/api/sessions", { model, project: project || undefined, agent: agent || undefined, thinking }),
+  notices: (model?: string) => req<{ version: string; notices: Notice[] }>("GET", `/api/notices${model ? `?model=${encodeURIComponent(model)}` : ""}`),
+  dismissNotice: (id: string) => req<{ ok: true }>("POST", "/api/notices/dismiss", { id }),
+  checkUpdates: () => req<{ version: string; available: { version: string; url: string } | null; enabled: boolean }>("POST", "/api/notices/check"),
+  agents: () => req<AgentDef[]>("GET", "/api/agents"),
+  agentStarters: () => req<AgentDraft[]>("GET", "/api/agents/starters"),
+  createAgent: (raw: AgentDraft & { starter?: number }) => req<AgentDef>("POST", "/api/agents", raw),
+  agent: (id: string) => req<AgentDetail & { memory: AgentDef["memory"] }>("GET", `/api/agents/${id}`),
+  updateAgent: (id: string, patch: AgentDraft) => req<AgentDef>("PUT", `/api/agents/${id}`, patch),
+  deleteAgent: (id: string) => req<{ ok: true }>("DELETE", `/api/agents/${id}`),
+  duplicateAgent: (id: string) => req<AgentDef>("POST", `/api/agents/${id}/duplicate`),
+  restoreAgent: (id: string, version: number) => req<AgentDef>("POST", `/api/agents/${id}/restore`, { version }),
+  exportAgent: (id: string) => req<unknown>("GET", `/api/agents/${id}/export`),
+  importAgent: (bundle: unknown) => req<AgentDef>("POST", "/api/agents/import", bundle),
+  clearAgentMemory: (id: string) => req<{ ok: true }>("DELETE", `/api/agents/${id}/memory`),
+  async addAgentFile(id: string, file: File) {
+    const data = await fileToBase64(file);
+    return req<{ name: string }>("POST", `/api/agents/${id}/files`, { name: file.name, data });
+  },
+  removeAgentFile: (id: string, name: string) => req<unknown>("DELETE", `/api/agents/${id}/files/${encodeURIComponent(name)}`),
+  workflows: () => req<Workflow[]>("GET", "/api/workflows"),
+  workflowStarters: () => req<Partial<Workflow>[]>("GET", "/api/workflows/starters"),
+  createWorkflow: (raw: Partial<Workflow> & { starter?: number }) => req<Workflow>("POST", "/api/workflows", raw),
+  updateWorkflow: (id: string, patch: Partial<Workflow>) => req<Workflow>("PUT", `/api/workflows/${id}`, patch),
+  deleteWorkflow: (id: string) => req<{ ok: true }>("DELETE", `/api/workflows/${id}`),
+  runWorkflow: (id: string, inputs: Record<string, string>) => req<WorkflowRun>("POST", `/api/workflows/${id}/run`, { inputs }),
+  workflowRuns: (id: string) => req<RunBrief[]>("GET", `/api/workflows/${id}/runs`),
+  allRuns: () => req<RunBrief[]>("GET", "/api/workflows/runs"),
+  workflowRun: (id: string, run: string) => req<WorkflowRun>("GET", `/api/workflows/${id}/runs/${run}`),
+  answerRun: (id: string, run: string, ok: boolean) => req<{ ok: true }>("POST", `/api/workflows/${id}/runs/${run}/answer`, { ok }),
+  stopRun: (id: string, run: string) => req<{ ok: boolean }>("POST", `/api/workflows/${id}/runs/${run}/stop`),
+  rerun: (id: string, run: string) => req<WorkflowRun>("POST", `/api/workflows/${id}/runs/${run}/rerun`),
+  exportWorkflow: (id: string) => req<unknown>("GET", `/api/workflows/${id}/export`),
+  importWorkflow: (bundle: unknown) => req<Workflow>("POST", "/api/workflows/import", bundle),
   moveSession: (id: string, project: string | null) => req<Session>("PUT", `/api/sessions/${id}`, { project }),
   projects: () => req<Project[]>("GET", "/api/projects"),
   project: (id: string) => req<Project & { files: { name: string; size: number; updatedAt: string }[] }>("GET", `/api/projects/${id}`),
@@ -395,11 +441,11 @@ export const api = {
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */
-  async send(id: string, text: string, model: string, onEvent: (e: AgentEvent) => void, files: string[] = []): Promise<void> {
+  async send(id: string, text: string, model: string, onEvent: (e: AgentEvent) => void, files: string[] = [], thinking?: ThinkingLevel): Promise<void> {
     const res = await fetch(`${base}/api/sessions/${id}/messages`, {
       method: "POST",
       headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ text, model, files }),
+      body: JSON.stringify({ text, model, files, thinking }),
     });
     if (!res.ok || !res.body) {
       const data = await res.json().catch(() => ({}));
@@ -422,3 +468,115 @@ export const api = {
     }
   },
 };
+
+export type ThinkingLevel = "off" | "low" | "medium" | "high" | "max";
+export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high", "max"];
+export type AnimationStyle = "shred" | "ledger" | "seal" | "minimal";
+
+export interface Notice {
+  id: string;
+  level: "update" | "new" | "warn" | "info";
+  title: string;
+  body?: string;
+  action?: { label: string; url?: string; settings?: string };
+  sticky?: boolean;
+}
+
+export type ToolPolicy = "allow" | "ask" | "deny";
+export interface AgentDef {
+  id: string;
+  name: string;
+  role: string;
+  avatar: { glyph: string; color: string };
+  persona: string;
+  greeting?: string;
+  starters?: string[];
+  model?: string;
+  fallbackModels?: string[];
+  thinking?: ThinkingLevel;
+  tools: { mode: "inherit" | "only"; policies: Record<string, ToolPolicy> };
+  skills?: string[];
+  connectors?: string[];
+  mcp?: string[];
+  memory: "own" | "shared" | "off";
+  project?: string;
+  style?: "auto" | "brief" | "detailed" | "bullets" | "formal" | "friendly";
+  limits?: { maxTurns?: number; maxCostUsd?: number; maxMinutes?: number };
+  canCall?: string[];
+  tags?: string[];
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+  files?: number;
+}
+export type AgentDraft = Partial<Omit<AgentDef, "id" | "createdAt" | "updatedAt" | "version">>;
+export interface AgentDetail extends AgentDef {
+  knowledge: { name: string; size: number; updatedAt: string }[];
+  history: { version: number; updatedAt: string; name: string }[];
+  memory: AgentDef["memory"];
+  memoryText?: string;
+}
+
+export type StepKind = "agent" | "tool" | "branch" | "approval" | "save" | "notify";
+export interface WorkflowStep {
+  id: string;
+  kind: StepKind;
+  name?: string;
+  agent?: string;
+  prompt?: string;
+  model?: string;
+  tool?: string;
+  input?: Record<string, unknown>;
+  when?: { value: string; op: "contains" | "not_contains" | "equals" | "matches" | "empty" | "not_empty"; arg?: string };
+  then?: string;
+  else?: string;
+  message?: string;
+  path?: string;
+  content?: string;
+  append?: boolean;
+}
+export type WorkflowTrigger =
+  | { kind: "manual" }
+  | { kind: "schedule"; schedule: string }
+  | { kind: "folder"; path: string; pattern?: string }
+  | { kind: "email"; folder?: string; from?: string; subject?: string }
+  | { kind: "hook"; token?: string };
+export interface Workflow {
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  trigger: WorkflowTrigger;
+  inputs: { name: string; label?: string; default?: string; long?: boolean }[];
+  steps: WorkflowStep[];
+  layout?: Record<string, { x: number; y: number }>;
+  createdAt: string;
+  updatedAt: string;
+  version: number;
+  when?: string;
+  lastRun?: RunBrief;
+}
+export type StepStatus = "pending" | "running" | "done" | "failed" | "skipped" | "waiting";
+export interface RunBrief {
+  id: string;
+  workflow: string;
+  name: string;
+  status: "running" | "waiting" | "done" | "failed" | "stopped";
+  trigger: { kind: string; detail?: string };
+  startedAt: string;
+  endedAt?: string;
+  error?: string;
+  pending?: { step: string; kind: "approval" | "tool"; message: string; tool?: string; input?: Record<string, unknown> };
+  steps: { id: string; status: StepStatus; session?: string; error?: string; output?: string; startedAt?: string; endedAt?: string }[];
+}
+export interface WorkflowRun extends RunBrief {
+  inputs: Record<string, string>;
+  vars: Record<string, string>;
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
