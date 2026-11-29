@@ -302,12 +302,13 @@ export function containerName(workspace: string) {
 
 export function appContainerArgs(exeShell: string, args: string[], o: { workspace: string; network: boolean; readOnly?: string[] }) {
   // PowerShell checks every folder above its working folder, which the container may not read, and
+  // Module auto-loading is unreliable inside a container, so the standard modules are loaded up front.
   // then falls back to C:\. A drive rooted at the workspace gives it a working folder it can resolve.
   const ci = args.indexOf("-Command");
   if (/powershell(\.exe)?$/i.test(exeShell) && ci >= 0 && ci + 1 < args.length) {
     const lit = o.workspace.replace(/'/g, "''");
     args = [...args];
-    args[ci + 1] = `$null = Microsoft.PowerShell.Management\\New-PSDrive -Name WS -PSProvider FileSystem -Root '${lit}' -Scope Global; Microsoft.PowerShell.Management\\Set-Location WS:\\; ${args[ci + 1]}`;
+    args[ci + 1] = `Microsoft.PowerShell.Core\\Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility, Microsoft.PowerShell.Security -ErrorAction SilentlyContinue; $null = Microsoft.PowerShell.Management\\New-PSDrive -Name WS -PSProvider FileSystem -Root '${lit}' -Scope Global; Microsoft.PowerShell.Management\\Set-Location WS:\\; ${args[ci + 1]}`;
   }
   const ro = (o.readOnly ?? []).filter((r) => fs.existsSync(r)).map((r) => fs.realpathSync.native(r)).join("|");
   return [containerName(o.workspace), o.network ? "1" : "0", o.workspace, ro, "--", exeShell, ...args];
