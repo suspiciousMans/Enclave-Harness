@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import { fileURLToPath } from "node:url";
@@ -191,6 +192,29 @@ let workerCommand: { file: string; args: string[] } = {
   file: process.execPath,
   args: [path.join(path.dirname(fileURLToPath(import.meta.url)), "analysis-worker.js")],
 };
+/**
+ * The folders the worker's own code lives in, which the sandbox must still let it read even when
+ * they sit under the hidden home folder: the runtime, and for a script its package and modules.
+ */
+function workerCode(): string[] {
+  const out = [path.dirname(workerCommand.file)];
+  const script = workerCommand.args.find((a) => /\.[cm]?js$/.test(a));
+  if (script) {
+    // Up to the topmost folder with node_modules (a workspace root), so imports resolve.
+    let dir = path.dirname(path.resolve(script));
+    let top = dir;
+    for (let d = dir; ; d = path.dirname(d)) {
+      if (fs.existsSync(path.join(d, "node_modules"))) top = d;
+      if (path.dirname(d) === d) break;
+    }
+    out.push(top);
+  }
+  // A runtime installed in the home folder (nvm, volta) needs its whole install, not just bin.
+  if (path.basename(path.dirname(workerCommand.file)) === "bin") out.push(path.dirname(path.dirname(workerCommand.file)));
+  // Never the whole home folder, which the sandbox exists to hide.
+  return [...new Set(out)].filter((d) => d !== path.parse(d).root && path.resolve(d) !== path.resolve(os.homedir()));
+}
+
 export function setAnalysisWorker(file: string, args: string[]) {
   workerCommand = { file, args };
 }
@@ -203,7 +227,14 @@ export async function runAnalysis(
   const timeoutMs = Math.min(120_000, o.timeoutMs ?? 30_000);
   const input = JSON.stringify({ code, tables, timeoutMs });
   // The OS sandbox with no network, as for shell commands; never with the network on.
-  const sb = o.sandbox ? sandboxCommand(workerCommand.file, workerCommand.args, { workspace: o.workspace, settings: { mode: o.sandbox.mode === "off" ? "auto" : o.sandbox.mode, network: false }, dataDir: o.dataDir }) : undefined;
+  const sb = o.sandbox
+    ? sandboxCommand(workerCommand.file, workerCommand.args, {
+        workspace: o.workspace,
+        settings: { mode: o.sandbox.mode === "off" ? "auto" : o.sandbox.mode, network: false },
+        dataDir: o.dataDir,
+        readOnly: workerCode(),
+      })
+    : undefined;
   const file = sb?.file ?? workerCommand.file;
   const args = sb?.args ?? workerCommand.args;
   return new Promise((resolve, reject) => {

@@ -59,7 +59,7 @@ function hidden(dataDir?: string) {
 export function sandboxCommand(
   shell: string,
   args: string[],
-  o: { workspace: string; settings: SandboxSettings; dataDir?: string },
+  o: { workspace: string; settings: SandboxSettings; dataDir?: string; readOnly?: string[] },
 ): SandboxedCommand | undefined {
   const { mode, network } = o.settings;
   if (mode === "off") return undefined;
@@ -78,6 +78,8 @@ export function sandboxCommand(
   if (kind === "bubblewrap") {
     const a = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"];
     for (const h of hidden(o.dataDir)) a.push("--tmpfs", h);
+    // Code the command itself needs (the engine's own files) shows through, read only.
+    for (const r of o.readOnly ?? []) if (fs.existsSync(r)) a.push("--ro-bind", r, r);
     // The workspace is bound last so it shows through even when it sits inside the hidden home.
     a.push("--bind", ws, ws, "--chdir", ws, "--setenv", "HOME", "/tmp", "--unshare-all", "--die-with-parent", "--new-session");
     if (network) a.push("--share-net");
@@ -92,6 +94,7 @@ export function sandboxCommand(
     "(deny file-write*)",
     ...hidden(o.dataDir).map((h) => `(deny file-read* (subpath ${q(fs.realpathSync(h))}))`),
     "(allow file-read-metadata)",
+    ...(o.readOnly ?? []).filter((r) => fs.existsSync(r)).map((r) => `(allow file-read* (subpath ${q(fs.realpathSync(r))}))`),
     `(allow file-read* file-write* (subpath ${q(ws)}))`,
     `(allow file-write* (subpath ${q(tmp)}) (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/dtracehelper") (regex #"^/dev/tty") (regex #"^/dev/fd/"))`,
     ...(network ? [] : ["(deny network*)", "(allow network* (remote unix-socket))"]),
