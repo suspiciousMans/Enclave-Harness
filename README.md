@@ -41,6 +41,7 @@ For UI work in a browser: `enclave serve` in one terminal, `npm run dev -w @encl
 | `anthropic` | Claude (native API, adaptive thinking, refusal fallbacks) | `ANTHROPIC_API_KEY` |
 | `openai` | OpenAI | `OPENAI_API_KEY` |
 | `openrouter` | Any OpenRouter model | `OPENROUTER_API_KEY` |
+| `nvidia` | NVIDIA NIM hosted models (build.nvidia.com) | `NVIDIA_API_KEY` |
 | `ollama`, `lmstudio`, `llamacpp` | Local models over the OpenAI-compatible API | none |
 | `enclave-os` | Enclave OS gateway (keys held by the OS, data-class policy) | none |
 
