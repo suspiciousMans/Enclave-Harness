@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="64" height="64">
+  <!-- Tray mark: black on transparent. macOS shows it as a template image (tinted to the menu bar). -->
+  <rect x="3" y="3" width="26" height="26" fill="none" stroke="#000" stroke-width="3"/>
+  <rect x="11" y="11" width="10" height="10" fill="#000"/>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- The Enclave mark (from the site's Logo: a walled square with one block inside), on an ink tile. -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#141414"/>
+  <g transform="translate(272 272) scale(15)">
+    <rect x="3" y="3" width="26" height="26" fill="none" stroke="#f4f4f4" stroke-width="3"/>
+    <rect x="11" y="11" width="10" height="10" fill="#f4f4f4"/>
+  </g>
+</svg>
