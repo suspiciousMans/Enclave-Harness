@@ -61,6 +61,19 @@ static class Box {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr h, out uint code);
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GetStdHandle(int which);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, uint rev, out IntPtr sd, IntPtr size);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorSacl(IntPtr sd, out bool present, out IntPtr sacl, out bool defaulted);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint SetNamedSecurityInfo(string name, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
+
+  // AppContainers run at low integrity, which may not write to the user's normal (medium) files
+  // even when the ACL allows it. The workspace, and only it, is labelled low so the container can change it.
+  static void LowLabel(string p) {
+    IntPtr sd; bool present, defaulted; IntPtr sacl;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptor("S:(ML;OICI;NW;;;LW)", 1, out sd, IntPtr.Zero)) throw new Exception("label " + Marshal.GetLastWin32Error());
+    GetSecurityDescriptorSacl(sd, out present, out sacl, out defaulted);
+    uint err = SetNamedSecurityInfo(p, 1 /* SE_FILE_OBJECT */, 0x10 /* LABEL_SECURITY_INFORMATION */, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, sacl);
+    if (err != 0) throw new Exception("could not label the workspace (error " + err + ")");
+  }
 
   static int Fail(string msg) { Console.Error.WriteLine("sandbox: " + msg); return 125; }
 
@@ -77,21 +90,32 @@ static class Box {
     return sb.Append('"').ToString();
   }
 
-  static void Grant(SecurityIdentifier sid, string p, bool write) {
+  static bool HasGrant(SecurityIdentifier sid, string p, bool write) {
+    var rights = write ? FileSystemRights.Modify | FileSystemRights.Synchronize : FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize;
+    var acl = Directory.GetAccessControl(p);
+    foreach (FileSystemAccessRule r in acl.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+      if (r.IdentityReference.Equals(sid) && r.AccessControlType == AccessControlType.Allow && (r.FileSystemRights & rights) == rights) return true;
+    return false;
+  }
+
+  static bool Grant(SecurityIdentifier sid, string p, bool write) {
     var rights = write ? FileSystemRights.Modify | FileSystemRights.Synchronize : FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize;
     if (Directory.Exists(p)) {
       var acl = Directory.GetAccessControl(p);
       foreach (FileSystemAccessRule r in acl.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-        if (r.IdentityReference.Equals(sid) && r.AccessControlType == AccessControlType.Allow && (r.FileSystemRights & rights) == rights) return;
+        if (r.IdentityReference.Equals(sid) && r.AccessControlType == AccessControlType.Allow && (r.FileSystemRights & rights) == rights) return false;
       acl.AddAccessRule(new FileSystemAccessRule(sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
       Directory.SetAccessControl(p, acl);
+      return true;
     } else if (File.Exists(p)) {
       var acl = File.GetAccessControl(p);
       foreach (FileSystemAccessRule r in acl.GetAccessRules(true, false, typeof(SecurityIdentifier)))
-        if (r.IdentityReference.Equals(sid) && r.AccessControlType == AccessControlType.Allow && (r.FileSystemRights & rights) == rights) return;
+        if (r.IdentityReference.Equals(sid) && r.AccessControlType == AccessControlType.Allow && (r.FileSystemRights & rights) == rights) return false;
       acl.AddAccessRule(new FileSystemAccessRule(sid, rights, AccessControlType.Allow));
       File.SetAccessControl(p, acl);
+      return true;
     }
+    return false;
   }
 
   // box.exe <container-name> <net 0|1> <workspace> <read-only paths joined by |> -- <program> [args...]
@@ -108,7 +132,8 @@ static class Box {
     string sidText = Marshal.PtrToStringUni(sidStr);
     var sid = new SecurityIdentifier(sidText);
     try {
-      Grant(sid, ws, true);
+      // Label first, then grant: the grant is what marks the workspace as set up.
+      if (!HasGrant(sid, ws, true)) { LowLabel(ws); Grant(sid, ws, true); }
       // Code the command needs (the engine itself) is readable by every container, granted once.
       var allPackages = new SecurityIdentifier("S-1-15-2-1");
       foreach (var r in argv[3].Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries)) Grant(allPackages, r, false);
@@ -137,6 +162,19 @@ static class Box {
     // Environment: the user's, with temp and home pointed into the container's folder.
     var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
     foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables()) env[(string)e.Key] = (string)e.Value;
+    // Windows needs a few variables to start most programs; callers may pass a trimmed environment.
+    string sys = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+    var defaults = new Dictionary<string, string> {
+      { "SystemRoot", sys }, { "windir", sys }, { "SystemDrive", Path.GetPathRoot(sys).TrimEnd('\\') },
+      { "ComSpec", Path.Combine(Environment.SystemDirectory, "cmd.exe") }, { "PATHEXT", ".COM;.EXE;.BAT;.CMD;.VBS;.JS;.WSF;.MSC;.PS1" },
+      { "USERPROFILE", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) },
+      { "LOCALAPPDATA", Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) },
+      { "APPDATA", Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData) },
+      { "ProgramData", Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData) },
+      { "ProgramFiles", Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) },
+      { "PATH", Environment.SystemDirectory + ";" + sys + ";" + Path.Combine(Environment.SystemDirectory, "WindowsPowerShell\\v1.0") },
+    };
+    foreach (var kv in defaults) if (!env.ContainsKey(kv.Key) && !string.IsNullOrEmpty(kv.Value)) env[kv.Key] = kv.Value;
     if (temp != null) { env["TEMP"] = temp; env["TMP"] = temp; }
     var eb = new StringBuilder();
     foreach (var kv in env) eb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
