@@ -37,4 +37,4 @@ const out = path.join(root, "apps/desktop/src-tauri/release.conf.json");
 for (const k of ["bundle", "plugins"]) if (!Object.keys(conf[k]).length) delete conf[k];
 fs.writeFileSync(out, JSON.stringify(conf, null, 2));
 console.log(`version ${conf.version}; ${on.length ? on.join(", ") : "unsigned, no auto-update"}`);
-if (env.GITHUB_ENV && conf.plugins.updater) fs.appendFileSync(env.GITHUB_ENV, "ENCLAVE_UPDATER=1\n");
+if (env.GITHUB_ENV && conf.plugins?.updater) fs.appendFileSync(env.GITHUB_ENV, "ENCLAVE_UPDATER=1\n");
