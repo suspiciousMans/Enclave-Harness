@@ -200,9 +200,10 @@ static class Box {
     };
     foreach (var kv in defaults) if (!env.ContainsKey(kv.Key) && !string.IsNullOrEmpty(kv.Value)) env[kv.Key] = kv.Value;
     if (temp != null) { env["TEMP"] = temp; env["TMP"] = temp; }
-    // A PSModulePath inherited from PowerShell 7 points Windows PowerShell at modules it cannot load,
-    // so even built-in cmdlets go missing. Without it, Windows PowerShell uses its own module folders.
-    env.Remove("PSModulePath");
+    // An inherited PSModulePath (for example from PowerShell 7) can leave Windows PowerShell without its
+    // built-in cmdlets, so point it at its own module folders.
+    env["PSModulePath"] = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WindowsPowerShell\\Modules") + ";" +
+      Path.Combine(Environment.SystemDirectory, "WindowsPowerShell\\v1.0\\Modules");
     var eb = new StringBuilder();
     foreach (var kv in env) eb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
     eb.Append('\0');
@@ -306,7 +307,7 @@ export function appContainerArgs(exeShell: string, args: string[], o: { workspac
   if (/powershell(\.exe)?$/i.test(exeShell) && ci >= 0 && ci + 1 < args.length) {
     const lit = o.workspace.replace(/'/g, "''");
     args = [...args];
-    args[ci + 1] = `$null = New-PSDrive -Name WS -PSProvider FileSystem -Root '${lit}' -Scope Global; Set-Location WS:\\; ${args[ci + 1]}`;
+    args[ci + 1] = `$null = Microsoft.PowerShell.Management\\New-PSDrive -Name WS -PSProvider FileSystem -Root '${lit}' -Scope Global; Microsoft.PowerShell.Management\\Set-Location WS:\\; ${args[ci + 1]}`;
   }
   const ro = (o.readOnly ?? []).filter((r) => fs.existsSync(r)).map((r) => fs.realpathSync.native(r)).join("|");
   return [containerName(o.workspace), o.network ? "1" : "0", o.workspace, ro, "--", exeShell, ...args];
