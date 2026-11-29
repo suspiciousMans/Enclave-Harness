@@ -6,12 +6,19 @@ import * as ui from "./ui.js";
  * Full-screen terminal UI. Hand-rolled on ANSI escape codes (no TUI framework) so it compiles into
  * the single-file binary and behaves the same in macOS Terminal, Windows Terminal and Linux terminals.
  *
- *  ┏━━━┓ E N C L A V E   template          model ■ LOCAL     workspace
+ *  [■] E N C L A V E   template            model ■ LOCAL     workspace
  *  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- *  transcript (scrolls)                              │ PLAN / ACTIVITY / SKILLS
- *  ─────────────────────────────────────────────────────────────────────
- *  ▌ composer
+ *       01 ┃ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │ PLAN
+ *      YOU ┃ the request                        │ CUSTODY ■■■■□
+ *       02 ┃ reply, tool rows, permit slips     │ TRACE
+ *  ENCLAVE ┃                                    │ SKILLS
+ *  ┏━                                                                 ━┓
+ *   › composer
+ *  ┗━                                                                 ━┛
  *  status line
+ *
+ * The transcript is a ledger: one numbered entry per exchange. Light on the machine: wrapped lines are
+ * cached per block, and each frame rewrites only the screen rows that changed.
  */
 
 type ToolBlock = {
@@ -56,34 +63,7 @@ function fit(s: string, w: number): string {
   return out + "\x1b[0m" + " ".repeat(Math.max(0, w - n));
 }
 
-function wrap(text: string, w: number): string[] {
-  const out: string[] = [];
-  for (const para of text.split("\n")) {
-    if (!para) {
-      out.push("");
-      continue;
-    }
-    let line = "";
-    for (const word of para.split(/(\s+)/)) {
-      if (!word) continue;
-      if ((line + word).length <= w) line += word;
-      else if (word.trim() === "") {
-        out.push(line);
-        line = "";
-      } else {
-        if (line.trim()) out.push(line.trimEnd());
-        let rest = word;
-        while (rest.length > w) {
-          out.push(rest.slice(0, w));
-          rest = rest.slice(w);
-        }
-        line = rest;
-      }
-    }
-    out.push(line.trimEnd());
-  }
-  return out;
-}
+const wrap = ui.wrap;
 
 const SPIN = ["▏", "▎", "▍", "▌", "▋", "▊", "▉", "▊", "▋", "▌", "▍", "▎"];
 
@@ -111,7 +91,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
 
   const blocks: Block[] = [];
   let plan: { step: string; status: string }[] = [];
-  const activity: { name: string; ok?: boolean; decision?: string }[] = [];
+  const activity: { name: string; at: string; ok?: boolean; decision?: string }[] = [];
   let input = "";
   let cursor = 0;
   const history: string[] = [];
@@ -121,7 +101,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   let tick = 0;
   let tokens = { in: 0, out: 0 };
   let menuIdx = 0;
-  let approval: { name: string; input: Record<string, unknown>; resolve: (ok: boolean) => void } | undefined;
+  let approval: { id: string; name: string; input: Record<string, unknown>; resolve: (ok: boolean) => void } | undefined;
   const alwaysAllow = new Set<string>();
   let lastKeyAt = 0;
   let closed = false;
@@ -161,112 +141,225 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const name = ui.bold(ui.ink(product.toUpperCase().split("").join(" ")));
     const where = model.local ? ui.blue("■ LOCAL") : ui.amber("■ CLOUD");
     const left = ` ${mark} ${name}   ${ui.mute(harness.template.name)}`;
-    const home = process.env.HOME || process.env.USERPROFILE || "";
-    const ws = home && harness.workspace.startsWith(home) ? "~" + harness.workspace.slice(home.length) : harness.workspace;
+    const ws = tidy(harness.workspace);
     const right = `${ui.label("model")} ${modelRef} ${where}   ${ui.label("workspace")} ${ui.short(ws, 28)} `;
     const gap = cols - visibleLen(left) - visibleLen(right);
     return [gap > 1 ? left + " ".repeat(gap) + right : fit(left, cols), ui.ink("━".repeat(cols))];
   }
 
+  const home = process.env.HOME || process.env.USERPROFILE || "";
+  const tidy = (p: string) => (home && p.startsWith(home) ? "~" + p.slice(home.length) : p);
+  /** Viewfinder corners: a 2-cell bracket at each end of a row, like the desktop composer and plate. */
+  const corners = (w: number, top: boolean, paint: (s: string) => string = ui.ink) =>
+    paint(top ? "┏━" : "┗━") + " ".repeat(Math.max(0, w - 4)) + paint(top ? "━┓" : "━┛");
+
   function welcome(w: number, h: number): string[] {
     const lines: string[] = [];
     const wm = ui.wordmark(product);
-    const canWm = product.toUpperCase().split("").every((c) => "ENCLAV ".includes(c)) && w >= visibleLen(wm[0]) + 10;
-    const center = (s: string) => " ".repeat(Math.max(0, Math.floor((w - visibleLen(s)) / 2))) + s;
-    if (canWm) for (let i = 0; i < 3; i++) lines.push(center(ui.ink(ui.MARK[i]) + "  " + ui.bold(ui.ink(wm[i]))));
-    else lines.push(center(ui.bold(product)));
+    const cw = Math.min(w - 4, 92);
+    const left = " ".repeat(Math.max(2, Math.floor((w - cw) / 2)));
+    const canWm = product.toUpperCase().split("").every((c) => "ENCLAV ".includes(c)) && cw >= visibleLen(wm[0]) + 8;
+    if (canWm) for (let i = 0; i < 3; i++) lines.push(left + ui.ink(ui.MARK[i]) + "  " + ui.bold(ui.ink(wm[i])));
+    else lines.push(left + ui.bold(product));
     lines.push("");
     const isEnclave = product.toLowerCase() === "enclave";
-    lines.push(
-      center(
-        isEnclave
-          ? `${ui.mute("Private AI, in your control. Not in the")} ${ui.shredded("cloud")}${ui.mute(".")}`
-          : ui.mute(harness.template.brand.tagline ?? ""),
-      ),
-    );
-    lines.push("", "");
-    lines.push(center(ui.bold(harness.template.brand.greeting ?? "How can I help today?")));
+    lines.push(left + (isEnclave ? `${ui.bold("Private AI for your work.")} ${ui.mute("Not in the")} ${ui.shredded("cloud")}${ui.mute(".")}` : ui.mute(harness.template.brand.tagline ?? "")));
     lines.push("");
+    // The equipment plate: what runs, where data goes, which folder, what must ask first.
+    const asks = [...harness.tools.values()].filter((t) => t.policy === "ask").map((t) => t.spec.name);
+    const cells: [string, string][] = [
+      ["model", model.label ?? modelRef],
+      ["data", model.local ? ui.blue("■ stays on this machine") : ui.amber("■ goes to a cloud provider")],
+      ["workspace", tidy(harness.workspace)],
+      ["asks first", asks.join(" · ") || "nothing"],
+    ];
+    const wide = cw >= 104;
+    const colW = Math.floor((cw - 4) / (wide ? 4 : 2));
+    lines.push(left + corners(cw, true));
+    for (let r = 0; r < (wide ? 1 : 2); r++) {
+      const row = wide ? cells : cells.slice(r * 2, r * 2 + 2);
+      if (r) lines.push("");
+      lines.push(left + "  " + row.map(([k]) => fit(ui.label(k), colW)).join(""));
+      lines.push(left + "  " + row.map(([, v]) => fit(v, colW - 1) + " ").join(""));
+    }
+    lines.push(left + corners(cw, false));
     const sugg = harness.template.brand.suggestions ?? [];
-    const sw = Math.min(w - 4, 64);
-    for (const [i, s] of sugg.slice(0, 4).entries()) lines.push(center(fit(`${ui.ink(`${i + 1}`)}  ${s}`, sw)));
-    if (sugg.length) lines.push("", center(ui.mute("type a number to use a suggestion, / for commands and skills")));
-    const top = Math.max(0, Math.floor((h - lines.length) / 2) - 1);
+    if (sugg.length) {
+      lines.push("", left + ui.ink("━".repeat(cw)), left + ui.label("start with"));
+      for (const [i, sg] of sugg.slice(0, 4).entries()) lines.push(left + fit(`${ui.mute(String(i + 1).padStart(2, "0"))}  ${sg}`, cw - 2) , left + ui.mute("─".repeat(cw)));
+      lines.push(left + ui.mute("type a number to use one · / for commands and skills"));
+    }
+    const top = Math.max(0, Math.floor((h - lines.length) / 2));
     return [...Array(top).fill(""), ...lines];
   }
 
+  // ---------- the ledger ----------
+  const GUT = 10; // gutter: right-aligned entry number and who wrote it
+  /** Where a tool's data goes. Only traffic that leaves the machine is called out in colour. */
+  const custody = (name: string) =>
+    name === "fetch_url" ? { label: "outbound", out: true } : name.includes("__") ? { label: "connector", out: false } : name === "run_shell" ? { label: "this machine", out: false } : { label: "", out: false };
+
+  const cache = new WeakMap<Block, { key: string; lines: string[] }>();
+  /** Body lines for one block, cached until its content, state or the width changes. */
   function blockLines(b: Block, w: number): string[] {
-    const inner = w - 4;
+    const running = b.kind === "tool" && b.result === undefined;
+    const key = `${w}|${b.kind === "tool" ? `${b.result !== undefined}|${b.decision}|${b.isError}|${approval?.id === b.id}` : b.kind === "notice" ? b.lines.length : (b as { text: string }).text.length}`;
+    if (!running) {
+      const hit = cache.get(b);
+      if (hit && hit.key === key) return hit.lines;
+    }
+    const lines = renderBlock(b, w);
+    if (!running) cache.set(b, { key, lines });
+    return lines;
+  }
+
+  function renderBlock(b: Block, w: number): string[] {
     switch (b.kind) {
       case "user": {
-        const l = [""];
-        if (b.skill) l.push(`  ${ui.label("skill")} ${ui.bold(b.skill)}`);
-        for (const x of wrap(b.text, inner)) l.push(` ${ui.ink("▌")} ${ui.bold(ui.ink(x))}`);
+        const l = [ui.ink("━".repeat(w))];
+        if (b.skill) l.push(ui.inv(ui.bold(` /${b.skill} `)));
+        const text = b.skill && b.text.startsWith(`/${b.skill}`) ? b.text.slice(b.skill.length + 1).trim() : b.text;
+        for (const x of wrap(text, w)) if (x || text) l.push(ui.bold(ui.ink(x)));
         return l;
       }
       case "assistant": {
-        const l = ["", `  ${ui.label(product)}`];
-        for (const x of wrap(b.text, inner)) l.push(`  ${ui.mdLine(x).replace(/^\n/, "")}`);
+        // Markdown tables become ruled, aligned columns; everything else wraps as text.
+        const l: string[] = [];
+        const src = b.text.split("\n");
+        for (let i = 0; i < src.length; i++) {
+          if (/^\s*\|.*\|\s*$/.test(src[i]) && /^\s*\|[\s:|-]+\|\s*$/.test(src[i + 1] ?? "")) {
+            const rowsT: string[] = [];
+            while (i < src.length && /^\s*\|.*\|\s*$/.test(src[i])) rowsT.push(src[i++]);
+            i--;
+            l.push(...table(rowsT, w));
+          } else l.push(...wrap(src[i], w).map((x) => ui.mdLine(x).replace(/^\n/, "")));
+        }
         return l;
       }
-      case "thinking": {
-        const all = wrap(b.text, inner);
-        const shown = all.slice(-4);
-        return ["", `  ${ui.label("reasoning")}`, ...shown.map((x) => `  ${ui.dim(ui.mute(x))}`)];
-      }
+      case "thinking":
+        return [ui.label("reasoning"), ...wrap(b.text, w - 2).slice(-4).map((x) => ui.dim(ui.mute(x)))];
       case "tool": {
         if (b.name === "update_plan" && !b.isError) return [];
         const done = b.result !== undefined;
-        const bar = !done ? ui.amber(SPIN[tick % SPIN.length]) : b.isError ? ui.red("▌") : ui.ink("▌");
-        const head = ui.toolLine(b.name, b.input).replace(/^\S+ /, "");
-        const l = ["", `  ${bar} ${head}`];
+        const held = approval?.id === b.id;
+        const sq = held ? ui.amber("■") : !done ? ui.amber(SPIN[tick % SPIN.length]) : b.isError ? ui.red("■") : ui.ink("■");
+        const c = custody(b.name);
+        const stamp =
+          b.decision === "approved" ? ui.bold(ui.blue("[APPROVED]")) : b.decision === "declined" ? ui.bold(ui.red("[DECLINED]")) : held ? ui.amber("HELD") : !done ? ui.amber("RUNNING") : b.isError ? ui.red("ERROR") : ui.mute("DONE");
+        const tag = c.label ? (c.out ? ui.red(c.label.toUpperCase()) : ui.mute(c.label.toUpperCase())) + "  " : "";
+        const right = tag + stamp;
+        const arg = ui.toolArg(b.input);
+        const leftW = w - visibleLen(right) - 2;
+        const l = [fit(`${sq} ${ui.bold(b.name)}  ${ui.mute(arg)}`, leftW) + "  " + right];
         if (done) {
-          const meta = [b.decision && b.decision !== "auto" ? b.decision : "", b.ms !== undefined ? `${b.ms}ms` : ""].filter(Boolean).join(" · ");
-          const res = ui.short(b.result!, inner - 6 - meta.length);
-          l.push(`  ${ui.mute("└")} ${b.isError ? ui.red(res) : ui.mute(res)}${meta ? "  " + (b.decision === "declined" ? ui.red(meta) : ui.mute(meta)) : ""}`);
-        } else if (approval && approval.name === b.name) l.push(`  ${ui.amber("└ waiting for approval")}`);
+          const meta = b.ms !== undefined ? `${b.ms}ms` : "";
+          l.push(`${ui.mute("└")} ${b.isError ? ui.red(ui.short(b.result!, w - 12)) : ui.mute(ui.short(b.result!, w - 10 - meta.length))}  ${ui.mute(meta)}`);
+        }
+        if (held && approval) {
+          // The permit slip: a perforated tear line, an amber edge, and the three answers.
+          const bar = ui.amber("┃ ");
+          const detail = typeof approval.input.command === "string" ? approval.input.command : typeof approval.input.content === "string" ? approval.input.content : JSON.stringify(approval.input, null, 2);
+          const body = detail.split("\n").flatMap((x) => wrap(x, w - 6)).slice(0, 8);
+          l.push(
+            ui.amber("┄".repeat(w)),
+            bar + ui.amber("PERMIT · HELD FOR YOU"),
+            bar + ui.bold(`Allow ${b.name}${arg ? ` on ${arg}` : ""}?`),
+            ...body.map((x) => bar + ui.mute("  " + x)),
+            bar + ui.mute("Nothing runs until you decide. Every decision goes in the log."),
+            bar,
+            bar + `${ui.inv(ui.bold(" y "))} allow    ${ui.bold("a")} always in this chat    ${ui.bold(ui.red("n"))} decline`,
+            ui.amber("┄".repeat(w)),
+          );
+        }
         return l;
       }
       case "notice":
-        return ["", `  ${ui.ink("━━")} ${ui.bold(b.title)} ${ui.ink("━".repeat(Math.max(0, inner - b.title.length - 2)))}`, ...b.lines.map((x) => "  " + x)];
+        return [`${ui.ink("━━")} ${ui.bold(b.title)} ${ui.ink("━".repeat(Math.max(0, w - b.title.length - 4)))}`, ...b.lines];
       case "error":
-        return ["", ...wrap(b.text, inner).map((x) => `  ${ui.red(x)}`)];
+        return wrap(b.text, w).map((x) => ui.red(x));
     }
+  }
+
+  const table = ui.table;
+
+  /** Group blocks into numbered entries: a user turn, then everything the assistant did after it. */
+  function ledger(w: number): string[] {
+    const bodyW = w - GUT - 3;
+    const out: string[] = [];
+    let n = 0;
+    let who = "";
+    let first = true;
+    const gutter = (s: string) => " ".repeat(Math.max(0, GUT - visibleLen(s))) + s;
+    const push = (lines: string[], gap: boolean) => {
+      if (!lines.length) return;
+      if (gap && out.length) out.push(" ".repeat(GUT + 1) + ui.mute("┃"));
+      for (const x of lines) {
+        const g = first ? ui.bold(ui.ink(String(n).padStart(2, "0"))) : who ? (who === "YOU" ? ui.ink(who) : ui.mute(who)) : "";
+        if (!first) who = "";
+        first = false;
+        out.push(gutter(g) + " " + ui.mute("┃") + " " + x);
+      }
+    };
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      const prev = blocks[i - 1];
+      const startsEntry = b.kind === "user" || b.kind === "notice" || (i === 0 || prev.kind === "user" || prev.kind === "notice");
+      if (startsEntry) {
+        n++;
+        first = true;
+        who = b.kind === "user" ? "YOU" : b.kind === "notice" ? "NOTE" : product.toUpperCase().slice(0, GUT);
+      }
+      push(blockLines(b, bodyW), startsEntry && b.kind !== "user" ? true : !startsEntry);
+    }
+    if (running && !approval && blocks[blocks.length - 1]?.kind === "user") {
+      n++;
+      first = true;
+      who = product.toUpperCase().slice(0, GUT);
+      push([ui.amber(SPIN[tick % SPIN.length]) + ui.mute(" working")], true);
+    }
+    return out;
   }
 
   function sidePanel(w: number, h: number): string[] {
     const l: string[] = [];
-    const section = (t: string) => {
+    const section = (t: string, right = "") => {
       if (l.length) l.push("");
-      l.push(` ${ui.label(t)}`, ` ${ui.mute("─".repeat(w - 2))}`);
+      l.push(fit(` ${ui.label(t)}${right ? " ".repeat(Math.max(1, w - t.length - visibleLen(right) - 2)) + right : ""}`, w), ` ${ui.ink("━".repeat(w - 2))}`);
     };
     section("plan");
     if (!plan.length) l.push(` ${ui.mute("No plan yet")}`);
     for (const s of plan) {
-      const m = s.status === "done" ? ui.ink("■") : s.status === "in_progress" ? ui.amber("▸") : ui.mute("□");
+      const m = s.status === "done" ? ui.ink("■") : s.status === "in_progress" ? ui.amber("■") : ui.mute("□");
       for (const [i, x] of wrap(s.step, w - 4).entries()) l.push(` ${i ? " " : m} ${s.status === "done" ? ui.mute(x) : x}`);
     }
-    section("activity");
-    const acts = activity.slice(-8);
-    if (!acts.length) l.push(` ${ui.mute("No tool calls yet")}`);
+    // Custody: one square per tool call. Blue stayed inside, red left the machine or failed, amber is in flight.
+    const outN = activity.filter((a) => custody(a.name).out).length;
+    section("custody", ui.mute(`${activity.length} · ${outN} out`));
+    const sq = activity.map((a) => (custody(a.name).out || a.ok === false ? ui.red("■") : a.ok === undefined ? ui.amber("■") : ui.blue("■")));
+    if (!sq.length) l.push(` ${ui.mute("□ nothing yet")}`);
+    for (let i = 0; i < sq.length && i < (w - 2) * 2; i += Math.floor((w - 2) / 2)) l.push(" " + sq.slice(i, i + Math.floor((w - 2) / 2)).join(" "));
+    section("trace");
+    const acts = activity.slice(-7);
+    if (!acts.length) l.push(` ${ui.mute("waiting for the first call")}`);
     for (const a of acts) {
-      const st = a.ok === undefined ? ui.amber(SPIN[tick % SPIN.length]) : a.ok ? ui.ink("■") : ui.red("■");
-      const d = a.decision && a.decision !== "auto" ? (a.decision === "approved" ? ui.amber(a.decision) : ui.red(a.decision)) : "";
-      l.push(fit(` ${st} ${a.name} ${d}`, w));
+      const st = a.ok === undefined ? ui.amber("…") : a.ok ? ui.blue("ok") : ui.red("err");
+      const d = a.decision && a.decision !== "auto" ? (a.decision === "approved" ? ui.blue(" approved") : ui.red(" declined")) : "";
+      l.push(fit(` ${ui.mute(a.at)} ${a.name}${d} ${st}`, w));
     }
     section("skills");
     const sk = harness.activeSkills;
-    for (const s of sk.slice(0, Math.max(1, h - l.length - 2))) l.push(fit(` ${ui.mute("/")}${s.name}`, w));
+    for (const s of sk.slice(0, Math.max(1, h - l.length - 1))) l.push(fit(` ${ui.mute("/")}${s.name}`, w));
     if (!sk.length) l.push(` ${ui.mute("None")}`);
     return l.slice(0, h);
   }
 
   function inputLines(w: number): { lines: string[]; row: number; col: number } {
-    const pw = w - 4;
+    const pw = w - 6;
     const text = input;
+    const prompt = ui.bold(ui.ink("›"));
     if (!text) {
-      const ph = running ? "Working… esc to stop" : `Message ${product}…  / for commands and skills`;
-      return { lines: [` ${ui.ink("▌")} ${ui.mute(ph)}`], row: 0, col: 3 };
+      const ph = running ? (approval ? "Answer the permit: y, a or n" : "Working… esc to stop") : `Message ${product}…  / for commands and skills`;
+      return { lines: [`  ${prompt} ${ui.mute(ph)}`], row: 0, col: 4 };
     }
     // Hard wrap so the cursor maps cleanly to a row and column.
     const rows: string[] = [];
@@ -295,40 +388,23 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const maxRows = 6;
     const start = Math.max(0, Math.min(rows.length - maxRows, row - maxRows + 1));
     return {
-      lines: rows.slice(start, start + maxRows).map((r, i) => ` ${ui.ink(i + start === 0 ? "▌" : "┃")} ${r}`),
+      lines: rows.slice(start, start + maxRows).map((r, i) => `  ${i + start === 0 ? prompt : " "} ${r}`),
       row: row - start,
-      col: col + 3,
+      col: col + 4,
     };
   }
 
   function statusLine(cols: number): string {
     const state = running
       ? approval
-        ? ui.amber("■ NEEDS APPROVAL")
+        ? ui.amber("■ HELD FOR YOU")
         : ui.amber(`${SPIN[tick % SPIN.length]} WORKING`)
       : ui.mute("■ READY");
     const tok = ui.mute(`${ui.fmtTokens(tokens.in)} in · ${ui.fmtTokens(tokens.out)} out`);
-    const keys = ui.mute(running ? "esc stop · ctrl+c quit" : "enter send · ctrl+j newline · pgup/pgdn scroll · ctrl+c quit");
+    const keys = ui.mute(approval ? "y allow · a always · n decline" : running ? "esc stop · ctrl+c quit" : "↵ send · ctrl+j new line · pgup/pgdn scroll · ctrl+c quit");
     const left = ` ${state}  ${tok}`;
     const gap = cols - visibleLen(left) - visibleLen(keys) - 1;
     return gap > 0 ? left + " ".repeat(gap) + keys : fit(left, cols);
-  }
-
-  function approvalBox(w: number): string[] {
-    if (!approval) return [];
-    const bw = Math.min(w - 4, 84);
-    const detail = typeof approval.input.command === "string" ? approval.input.command : JSON.stringify(approval.input, null, 2);
-    const body = detail.split("\n").flatMap((x) => wrap(x, bw - 4)).slice(0, 12);
-    const row = (s: string) => ui.amber("┃ ") + fit(s, bw - 4) + ui.amber(" ┃");
-    return [
-      ui.amber("┏━ ") + ui.bold(ui.amber("Needs approval")) + ui.amber(" " + "━".repeat(bw - 19) + "┓"),
-      row(""),
-      row(ui.bold(approval.name)),
-      ...body.map((x) => row(ui.mute(x))),
-      row(""),
-      row(`${ui.bold(ui.ink("y"))} allow   ${ui.bold(ui.ink("a"))} always allow ${approval.name} in this chat   ${ui.bold(ui.red("n"))} decline`),
-      ui.amber("┗" + "━".repeat(bw - 2) + "┛"),
-    ].map((x) => "  " + x);
   }
 
   // ---------- drawing ----------
@@ -342,30 +418,25 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     });
   }
 
+  let prev: string[] = [];
+  let prevCols = 0;
   function paint() {
     const { cols, rows } = size();
     const sw = sideW(cols);
     const mw = cols - (sw ? sw + 1 : 0);
     const head = header(cols);
     const inp = inputLines(cols);
-    const bodyH = rows - head.length - 1 - inp.lines.length - 1;
+    const bodyH = rows - head.length - 2 - inp.lines.length - 1;
 
     let body: string[];
-    if (!blocks.length) body = welcome(mw, bodyH);
+    if (!blocks.length && !running) body = welcome(mw, bodyH);
     else {
-      const all = blocks.flatMap((b) => blockLines(b, mw));
+      const all = ["", ...ledger(mw)];
       const maxScroll = Math.max(0, all.length - bodyH);
       scroll = Math.min(scroll, maxScroll);
       const end = all.length - scroll;
       body = all.slice(Math.max(0, end - bodyH), end);
       if (scroll > 0) body[body.length - 1] = ui.mute(`  ↓ ${scroll} more lines, pgdn to scroll`);
-    }
-    // Overlays: approval box centred, slash menu above the composer.
-    const box = approvalBox(mw);
-    if (box.length) {
-      const top = Math.max(0, Math.floor((bodyH - box.length) / 2));
-      while (body.length < bodyH) body.push("");
-      for (let i = 0; i < box.length && top + i < bodyH; i++) body[top + i] = box[i];
     }
     const items = menuItems();
     if (items.length && !approval) {
@@ -381,14 +452,22 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const side = sw ? sidePanel(sw, bodyH) : [];
     const lines: string[] = [...head];
     for (let i = 0; i < bodyH; i++) lines.push(fit(body[i] ?? "", mw) + (sw ? ui.mute("│") + fit(side[i] ?? "", sw) : ""));
-    lines.push(ui.mute("─".repeat(cols)));
+    const edge = approval ? ui.amber : running ? ui.mute : ui.ink;
+    lines.push(corners(cols, true, edge));
     for (const l of inp.lines) lines.push(fit(l, cols));
+    lines.push(corners(cols, false, edge));
     lines.push(fit(statusLine(cols), cols));
     const curRow = head.length + bodyH + 1 + inp.row + 1;
-    const showCursor = !approval;
-    out.write(
-      `${ESC}?25l${ESC}H` + lines.map((l) => l + `${ESC}K`).join("\r\n") + `${ESC}${curRow};${inp.col + 1}H` + (showCursor ? `${ESC}?25h` : ""),
-    );
+    // Only rewrite rows that changed since the last frame: far less for the terminal to redraw.
+    if (cols !== prevCols || prev.length !== lines.length) {
+      prev = [];
+      prevCols = cols;
+      out.write(`${ESC}2J`);
+    }
+    let buf = `${ESC}?25l`;
+    for (let i = 0; i < lines.length; i++) if (lines[i] !== prev[i]) buf += `${ESC}${i + 1};1H${lines[i]}${ESC}K`;
+    prev = lines;
+    out.write(buf + `${ESC}${curRow};${inp.col + 1}H` + (approval ? "" : `${ESC}?25h`));
   }
 
   // ---------- commands ----------
@@ -473,6 +552,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         return true;
       case "clear":
         blocks.length = 0;
+        prev = [];
         return true;
     }
     return false;
@@ -495,10 +575,12 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     session.model = modelRef;
     scroll = 0;
     running = new AbortController();
+    // The spinner is the only thing that moves; it ticks at 8 fps and stops while a permit waits.
     const timer = setInterval(() => {
+      if (approval) return;
       tick++;
       draw();
-    }, 90);
+    }, 125);
     let current: { kind: "assistant" | "thinking"; text: string } | undefined;
     const onEvent = (e: AgentEvent) => {
       switch (e.type) {
@@ -515,7 +597,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         case "tool_call":
           current = undefined;
           blocks.push({ kind: "tool", id: e.id, name: e.name, input: e.input, started: Date.now() });
-          activity.push({ name: e.name });
+          activity.push({ name: e.name, at: new Date().toTimeString().slice(0, 8) });
           break;
         case "tool_result": {
           const t = blocks.find((b): b is ToolBlock => b.kind === "tool" && b.id === e.id);
@@ -554,6 +636,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
           if (alwaysAllow.has(call.name)) return Promise.resolve(true);
           return new Promise<boolean>((resolve) => {
             approval = {
+              id: call.id,
               name: call.name,
               input: call.input,
               resolve: (ok) => {
@@ -668,7 +751,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       cursor = input.length;
       return draw();
     }
-    if (key?.ctrl && name === "l") return draw();
+    if (key?.ctrl && name === "l") return (prev = []), draw();
     if (str && !key?.ctrl && !key?.meta && str >= " ") {
       insert(str.replace(/\r\n?/g, "\n"));
       return draw();

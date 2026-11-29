@@ -49,9 +49,23 @@ def type_text(s):
 deadline = time.time() + 30 * 60
 for wait, keys in STEPS:
     if wait == "approve":
-        while time.time() < deadline and b"Needs approval" not in screen[-6000:]:
+        # Wait for the permit slip. Small CPU models sometimes ask in words instead of calling the tool;
+        # if the run ends without a permit, nudge once and wait again. Never type "y" into the composer.
+        nudged = False
+        start = time.time()
+        while time.time() < deadline and b"PERMIT" not in screen[-6000:]:
             if not pump(0.5):
                 break
+            if time.time() - start > 5 and b"READY" in screen[-1500:]:
+                if nudged:
+                    keys = ""
+                    break
+                nudged = True
+                pump(1.5)
+                type_text("yes, call write_file now to save action-items.md")
+                pump(0.4)
+                os.write(fd, b"\r")
+                start = time.time()
         pump(1.5)
     elif wait == "idle":
         pump(1.0)

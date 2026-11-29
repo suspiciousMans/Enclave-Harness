@@ -51,7 +51,9 @@ jobs:
           curl -fsSL -o /tmp/agg https://github.com/asciinema/agg/releases/download/v1.5.0/agg-x86_64-unknown-linux-gnu && chmod +x /tmp/agg
           mkdir -p demo-out
           asciinema rec -q --cols 120 --rows 36 -c "bash demo/cli-demo.sh" demo-out/cli-demo.cast
-          /tmp/agg --font-size 15 --theme 0b0f14,e6ebf2,0b0f14,dd6b5f,8fb08a,d7af5f,87afff,af87af,5fafaf,e6ebf2 demo-out/cli-demo.cast demo-out/cli-demo.gif
+          # Waits for the CPU model are capped at 2s in the recording so the video stays watchable.
+          /tmp/agg --font-size 15 --idle-time-limit 2 --theme 0b0f14,e6ebf2,0b0f14,dd6b5f,8fb08a,d7af5f,87afff,af87af,5fafaf,e6ebf2 demo-out/cli-demo.cast demo-out/cli-demo.gif
+          ffmpeg -y -loglevel error -i demo-out/cli-demo.gif -movflags +faststart -pix_fmt yuv420p -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -crf 20 demo-out/cli-demo.mp4
       - name: Record desktop UI
         env:
           ENCLAVE_HOME: /tmp/enclave-gui
@@ -64,6 +66,7 @@ jobs:
           node demo/run-demo.mjs demo-out
           ffmpeg -y -loglevel error -i demo-out/desktop-demo.webm -c:v libx264 -pix_fmt yuv420p -movflags +faststart demo-out/desktop-demo.mp4
           cp demo/workspace/action-items.md demo-out/ || echo "no action-items.md written"
+          cp ~/demo-ws/action-items.md demo-out/cli-action-items.md || echo "CLI wrote no action-items.md"
           cat /tmp/engine.log
       - name: Publish to demo-assets branch
         if: always()

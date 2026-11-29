@@ -102,10 +102,23 @@ export function banner(o: { product: string; tagline?: string; template: string;
 
 const POLICY: Record<string, (s: string) => string> = {
   auto: mute,
-  approved: amber,
-  declined: red,
-  denied: red,
+  approved: (s) => bold(blue(`[${s.toUpperCase()}]`)),
+  declined: (s) => bold(red(`[${s.toUpperCase()}]`)),
+  denied: (s) => bold(red(`[${s.toUpperCase()}]`)),
 };
+
+/** The one argument that best describes a tool call: a path, command, URL, name or pattern. */
+export function toolArg(input: Record<string, unknown>) {
+  return String(
+    (typeof input.path === "string" && input.path) ||
+    (typeof input.command === "string" && input.command) ||
+    (typeof input.url === "string" && input.url) ||
+    (typeof input.name === "string" && input.name) ||
+    (typeof input.glob === "string" && [input.glob, input.pattern].filter(Boolean).join("  ")) ||
+    (typeof input.action === "string" && [input.action, input.text].filter(Boolean).join(" ")) ||
+    "",
+  ).replace(/\s+/g, " ");
+}
 
 export function toolLine(name: string, input: Record<string, unknown>) {
   const main =
@@ -116,24 +129,29 @@ export function toolLine(name: string, input: Record<string, unknown>) {
     (typeof input.glob === "string" && [input.glob, input.pattern].filter(Boolean).join("  ")) ||
     (typeof input.action === "string" && [input.action, input.text].filter(Boolean).join(" ")) ||
     JSON.stringify(input);
-  return `${ink("▌")} ${bold(name)}  ${mute(short(String(main), width() - name.length - 8))}`;
+  return `${ink("■")} ${bold(name)}  ${mute(short(String(main), width() - name.length - 8))}`;
 }
 
 export function toolResult(content: string, isError: boolean, decision?: string, ms?: number) {
   const meta = [decision && (POLICY[decision] ?? mute)(decision), ms !== undefined && mute(`${ms}ms`)].filter(Boolean).join(mute(" · "));
   const body = isError ? red(short(content, width() - 20)) : mute(short(content, width() - 20));
-  return `${ink("▌")} ${mute("└")} ${body}${meta ? "  " + meta : ""}`;
+  return `${mute("└")} ${body}${meta ? "  " + meta : ""}`;
 }
 
+/** The permit slip shown before a tool that asks first: perforated edges, an amber bar, the request. */
 export function approvalBox(name: string, input: Record<string, unknown>) {
   const w = Math.min(width(), 96);
-  const detail = typeof input.command === "string" ? input.command : JSON.stringify(input, null, 2);
-  const body = detail.split("\n").slice(0, 16).map((l) => (l.length > w - 4 ? l.slice(0, w - 5) + "…" : l));
-  const out = [amber("┏━ ") + bold(amber("Needs approval")) + amber(" " + "━".repeat(Math.max(0, w - 18)))];
-  out.push(amber("┃ ") + bold(name));
-  for (const l of body) out.push(amber("┃ ") + mute(l));
-  out.push(amber("┗" + "━".repeat(w - 1)));
-  return out.join("\n");
+  const detail = typeof input.command === "string" ? input.command : typeof input.content === "string" ? input.content : JSON.stringify(input, null, 2);
+  const body = detail.split("\n").slice(0, 12).map((l) => (l.length > w - 6 ? l.slice(0, w - 7) + "…" : l));
+  const arg = toolArg(input);
+  const bar = amber("┃ ");
+  return [
+    amber("┄".repeat(w)),
+    bar + amber("PERMIT · HELD FOR YOU"),
+    bar + bold(`Allow ${name}${arg ? ` on ${arg}` : ""}?`),
+    ...body.map((l) => bar + mute("  " + l)),
+    amber("┄".repeat(w)),
+  ].join("\n");
 }
 
 export function planBlock(steps: { step: string; status: string }[]) {
@@ -163,4 +181,57 @@ export function mdLine(line: string) {
   const h = line.match(/^(#{1,3})\s+(.*)$/);
   if (h) return "\n" + bold(ink(h[2]));
   return line.replace(/\*\*([^*]+)\*\*/g, (_, s) => bold(s)).replace(/`([^`]+)`/g, (_, s) => blue(s));
+}
+
+/** Wrap plain text to `w` columns on word boundaries; long words are cut. */
+export function wrap(text: string, w: number): string[] {
+  const out: string[] = [];
+  for (const para of text.split("\n")) {
+    if (!para) {
+      out.push("");
+      continue;
+    }
+    let line = "";
+    for (const word of para.split(/(\s+)/)) {
+      if (!word) continue;
+      if ((line + word).length <= w) line += word;
+      else if (word.trim() === "") {
+        out.push(line);
+        line = "";
+      } else {
+        if (line.trim()) out.push(line.trimEnd());
+        let rest = word;
+        while (rest.length > w) {
+          out.push(rest.slice(0, w));
+          rest = rest.slice(w);
+        }
+        line = rest;
+      }
+    }
+    out.push(line.trimEnd());
+  }
+  return out;
+}
+
+/** A markdown table as ruled, aligned columns that fit `w`; the widest column wraps first. */
+export function table(rows: string[], w: number): string[] {
+  const cells = rows.filter((_, i) => i !== 1).map((r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim().replace(/\*\*|`/g, "")));
+  const n = Math.max(...cells.map((r) => r.length));
+  const widths = Array.from({ length: n }, (_, c) => Math.max(...cells.map((r) => (r[c] ?? "").length), 3));
+  while (widths.reduce((a, b) => a + b, 0) + (n - 1) * 2 > w) {
+    const m = widths.indexOf(Math.max(...widths));
+    if (widths[m] <= 6) break;
+    widths[m]--;
+  }
+  const out: string[] = [];
+  cells.forEach((r, ri) => {
+    const wrapped = widths.map((cw, c) => wrap(r[c] ?? "", cw));
+    const h = Math.max(...wrapped.map((x) => x.length));
+    for (let k = 0; k < h; k++) {
+      const line = wrapped.map((x, c) => pad(x[k] ?? "", widths[c])).join("  ");
+      out.push(ri === 0 ? bold(line) : line);
+    }
+    out.push(ri === 0 ? ink("━".repeat(Math.min(w, widths.reduce((a, b) => a + b, 0) + (n - 1) * 2))) : mute("─".repeat(Math.min(w, widths.reduce((a, b) => a + b, 0) + (n - 1) * 2))));
+  });
+  return out;
 }

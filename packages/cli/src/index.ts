@@ -212,10 +212,26 @@ function renderer() {
     spin = undefined;
   };
   /** Print complete lines (or everything, at the end of a turn) with light markdown styling. */
+  let tableBuf: string[] = [];
+  let afterTool = false;
+  const isRow = (l: string) => /^\s*\|.*\|\s*$/.test(l);
+  const flushTable = () => {
+    if (tableBuf.length) process.stdout.write((tableBuf.length > 1 && /^[\s|:-]+$/.test(tableBuf[1]) ? ui.table(tableBuf, ui.width() - 2) : tableBuf).join("\n") + "\n");
+    tableBuf = [];
+  };
   const flushText = (all = false) => {
     const parts = lineBuf.split("\n");
     lineBuf = all ? "" : parts.pop()!;
-    if (parts.length) process.stdout.write(parts.map(ui.mdLine).join("\n") + "\n");
+    // Markdown tables are held until complete, then drawn as aligned, ruled columns.
+    for (const p of parts) {
+      if (isRow(p)) {
+        tableBuf.push(p);
+        continue;
+      }
+      flushTable();
+      process.stdout.write(ui.mdLine(p) + "\n");
+    }
+    if (all) flushTable();
   };
   return (e: AgentEvent) => {
     switch (e.type) {
@@ -232,6 +248,8 @@ function renderer() {
         stopSpin();
         if (inThinking) process.stdout.write("\n\n");
         inThinking = false;
+        if (afterTool) process.stdout.write("\n");
+        afterTool = false;
         lineBuf += e.text;
         if (lineBuf.includes("\n")) flushText();
         break;
@@ -250,7 +268,9 @@ function renderer() {
       case "tool_result": {
         if (e.name === "update_plan" && !e.isError) break;
         const t = calls.get(e.id);
-        process.stdout.write(`${ui.toolResult(e.content, e.isError, undefined, t ? Date.now() - t : undefined)}\n`);
+        const declined = e.content === "The user declined this action.";
+        process.stdout.write(`${ui.toolResult(e.content, e.isError && !declined, declined ? "declined" : undefined, t ? Date.now() - t : undefined)}\n`);
+        afterTool = true;
         break;
       }
       case "plan":
@@ -302,9 +322,9 @@ async function runOnce(harness: Harness, prompt: string) {
 
 async function confirm(rl: readline.Interface, name: string, input: Record<string, unknown>) {
   console.log(`\n${ui.approvalBox(name, input)}`);
-  const a = (await rl.question(`${amber("›")} allow? ${mute("[y]es / [n]o")} `)).trim().toLowerCase();
+  const a = (await rl.question(`${amber("┃")} ${ui.bold("y")} allow  ${ui.bold("n")} decline ${amber("›")} `)).trim().toLowerCase();
   const ok = a === "y" || a === "yes";
-  console.log(ok ? amber("  approved") : red("  declined"));
+  console.log(ok ? ui.bold(ui.blue("  [APPROVED]")) : ui.bold(ui.red("  [DECLINED]")));
   return ok;
 }
 
