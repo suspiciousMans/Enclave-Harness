@@ -279,3 +279,36 @@ test("team sharing: a teammate with the code imports a shared skill and chat; a 
     await Promise.all([ann.srv.close(), bob.srv.close(), eve.srv.close()]);
   }
 });
+
+test("data analysis runs the model's code over parsed tables, draws charts, and cannot reach the machine", async () => {
+  const { cellValue, toTable, runAnalysis } = await import("./analysis.js");
+  assert.deepEqual([cellValue("1,234.5"), cellValue("£1,200"), cellValue("15%"), cellValue("(20)"), cellValue("2026-01-05"), cellValue("12,34"), cellValue("")], [1234.5, 1200, 0.15, -20, "2026-01-05", "12,34", null]);
+  assert.deepEqual(toTable([["a", "", "a"], ["1", "x", "2"]]), [{ a: 1, col2: "x", a_: 2 }]);
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, "sales.csv"), "region,month,sales\nNorth,Jan,100\nNorth,Feb,150\nSouth,Jan,\"1,000\"\nSouth,Feb,50\n");
+  const h = await Harness.create(fakeTemplate(), { policy: null, dataDir: dir, workspace: dir });
+  const tool = h.tools.get("analyze_data")!;
+  const ctx = { workspace: dir, sessionId: "s1", emit: () => {} };
+  assert.match(await tool.run({ files: ["sales.csv"] }, ctx), /sales\.csv: 4 rows; columns region \(text\), month \(text\), sales \(number\)/);
+  const out = await tool.run(
+    { files: ["sales.csv"], code: "const g = groupBy(rows(), 'region', { total: (g) => sum(g, 'sales') }); console.log('regions', g.length); chart({ type: 'bar', data: g, x: 'region', y: 'total', title: 'Sales by region' }); return g;" },
+    ctx,
+  );
+  assert.match(out, /regions 2/);
+  assert.match(out, /\| North \| 250 \|/);
+  assert.match(out, /\| South \| 1050 \|/);
+  assert.match(out, /Charts shown to the user: "Sales by region"/);
+  assert.equal(h.artifacts.list("s1")[0].type, "svg");
+  for (const escape of [
+    "return typeof process + typeof require + typeof fetch",
+    "return this.constructor.constructor('return process')().pid",
+    "return eval('1+1')",
+  ]) {
+    const r = await runAnalysis(escape, {}, { workspace: dir });
+    assert.ok(r.result === 'undefinedundefinedundefined' || r.error, `escaped: ${escape} → ${JSON.stringify(r)}`);
+  }
+  const slow = await runAnalysis("while (true) {}", {}, { workspace: dir, timeoutMs: 500 });
+  assert.match(slow.error!, /longer than 0.5 s/);
+  await assert.rejects(tool.run({ files: ["sales.csv"], code: "return rows('nope')" }, ctx), /no table nope/);
+  await h.close();
+});

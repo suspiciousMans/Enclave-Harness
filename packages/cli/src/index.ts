@@ -43,6 +43,8 @@ import {
   voiceStatus,
   downloadWhisperModel,
   WHISPER_MODELS,
+  analysisWorkerMain,
+  setAnalysisWorker,
 } from "@enclave/core";
 
 const VERSION = "0.1.0";
@@ -157,7 +159,11 @@ ${ui.label("options")}
       --token <t>            Bearer token required by serve
 `;
 
+// The analysis sandbox starts this same program as its worker.
+setAnalysisWorker(process.execPath, /\.[cm]?js$/.test(process.argv[1] ?? "") ? [process.argv[1], "__analyze"] : ["__analyze"]);
+
 async function main() {
+  if (positional[0] === "__analyze") return analysisWorkerMain();
   if (flags.version) return console.log(VERSION);
   if (flags.help) return console.log(HELP);
   const cmd = positional[0] ?? "chat";

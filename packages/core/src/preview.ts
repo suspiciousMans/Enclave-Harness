@@ -178,7 +178,7 @@ function tablesFromText(text: string) {
 }
 
 /** CSV with quoted fields. */
-export function csvSheet(name: string, text: string, sep = ",") {
+export function csvSheet(name: string, text: string, sep = ",", maxRows = MAX_ROWS) {
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
@@ -198,7 +198,7 @@ export function csvSheet(name: string, text: string, sep = ",") {
       rows.push(row);
       row = [];
       cell = "";
-      if (rows.length >= MAX_ROWS) {
+      if (rows.length >= maxRows) {
         truncated = i < text.length - 1;
         break;
       }

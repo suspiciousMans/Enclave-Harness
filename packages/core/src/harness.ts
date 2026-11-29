@@ -10,6 +10,7 @@ import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
 import { ProjectStore, projectTool } from "./projects.js";
+import { describeTables, loadTables, runAnalysis, type Table } from "./analysis.js";
 import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
 import { stricterMode, type SandboxSettings } from "./sandbox.js";
@@ -199,6 +200,50 @@ export class Harness {
           },
         },
         run: async (input) => this.searchDocuments(String(input.query ?? ""), Math.min(20, Number(input.limit) || 6)),
+      },
+      {
+        spec: {
+          name: "analyze_data",
+          description:
+            "Analyse spreadsheets and CSV files in the workspace by running JavaScript in a locked-down sandbox (no files, network or modules). Call it first with just `files` to see the tables and columns. Then pass `code`: a function body that reads rows() (or rows(name) when several tables are loaded; each row is an object keyed by column, numbers already parsed) and returns a result. Helpers: sum, mean, median, min, max, stdev, count, unique, where, sortBy, top, groupBy(rows, key, {name: g => sum(g, 'col')}), pivot(rows, rowKey, colKey, agg), round, pct, table(rows) for a Markdown table, console.log, and chart({type: 'bar'|'line', data, x, y, title}) to draw a chart shown beside the chat. Report the numbers it returns; do not guess them.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              files: { type: "array", items: { type: "string" }, description: "Workspace paths of .csv, .tsv, .xlsx, .ods or .json files" },
+              code: { type: "string", description: "JavaScript function body; return the result" },
+            },
+            required: ["files"],
+            additionalProperties: false,
+          },
+        },
+        run: async (input, ctx) => {
+          const files = (Array.isArray(input.files) ? input.files : [input.files]).map(String).filter(Boolean);
+          if (!files.length) throw new Error("files is required");
+          const tables: Record<string, Table> = {};
+          for (const f of files) Object.assign(tables, await loadTables(this.workspace, f));
+          const code = typeof input.code === "string" ? input.code.trim() : "";
+          if (!code) {
+            const peek = Object.entries(tables)
+              .map(([n, t]) => `${n}, first rows:\n${JSON.stringify(t.slice(0, 5))}`)
+              .join("\n\n");
+            return `Tables loaded:\n${describeTables(tables)}\n\n${peek}\n\nNow call analyze_data again with code.`;
+          }
+          const r = await runAnalysis(code, tables, { workspace: this.workspace, sandbox: this.sandbox, dataDir: this.dataDir, signal: ctx.signal });
+          const made: string[] = [];
+          for (const c of r.charts.slice(0, 6)) {
+            const a = this.artifacts.create(ctx.sessionId ?? "scratch", { title: c.title, type: "svg", content: c.svg, msg: ctx.messageIndex });
+            ctx.emit?.({ type: "artifact", artifact: summary(a) });
+            made.push(`"${a.title}" (artifact ${a.id})`);
+          }
+          const parts = [
+            r.output && `Printed:\n${r.output.slice(0, 20_000)}`,
+            r.result !== undefined && `Result:\n${String(r.result).slice(0, 30_000)}`,
+            made.length && `Charts shown to the user: ${made.join(", ")}`,
+            `(ran in ${r.sandbox}, no network or file access)`,
+          ].filter(Boolean);
+          if (r.error) throw new Error(`${r.error}${r.output ? `\nPrinted before the error:\n${r.output.slice(0, 4000)}` : ""}\nTables: ${describeTables(tables)}`);
+          return parts.join("\n\n");
+        },
       },
       {
         spec: {
