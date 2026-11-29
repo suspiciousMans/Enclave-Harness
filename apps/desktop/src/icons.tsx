@@ -9,6 +9,17 @@ export const Icon = {
       <rect x="8" y="8" width="8" height="8" fill="currentColor" />
     </svg>
   ),
+  Mic: () => (
+    <svg {...s}>
+      <rect x="9" y="3" width="6" height="11" />
+      <path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3M8 22h8" />
+    </svg>
+  ),
+  Speaker: () => (
+    <svg {...s}>
+      <path d="M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" />
+    </svg>
+  ),
   Plus: () => (
     <svg {...s}>
       <path d="M12 5v14M5 12h14" />

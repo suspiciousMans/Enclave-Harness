@@ -22,3 +22,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
+
+# Linux: WebKitGTK keeps the microphone off unless the app turns media capture on.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = "3"

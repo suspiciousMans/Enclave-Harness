@@ -13,6 +13,8 @@ export interface Session {
   messages: Message[];
   /** Kept at the top of the list. */
   pinned?: boolean;
+  /** The project this chat belongs to, if any. */
+  project?: string;
   /** Where the chat came from when not typed, e.g. "schedule:<task id>". */
   source?: string;
 }

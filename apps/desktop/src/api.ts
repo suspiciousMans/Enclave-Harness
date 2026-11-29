@@ -17,6 +17,15 @@ export interface SessionSummary {
   updatedAt: string;
   pinned?: boolean;
   source?: string;
+  project?: string;
+}
+export interface Project {
+  id: string;
+  name: string;
+  instructions: string;
+  updatedAt: string;
+  files: number | { name: string; size: number; updatedAt: string }[];
+  chats?: number;
 }
 export interface Session extends SessionSummary {
   messages: Message[];
@@ -27,6 +36,9 @@ export interface ModelInfo {
   label?: string;
   local?: boolean;
   ref: string;
+  price?: { input: number; output: number };
+  priceLabel?: string;
+  speed?: { firstTokenMs?: number; tokensPerSec?: number; runs: number };
 }
 export interface Info {
   template: {
@@ -45,8 +57,11 @@ export interface Info {
   /** How shell commands are confined; kind is null when this machine has no sandbox. */
   sandbox?: { mode: "auto" | "required" | "off"; network: boolean; kind: string | null };
   connectors?: { name: string; source: "user" | "template"; target: string; tools: number; error?: string }[];
+  builtinConnectors?: { name: "email" | "calendar" | "drive"; on: boolean; tools: string[]; allowed: boolean; preset: boolean }[];
   recentWorkspaces?: string[];
   scheduler?: boolean;
+  voice?: VoiceStatus;
+  browser?: { available: boolean; path: string | null; allowed: boolean };
   /** Prefix for workspace files on the preview route, e.g. image thumbnails. */
   rawBase?: string;
   /** Set when IT manages this machine with an admin policy file. */
@@ -63,6 +78,8 @@ export interface Info {
     workspaceRoots?: string[];
     sandbox?: string;
     auditExport?: string;
+    sharing?: string;
+    connectors?: string;
   };
 }
 export interface Config {
@@ -73,7 +90,68 @@ export interface Config {
   theme?: "system" | "light" | "dark";
   instructions?: string;
   mcp?: Record<string, McpServer>;
+  connectors?: ConnectorSettings;
+  voice?: VoiceSettings;
+  sharing?: SharingSettings;
+  browser?: BrowserSettings;
   recentWorkspaces?: string[];
+}
+export interface VoiceStatus {
+  speak: string | null;
+  transcribe: { kind: string; detail: string } | null;
+  whisperBinary: string | null;
+  model: string | null;
+  needsModel: boolean;
+  hint?: string;
+  download?: { name: string; progress: number; error?: string };
+  models?: Record<string, { file: string; mb: number; note: string }>;
+}
+export interface VoiceSettings {
+  transcribeUrl?: string;
+  transcribeModel?: string;
+  whisperModel?: string;
+  language?: string;
+  voice?: string;
+  rate?: number;
+}
+export interface BrowserSettings {
+  path?: string;
+  headless?: boolean;
+}
+export interface SharingSettings {
+  enabled?: boolean;
+  name?: string;
+  teamCode?: string;
+  peers?: string[];
+}
+export interface ShelfItem {
+  id: string;
+  kind: "skill" | "template" | "chat";
+  title: string;
+  description?: string;
+  by: string;
+  at: string;
+  size: number;
+}
+export interface SharingState {
+  enabled: boolean;
+  settings: SharingSettings;
+  name?: string;
+  port?: number;
+  addresses: string[];
+  error?: string;
+  peers: { id: string; name: string; address: string; port: number; manual?: boolean }[];
+  shelf: ShelfItem[];
+}
+export interface ConnectorSettings {
+  email?: { enabled?: boolean; user?: string; imapHost?: string; imapPort?: number; smtpHost?: string; smtpPort?: number; from?: string };
+  calendar?: { enabled?: boolean; feeds?: string[]; caldavUrl?: string; user?: string };
+  drive?: { enabled?: boolean; folders?: string[] };
+}
+export interface DriveRoot {
+  name: string;
+  path: string;
+  kind: string;
 }
 export interface McpServer {
   command?: string;
@@ -212,7 +290,20 @@ export const api = {
   saveConfig: (c: Config) => req<{ ok: true }>("PUT", "/api/config", c),
   sessions: () => req<SessionSummary[]>("GET", "/api/sessions"),
   session: (id: string) => req<Session>("GET", `/api/sessions/${id}`),
-  createSession: (model: string) => req<Session>("POST", "/api/sessions", { model }),
+  createSession: (model: string, project?: string) => req<Session>("POST", "/api/sessions", { model, project: project || undefined }),
+  moveSession: (id: string, project: string | null) => req<Session>("PUT", `/api/sessions/${id}`, { project }),
+  projects: () => req<Project[]>("GET", "/api/projects"),
+  project: (id: string) => req<Project & { files: { name: string; size: number; updatedAt: string }[] }>("GET", `/api/projects/${id}`),
+  createProject: (name: string, instructions = "") => req<Project>("POST", "/api/projects", { name, instructions }),
+  updateProject: (id: string, patch: { name?: string; instructions?: string }) => req<Project>("PUT", `/api/projects/${id}`, patch),
+  deleteProject: (id: string) => req<{ ok: true }>("DELETE", `/api/projects/${id}`),
+  async addProjectFile(id: string, file: File) {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    return req<{ name: string; size: number; updatedAt: string }[]>("POST", `/api/projects/${id}/files`, { name: file.name, data: btoa(bin) });
+  },
+  removeProjectFile: (id: string, name: string) => req<{ name: string; size: number; updatedAt: string }[]>("DELETE", `/api/projects/${id}/files/${encodeURIComponent(name)}`),
   deleteSession: (id: string) => req<{ ok: true }>("DELETE", `/api/sessions/${id}`),
   renameSession: (id: string, title: string) => req<Session>("PUT", `/api/sessions/${id}`, { title }),
   pinSession: (id: string, pinned: boolean) => req<Session>("PUT", `/api/sessions/${id}`, { pinned }),
@@ -288,6 +379,19 @@ export const api = {
   artifact: (id: string, aid: string) => req<Artifact>("GET", `/api/sessions/${id}/artifacts/${aid}`),
   saveArtifact: (id: string, aid: string, version?: number) => req<{ path: string }>("POST", `/api/sessions/${id}/artifacts/${aid}/save`, { version }),
   exportChat: (id: string) => req<{ path: string }>("POST", `/api/sessions/${id}/export`),
+  detectConnectors: (email?: string) => req<{ drive: DriveRoot[]; email?: { imapHost?: string; smtpHost?: string } }>("GET", `/api/connectors/detect${email ? `?email=${encodeURIComponent(email)}` : ""}`),
+  testConnector: (name: string, settings?: unknown, password?: string) => req<{ ok: boolean; message: string }>("POST", "/api/connectors/test", { name, settings, password }),
+  voice: () => req<VoiceStatus>("GET", "/api/voice"),
+  speak: (text: string) => req<{ ok: true }>("POST", "/api/voice/speak", { text }),
+  stopSpeaking: () => req<{ ok: true }>("POST", "/api/voice/stop"),
+  transcribe: (data: string) => req<{ text: string }>("POST", "/api/voice/transcribe", { data }),
+  downloadVoiceModel: (name: string) => req<{ download: VoiceStatus["download"] }>("POST", "/api/voice/model", { name }),
+  sharing: () => req<SharingState>("GET", "/api/sharing"),
+  teamCode: () => req<{ code: string }>("POST", "/api/sharing/code"),
+  share: (kind: ShelfItem["kind"], ref: string) => req<ShelfItem>("POST", "/api/sharing/share", { kind, ref }),
+  unshare: (id: string) => req<ShelfItem[]>("DELETE", `/api/sharing/shelf/${id}`),
+  peerShelf: (peer: string) => req<{ name: string; items: ShelfItem[] }>("GET", `/api/sharing/peers/${encodeURIComponent(peer)}`),
+  importShared: (peer: string, id: string) => req<{ kind: string; name: string; session?: string }>("POST", "/api/sharing/import", { peer, id }),
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */

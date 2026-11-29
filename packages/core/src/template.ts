@@ -30,6 +30,8 @@ export interface ModelConfig {
   maxTokens?: number;
   /** false for models that cannot read images; attached images then go as a note instead. */
   vision?: boolean;
+  /** Dollars per million tokens, for the cost shown in the model picker. */
+  price?: { input: number; output: number };
 }
 
 export interface McpServerConfig {
@@ -78,6 +80,12 @@ export interface HarnessTemplate {
   sandbox?: "auto" | "required" | "off";
   /** Network inside sandboxed shell commands (default off). */
   sandboxNetwork?: boolean;
+  /** Presets for the built-in connectors, e.g. the client's mail server. Passwords never go here. */
+  connectors?: import("./connectors/index.js").ConnectorSettings;
+  /** Browser control: program path and whether it runs without a window. */
+  browser?: import("./browser.js").BrowserSettings;
+  /** Voice input and read-aloud settings, e.g. a Whisper server on the client's network. */
+  voice?: import("./voice.js").VoiceSettings;
   /** Absolute folder the template was loaded from (set by the loader). */
   dir: string;
 }
@@ -143,6 +151,9 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     embeddings: raw.embeddings,
     sandbox: raw.sandbox,
     sandboxNetwork: raw.sandboxNetwork,
+    connectors: raw.connectors,
+    voice: raw.voice,
+    browser: raw.browser,
     dir,
   };
   if (t.system.endsWith(".md") && fs.existsSync(t.system)) t.system = fs.readFileSync(t.system, "utf8");

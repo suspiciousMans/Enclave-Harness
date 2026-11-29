@@ -92,7 +92,8 @@ function docxText(data: Uint8Array): string {
 }
 
 /** Excel: every sheet as a header line plus tab-free " | " rows; shared strings and inline strings resolved. */
-function xlsxText(data: Uint8Array): string {
+/** Excel workbook as sheets of cell text, in order, keeping column positions. */
+export function xlsxSheets(data: Uint8Array): { name: string; rows: string[][] }[] {
   const z = unzip(data);
   const shared = (entry(z, "xl/sharedStrings.xml").match(/<si>[\s\S]*?<\/si>/g) ?? []).map((si) => runs(si, "t").join(""));
   const wb = entry(z, "xl/workbook.xml");
@@ -103,11 +104,11 @@ function xlsxText(data: Uint8Array): string {
     return m ? "xl/" + m[1].replace(/^\/?xl\//, "") : "";
   };
   const sheets = names.length ? names.map((n) => ({ name: n.name, file: target(n.rid) })) : Object.keys(z).filter((k) => /^xl\/worksheets\/sheet\d+\.xml$/.test(k)).map((f, i) => ({ name: `Sheet${i + 1}`, file: f }));
-  const out: string[] = [];
+  const out: { name: string; rows: string[][] }[] = [];
   for (const s of sheets) {
     const xml = entry(z, s.file);
     if (!xml) continue;
-    out.push(`## Sheet: ${s.name}`);
+    const rows: string[][] = [];
     for (const row of xml.match(/<row[ >][\s\S]*?<\/row>/g) ?? []) {
       const cells: string[] = [];
       for (const c of row.match(/<c [^>]*?(?:\/>|>[\s\S]*?<\/c>)/g) ?? []) {
@@ -119,8 +120,18 @@ function xlsxText(data: Uint8Array): string {
         while (cells.length < col) cells.push("");
         cells[col] = val;
       }
-      if (cells.some((x) => x !== "")) out.push(`| ${cells.join(" | ")} |`);
+      if (cells.some((x) => x !== "")) rows.push(cells);
     }
+    out.push({ name: s.name, rows });
+  }
+  return out;
+}
+
+function xlsxText(data: Uint8Array): string {
+  const out: string[] = [];
+  for (const s of xlsxSheets(data)) {
+    out.push(`## Sheet: ${s.name}`);
+    for (const cells of s.rows) out.push(`| ${cells.join(" | ")} |`);
     out.push("");
   }
   return out.join("\n").trim();

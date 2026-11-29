@@ -31,13 +31,29 @@ import {
   auditCsv,
   TaskStore,
   describeSchedule,
+  BUILTIN_CONNECTORS,
+  connectorAllowed,
+  connectorTools,
+  detectDriveFolders,
+  serveToolsOverStdio,
+  testConnector,
+  type BuiltinConnector,
+  speak,
+  transcribe,
+  voiceStatus,
+  downloadWhisperModel,
+  WHISPER_MODELS,
+  analysisWorkerMain,
+  setAnalysisWorker,
+  priceLabel,
+  speedLabel,
 } from "@enclave/core";
 
 const VERSION = "0.1.0";
 
 // ---------- tiny arg parser ----------
 const argv = process.argv.slice(2);
-const BOOLEAN_FLAGS = new Set(["yes", "help", "version", "remote", "json", "plain"]);
+const BOOLEAN_FLAGS = new Set(["yes", "help", "version", "remote", "json", "plain", "speak"]);
 const flags: Record<string, string | boolean> = {};
 const positional: string[] = [];
 for (let i = 0; i < argv.length; i++) {
@@ -117,6 +133,13 @@ ${ui.label("usage")}
   enclave read <file>                 Print the text of a PDF, Word, Excel or PowerPoint file
   enclave search "<question>"         Search the workspace's documents by meaning and words
   enclave index                       Build or refresh the workspace search index
+  enclave projects                    Projects · new "<name>" · add <id> <files…> · show <id>
+              [--project <id>]         Chat or run inside a project (its instructions and files)
+  enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
+  enclave mcp serve <name>            Serve a built-in connector over MCP (stdio) to other apps
+  enclave voice [download <model>]    Voice input and read-aloud on this machine
+  enclave say "<text>"                Read text aloud with this computer's voice
+  enclave transcribe <file.wav>       Speech to text, run locally with Whisper
   enclave memory [add <text>|clear]   What the assistant remembers
   enclave serve                       Local engine API (used by the desktop app)
   enclave templates                   List templates
@@ -133,11 +156,16 @@ ${ui.label("options")}
   -y, --yes                  Auto-approve tools that ask (run mode)
       --resume <id>          Continue a saved chat
       --plain                Line-by-line chat instead of the full-screen UI
+      --speak                Read each reply aloud
   -p, --port <n>             Port for serve (default 4317, 0 = random)
       --token <t>            Bearer token required by serve
 `;
 
+// The analysis sandbox starts this same program as its worker.
+setAnalysisWorker(process.execPath, /\.[cm]?js$/.test(process.argv[1] ?? "") ? [process.argv[1], "__analyze"] : ["__analyze"]);
+
 async function main() {
+  if (positional[0] === "__analyze") return analysisWorkerMain();
   if (flags.version) return console.log(VERSION);
   if (flags.help) return console.log(HELP);
   const cmd = positional[0] ?? "chat";
@@ -242,6 +270,8 @@ async function main() {
     disabledSkills: cfg.disabledSkills,
     instructions: cfg.instructions,
     mcp: cfg.mcp,
+    connectors: cfg.connectors,
+    browser: cfg.browser,
   });
   for (const [name, err] of Object.entries(harness.mcpErrors)) console.error(red(`MCP ${name} failed: ${err}`));
 
@@ -259,8 +289,11 @@ async function main() {
         }
       } else {
         const def = harness.model();
-        for (const m of template.models)
-          console.log(`${m.id === def.id ? accent("●") : " "} ${`${m.provider}/${m.id}`.padEnd(36)} ${m.label ?? ""}${m.local ? dim(" (local)") : ""}`);
+        for (const m of template.models) {
+          const ref = `${m.provider}/${m.id}`;
+          console.log(`${m.id === def.id ? accent("●") : " "} ${ref.padEnd(36)} ${m.label ?? ""}${m.local ? dim(" (local)") : ""}`);
+          console.log(dim(`  ${[priceLabel(m), speedLabel(harness.stats.speed(ref))].filter(Boolean).join(" · ")}`));
+        }
       }
       return;
     }
@@ -271,6 +304,40 @@ async function main() {
       return;
     }
     if (cmd === "skills") return skillsCommand(harness);
+    if (cmd === "connectors") return await connectorsCommand(harness);
+    if (cmd === "projects" || cmd === "project") return await projectsCommand(harness);
+    if (cmd === "say" || cmd === "transcribe" || cmd === "voice") {
+      const vs = { ...(harness.template.voice ?? {}), ...(cfg.voice ?? {}) };
+      if (cmd === "say") return await speak(positional.slice(1).join(" ") || (await readStdin()), vs);
+      if (cmd === "transcribe") {
+        const f = positional[1];
+        if (!f) throw new Error("usage: enclave transcribe <recording.wav>");
+        return console.log(await transcribe(fs.readFileSync(f), harness.dataDir, vs));
+      }
+      const st = voiceStatus(harness.dataDir, vs);
+      console.log(ui.rule(bold("Voice")));
+      console.log(` ${ui.pad(ui.label("read aloud"), 16)}${st.speak ?? red("none (install speech-dispatcher or espeak-ng)")}`);
+      console.log(` ${ui.pad(ui.label("voice input"), 16)}${st.transcribe ? `${st.transcribe.kind} · ${st.transcribe.detail}` : amber(st.hint ?? "not set up")}`);
+      if (st.needsModel) console.log(mute(`   Fetch a model: enclave voice download base.en (${Object.keys(WHISPER_MODELS).join(", ")})`));
+      if (positional[1] === "download") {
+        const name = (positional[2] ?? "base.en") as keyof typeof WHISPER_MODELS;
+        let last = -1;
+        const f = await downloadWhisperModel(harness.dataDir, name, (p) => {
+          const pc = Math.floor(p * 20);
+          if (pc !== last) (last = pc), process.stdout.write(`\r ${ui.label("downloading")} ${"■".repeat(pc)}${"□".repeat(20 - pc)} ${Math.round(p * 100)}%`);
+        });
+        console.log(`\n ${green("Saved")} ${f}`);
+      }
+      return;
+    }
+    if (cmd === "mcp") {
+      // enclave mcp serve <email|calendar|drive>: the built-in connector as an MCP server on stdio.
+      const name = positional[2] as BuiltinConnector;
+      if (positional[1] !== "serve" || !BUILTIN_CONNECTORS.includes(name)) throw new Error(`usage: enclave mcp serve <${BUILTIN_CONNECTORS.join("|")}>`);
+      if (!connectorAllowed(policy, name)) throw new Error("Your organisation's policy turns this connector off.");
+      await serveToolsOverStdio(name, connectorTools(name, harness.connectorSettings, (k) => harness.secret(k)), harness.workspace);
+      await new Promise(() => {});
+    }
     if (cmd === "search") {
       const q = positional.slice(1).join(" ");
       if (!q) throw new Error('usage: enclave search "<question>"');
@@ -297,6 +364,75 @@ async function main() {
   } finally {
     await harness.close();
   }
+}
+
+/** --project <id or name>: the project a new chat or run belongs to. */
+function projectFlag(harness: Harness): string | undefined {
+  const want = str("project");
+  if (!want) return undefined;
+  const p = harness.projects.list().find((x) => x.id === want || x.name.toLowerCase() === want.toLowerCase());
+  if (!p) throw new Error(`No project "${want}". See: enclave projects`);
+  return p.id;
+}
+
+async function projectsCommand(harness: Harness) {
+  const [, sub, ...rest] = positional;
+  const ps = harness.projects;
+  const find = (ref?: string) => {
+    const p = ps.list().find((x) => x.id === ref || x.name.toLowerCase() === (ref ?? "").toLowerCase());
+    if (!p) throw new Error(`No project "${ref ?? ""}". See: enclave projects`);
+    return p;
+  };
+  if (sub === "new") {
+    const p = ps.create({ name: rest.join(" ") || str("name") || "", instructions: str("instructions") });
+    return console.log(`${green("Created")} ${bold(p.name)} ${mute(`(${p.id})`)}\n${mute(`Add files: enclave projects add ${p.id} brief.pdf · chat in it: enclave --project ${p.id}`)}`);
+  }
+  if (sub === "add") {
+    const p = find(rest[0]);
+    for (const f of rest.slice(1)) console.log(`${green("Added")} ${ps.addFile(p.id, path.basename(f), fs.readFileSync(f))}`);
+    return;
+  }
+  if (sub === "instructions") {
+    const p = find(rest[0]);
+    ps.update(p.id, { instructions: rest.slice(1).join(" ") || (await readStdin()) });
+    return console.log(green("Saved instructions"));
+  }
+  if (sub === "remove" || sub === "rm") return find(rest[0]), ps.remove(find(rest[0]).id), console.log(`Removed ${rest[0]}`);
+  if (sub === "show") {
+    const p = find(rest[0]);
+    console.log(`${ui.rule(bold(p.name))}\n${mute(p.id)}\n\n${p.instructions || mute("No instructions.")}\n`);
+    for (const f of ps.files(p.id)) console.log(` ${ui.ink("■")} ${f.name} ${mute(`${Math.max(1, Math.round(f.size / 1024))} KB`)}`);
+    return;
+  }
+  console.log(ui.rule(bold("Projects")));
+  const list = ps.list();
+  if (!list.length) console.log(mute(' None yet. enclave projects new "Acme rebrand" --instructions "Use the Acme style guide."'));
+  for (const p of list) console.log(` ${ui.pad(bold(p.name), 30)} ${ui.pad(mute(`${p.files} files`), 12)} ${mute(p.id)}`);
+}
+
+async function connectorsCommand(harness: Harness) {
+  const [, sub, name] = positional;
+  if (sub === "test") {
+    if (!BUILTIN_CONNECTORS.includes(name as BuiltinConnector)) throw new Error(`usage: enclave connectors test <${BUILTIN_CONNECTORS.join("|")}>`);
+    try {
+      return console.log(green(await testConnector(name as BuiltinConnector, harness.connectorSettings, (k) => harness.secret(k))));
+    } catch (e) {
+      console.log(red((e as Error).message));
+      process.exitCode = 1;
+      return;
+    }
+  }
+  console.log(ui.rule(bold("Connectors")));
+  for (const n of BUILTIN_CONNECTORS) {
+    const on = harness.connectors.find((c) => c.name === n);
+    console.log(` ${on ? ui.ink("■") : mute("□")} ${ui.pad(bold(n), 12)} ${on ? on.tools.join(", ") : mute("not set up")}`);
+  }
+  if (!harness.connectors.some((c) => c.name === "drive")) {
+    const found = detectDriveFolders();
+    if (found.length) console.log(mute(`   drive folders on this machine: ${found.map((f) => f.name).join(", ")} (turn on in the app's Settings)`));
+  }
+  for (const [n, c] of Object.entries(harness.template.mcp)) console.log(` ${harness.mcpErrors[n] ? red("■") : ui.ink("■")} ${ui.pad(bold(n), 12)} ${mute(c.url ?? [c.command, ...(c.args ?? [])].join(" "))}${harness.mcpErrors[n] ? red(` ${harness.mcpErrors[n]}`) : ""}`);
+  console.log(mute(" Set up in the app (Settings > Connectors) or in config.json under \"connectors\". enclave connectors test <name> checks one."));
 }
 
 async function readStdin(): Promise<string> {
@@ -428,8 +564,9 @@ async function runOnce(harness: Harness, prompt: string) {
   const rl = flags.yes ? undefined : readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     await harness.run(messages, {
+      project: projectFlag(harness),
       model: str("model"),
-      emit: renderer(),
+      emit: speakReplies(harness, renderer()),
       approve: async (call) => {
         if (flags.yes) return true;
         if (!process.stdin.isTTY) return false;
@@ -439,6 +576,19 @@ async function runOnce(harness: Harness, prompt: string) {
   } finally {
     rl?.close();
   }
+}
+
+/** With --speak, reads each finished reply aloud (and waits for it before the next prompt). */
+function speakReplies(harness: Harness, emit: (e: AgentEvent) => void): (e: AgentEvent) => void {
+  if (!flags.speak) return emit;
+  const vs = { ...(harness.template.voice ?? {}), ...(readConfig().voice ?? {}) };
+  return (e) => {
+    emit(e);
+    if (e.type === "message" && e.message.role === "assistant") {
+      const t = e.message.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").trim();
+      if (t) speak(t, vs).catch((err) => console.error(mute(`(could not read aloud: ${(err as Error).message})`)));
+    }
+  };
 }
 
 async function confirm(rl: readline.Interface, name: string, input: Record<string, unknown>) {
@@ -558,10 +708,10 @@ async function chat(harness: Harness) {
   const resume = str("resume");
   let session = resume ? store.get(resume) : undefined;
   if (resume && !session) throw new Error(`No saved chat ${resume}`);
-  session ??= store.create(harness.template.id, modelRef);
+  session ??= Object.assign(store.create(harness.template.id, modelRef), projectFlag(harness) ? { project: projectFlag(harness) } : {});
 
   if (process.stdin.isTTY && process.stdout.isTTY && !flags.plain && !process.env.ENCLAVE_PLAIN) {
-    return runTui({ harness, store, session, modelRef });
+    return runTui({ harness, store, session, modelRef, speak: !!flags.speak });
   }
 
   const home = process.env.HOME || process.env.USERPROFILE || "";
@@ -619,7 +769,7 @@ async function chat(harness: Harness) {
         for (const [c, d] of COMMANDS) console.log(` ${ui.pad(bold(c), 22)} ${mute(d)}`);
       } else if (cmd === "models") {
         for (const m of harness.template.models)
-          console.log(` ${`${m.provider}/${m.id}` === modelRef ? ui.ink("■") : " "} ${ui.pad(`${m.provider}/${m.id}`, 36)} ${mute(m.label ?? "")}${m.local ? cyan("  local") : ""}`);
+          console.log(` ${`${m.provider}/${m.id}` === modelRef ? ui.ink("■") : " "} ${ui.pad(`${m.provider}/${m.id}`, 36)} ${mute(m.label ?? "")}${m.local ? cyan("  local") : ""}  ${mute([priceLabel(m), speedLabel(harness.stats.speed(`${m.provider}/${m.id}`))].filter(Boolean).join(" · "))}`);
       } else if (cmd === "model" && rest[0]) {
         try {
           model = harness.model(rest[0]);
@@ -665,13 +815,14 @@ async function chat(harness: Harness) {
     process.stdout.write("\n");
     try {
       await harness.run(session.messages, {
+        project: session.project,
         model: modelRef,
         signal: ac.signal,
         sessionId: session.id,
-        emit: (e) => {
+        emit: speakReplies(harness, (e) => {
           render(e);
           if (e.type === "message") store.save(session!);
-        },
+        }),
         approve: (call) => confirm(rl, call.name, call.input),
       });
     } catch (e) {

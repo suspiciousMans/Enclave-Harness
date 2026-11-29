@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
-import { sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
+import { readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
 import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 
@@ -85,12 +85,16 @@ const COMMANDS: [string, string][] = [
   ["/export", "save this chat as Markdown in the workspace"],
   ["/attach", "attach a file: /attach <path> (or drop a file on the terminal)"],
   ["/new", "new chat"],
+  ["/speak", "read replies aloud on this computer: /speak on|off"],
   ["/clear", "clear the screen"],
   ["/exit", "quit"],
 ];
 
-export async function runTui(opts: { harness: Harness; store: SessionStore; session: Session; modelRef: string }) {
+export async function runTui(opts: { harness: Harness; store: SessionStore; session: Session; modelRef: string; speak?: boolean }) {
   const { harness, store } = opts;
+  // Read replies aloud with the computer's own voice: --speak, or /speak to toggle.
+  let speaking = !!opts.speak;
+  const voiceSettings = { ...(harness.template.voice ?? {}), ...(readConfig().voice ?? {}) };
   let session = opts.session;
   let modelRef = opts.modelRef;
   let model = harness.model(modelRef);
@@ -528,7 +532,13 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     switch (cmd) {
       case "exit":
       case "quit":
+        stopSpeaking();
         quit();
+        return true;
+      case "speak":
+        speaking = rest[0] === "on" ? true : rest[0] === "off" ? false : !speaking;
+        if (!speaking) stopSpeaking();
+        notice("Read aloud", [speaking ? (speechEngine() ? `On · ${speechEngine()!.kind}` : ui.red("No speech engine here. Install speech-dispatcher or espeak-ng.")) : "Off"]);
         return true;
       case "help":
         notice("Keys and commands", [
@@ -641,7 +651,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         return true;
       }
       case "new":
-        session = store.create(harness.template.id, modelRef);
+        session = Object.assign(store.create(harness.template.id, modelRef), session.project ? { project: session.project } : {});
         blocks.length = 0;
         plan = [];
         activity.length = 0;
@@ -727,6 +737,10 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
           break;
         case "message":
           store.save(session);
+          if (speaking && e.message.role === "assistant") {
+            const t = e.message.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").trim();
+            if (t) speak(t, voiceSettings).catch(() => {});
+          }
           break;
         case "turn_start":
           current = undefined;
@@ -739,6 +753,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     };
     try {
       await harness.run(session.messages, {
+        project: session.project,
         model: modelRef,
         signal: running.signal,
         sessionId: session.id,

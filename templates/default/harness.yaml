@@ -52,10 +52,10 @@ models:
   - { id: qwen3, provider: ollama, label: Qwen 3 (Ollama), local: true }
   - { id: local-model, provider: lmstudio, label: LM Studio model, local: true }
   - { id: local/default, provider: enclave-os, label: Enclave OS local model, local: true }
-  - { id: claude-opus-5-5, provider: anthropic, label: Claude Opus 5.5 }
-  - { id: claude-sonnet-5-5, provider: anthropic, label: Claude Sonnet 5.5 }
-  - { id: claude-haiku-5-5, provider: anthropic, label: Claude Haiku 5.5 }
-  - { id: gpt-5, provider: openai, label: GPT-5 }
+  - { id: claude-opus-5-5, provider: anthropic, label: Claude Opus 5.5, price: { input: 4, output: 20 } }
+  - { id: claude-sonnet-5-5, provider: anthropic, label: Claude Sonnet 5.5, price: { input: 2, output: 10 } }
+  - { id: claude-haiku-5-5, provider: anthropic, label: Claude Haiku 5.5, price: { input: 0.1, output: 0.5 } }
+  - { id: gpt-5, provider: openai, label: GPT-5, price: { input: 1.25, output: 10 } }
 
 # Local first: works with no API key and keeps data on the machine.
 defaultModel: llama3.3
@@ -77,6 +77,16 @@ tools:
   write_file: ask
   edit_file: ask
   run_shell: ask
+  analyze_data: allow
+  # Browser control (when Chrome, Edge, Brave or Chromium is installed): reading allows, acting asks.
+  browser_open: allow
+  browser_read: allow
+  browser_click: ask
+  browser_type: ask
+  # Built-in connectors, once set up in Settings: reading allows, sending and adding ask.
+  email_send: ask
+  email_draft: ask
+  calendar_add_event: ask
   save_skill: ask
   artifact: allow
 

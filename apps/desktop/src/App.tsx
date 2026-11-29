@@ -8,11 +8,21 @@ import {
   type AgentEvent,
   type AuditEntry,
   type Config,
+  type ConnectorSettings,
+  type DriveRoot,
+  type SharingSettings,
+  type BrowserSettings,
+  type SharingState,
+  type ShelfItem,
+  type Project,
+  type VoiceSettings,
+  type VoiceStatus,
   type ArtifactSummary,
   type FileChange,
   type McpServer,
   type ProposedChange,
   type Info,
+  type ModelInfo,
   type Message,
   type Part,
   type PlanStep,
@@ -23,6 +33,7 @@ import { Icon } from "./icons";
 import { checkForUpdate, type UpdateState } from "./updates";
 import { ScheduleView } from "./Schedules";
 import { notify, onQuickEntry } from "./desktop";
+import { blobToBase64, startRecording, type Recording } from "./voice";
 
 /** Edit and retry, reachable from any entry in the ledger. */
 const ChatActions = createContext<{ edit: (m: Message) => void; retry: (m: Message) => void; rawBase?: string }>({ edit: () => {}, retry: () => {} });
@@ -50,7 +61,7 @@ const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean };
-type View = "chat" | "skills" | "scheduled" | "activity" | "memory";
+type View = "chat" | "skills" | "scheduled" | "activity" | "memory" | "team";
 type Theme = "system" | "light" | "dark";
 
 const VIEWS: { id: View; label: string }[] = [
@@ -59,6 +70,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "scheduled", label: "Scheduled" },
   { id: "activity", label: "Activity" },
   { id: "memory", label: "Memory" },
+  { id: "team", label: "Team" },
 ];
 
 // Horizontal offset per slice, in em: the same strip-cut shred as the Enclave site's hero.
@@ -124,7 +136,7 @@ export default function App() {
   const [alwaysAllow, setAlwaysAllow] = useState<Set<string>>(new Set());
   const [plan, setPlan] = useState<PlanStep[]>([]);
   const [trace, setTrace] = useState<{ id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[]>([]);
-  const [tokens, setTokens] = useState({ in: 0, out: 0 });
+  const [tokens, setTokens] = useState<{ in: number; out: number; cost?: number }>({ in: 0, out: 0, cost: 0 });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(true);
   const [notice, setNotice] = useState("");
@@ -148,6 +160,12 @@ export default function App() {
   const [editing, setEditing] = useState<{ keep: number; no: number }>();
   const [renaming, setRenaming] = useState<string>();
   const [schedKey, setSchedKey] = useState(0);
+  // The project the sidebar shows; new chats start in it. "" is all chats.
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [project, setProjectState] = useState(() => store.get("enclave-project") ?? "");
+  const setProject = (id: string) => (setProjectState(id), store.set("enclave-project", id));
+  const [projectOpen, setProjectOpen] = useState<string>();
+  const refreshProjects = useCallback(() => api.projects().then(setProjects).catch(() => {}), []);
   const messagesRef = useRef<ViewMessage[]>([]);
   const [found, setFound] = useState<(SessionSummary & { snippet?: string })[]>();
   const searchBox = useRef<HTMLInputElement>(null);
@@ -191,6 +209,7 @@ export default function App() {
           await connect();
           await loadInfo();
           await refreshSessions();
+          await refreshProjects();
           setStatus("ready");
           return;
         } catch (e) {
@@ -200,7 +219,7 @@ export default function App() {
       }
       setStatus("error");
     })();
-  }, [loadInfo, refreshSessions]);
+  }, [loadInfo, refreshSessions, refreshProjects]);
 
   const refreshChanges = useCallback((id: string | undefined = currentRef.current) => {
     if (!id) return setChanges([]);
@@ -272,7 +291,7 @@ export default function App() {
     setApprovals({});
     setPlan([]);
     setTrace([]);
-    setTokens({ in: 0, out: 0 });
+    setTokens({ in: 0, out: 0, cost: 0 });
     setAlwaysAllow(new Set());
   };
 
@@ -282,6 +301,7 @@ export default function App() {
     setView("chat");
     setCurrent(s.id);
     setMessages(s.messages);
+    if (project && s.project !== project) setProject(s.project ?? "");
     refreshChanges(s.id);
     setArtifactId(undefined);
     api.artifacts(s.id).then(setArtifacts).catch(() => setArtifacts([]));
@@ -327,12 +347,14 @@ export default function App() {
         resetRun();
       }
       if (!id) {
-        const s = await api.createSession(model);
+        const s = await api.createSession(model, project);
         id = s.id;
         setCurrent(id);
       }
       setMessages((m) => [...m, { role: "user", content: [...(files.length ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text }] }]);
+      lastReply.current = "";
       await api.send(id, text, model, (e) => handleEvent(e), files);
+      if (autoSpeak.get() && lastReply.current) speech.say(`auto-${id}-${Date.now()}`, lastReply.current).catch(() => {});
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
@@ -343,6 +365,7 @@ export default function App() {
     }
   };
 
+  const lastReply = useRef("");
   const sendRef = useRef(send);
   sendRef.current = send;
   const alwaysRef = useRef(alwaysAllow);
@@ -389,6 +412,10 @@ export default function App() {
         if (!frame.current) frame.current = requestAnimationFrame(flush);
         break;
       case "message":
+        if (e.message.role === "assistant") {
+          const t = e.message.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join("\n").trim();
+          if (t) lastReply.current = t;
+        }
         setMessages((m) => {
           const last = m[m.length - 1];
           if (e.message.role === "assistant" && last?.streaming) return [...m.slice(0, -1), { ...e.message, thinking: last.thinking, streaming: false }];
@@ -427,7 +454,10 @@ export default function App() {
         setPlan(e.steps);
         break;
       case "usage":
-        setTokens((t) => ({ in: t.in + (e.inputTokens ?? 0), out: t.out + (e.outputTokens ?? 0) }));
+        setTokens((t) => {
+          const c = turnCost(info?.models.find((m) => m.ref === model), e.inputTokens, e.outputTokens);
+          return { in: t.in + (e.inputTokens ?? 0), out: t.out + (e.outputTokens ?? 0), cost: t.cost === undefined || c === undefined ? undefined : t.cost + c };
+        });
         break;
       case "error":
         setNotice(e.error);
@@ -562,9 +592,23 @@ export default function App() {
               <input ref={searchBox} placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
               <kbd className="mono">{navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl K"}</kbd>
             </label>
-            <div className="label">{found ? `${found.length} found` : "Recent chats"}</div>
+            <ProjectPicker
+              projects={projects}
+              current={project}
+              onPick={(id) => (setProject(id), newChat())}
+              onOpen={(id) => setProjectOpen(id)}
+              onCreate={async (name) => {
+                const p = await api.createProject(name).catch((e) => (setNotice((e as Error).message), undefined));
+                if (!p) return;
+                await refreshProjects();
+                setProject(p.id);
+                newChat();
+                setProjectOpen(p.id);
+              }}
+            />
+            <div className="label">{found ? `${found.length} found` : project ? "Chats in this project" : "Recent chats"}</div>
             <nav className="recents ruled">
-              {(found ?? sessions).map((s) => (
+              {(found ?? sessions.filter((s) => !project || s.project === project)).map((s) => (
                 <div key={s.id} className={`recent ${s.id === current ? "active" : ""} ${s.pinned ? "pinned" : ""}`} onClick={() => renaming !== s.id && openSession(s.id)}>
                   {s.pinned && <span className="pin-mark" title="Pinned">■</span>}
                   <span className="title" onDoubleClick={(ev) => (ev.stopPropagation(), setRenaming(s.id))} title="Double-click to rename">
@@ -620,7 +664,7 @@ export default function App() {
                   </button>
                 </div>
               ))}
-              {!(found ?? sessions).length && <div className="muted small pad">{found ? "No chats match" : "No chats yet"}</div>}
+              {!(found ?? sessions.filter((s) => !project || s.project === project)).length && <div className="muted small pad">{found ? "No chats match" : project ? "No chats in this project yet. New chats start here." : "No chats yet"}</div>}
             </nav>
             <WorkspaceSwitcher
               info={info}
@@ -670,9 +714,12 @@ export default function App() {
                 cancelEdit={() => (setEditing(undefined), setDraft(""))}
               />
               <div className="dock-foot mono">
-                <span>{info.workspace}</span>
+                <span>
+                  {project && projects.find((p) => p.id === project) ? <>project <strong>{projects.find((p) => p.id === project)!.name}</strong> · </> : null}
+                  {info.workspace}
+                </span>
                 <span className="nowrap">
-                  {tokens.in ? `${fmt(tokens.in)} in · ${fmt(tokens.out)} out · ` : ""}
+                  {tokens.in ? `${fmt(tokens.in)} in · ${fmt(tokens.out)} out · ${tokens.cost !== undefined ? `${money(tokens.cost)} · ` : ""}` : ""}
                   {local ? "stays on this machine" : "goes to a cloud provider"}
                 </span>
               </div>
@@ -723,8 +770,32 @@ export default function App() {
       {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
       {view === "activity" && <ActivityView currentSession={current} />}
       {view === "memory" && <MemoryView />}
+      {view === "team" && (
+        <TeamView
+          sessions={sessions}
+          info={info}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onImported={async (r) => {
+            await loadInfo();
+            await refreshSessions();
+            if (r.session) openSession(r.session);
+          }}
+        />
+      )}
       {view === "scheduled" && <ScheduleView info={info} refreshKey={schedKey} onOpenChat={openSession} />}
 
+      {projectOpen && (
+        <ProjectPanel
+          id={projectOpen}
+          onClose={() => (setProjectOpen(undefined), refreshProjects())}
+          onDeleted={() => {
+            setProjectOpen(undefined);
+            setProject("");
+            refreshProjects();
+            refreshSessions();
+          }}
+        />
+      )}
       {settingsOpen && (
         <Settings
           info={info}
@@ -736,6 +807,80 @@ export default function App() {
             await refreshSessions();
           }}
         />
+      )}
+    </div>
+  );
+}
+
+const turnCost = (m: ModelInfo | undefined, i = 0, o = 0): number | undefined => (!m ? undefined : m.local ? 0 : m.price ? (i * m.price.input + o * m.price.output) / 1e6 : undefined);
+const usd = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
+const money =(d: number) => (d === 0 ? "free" : d < 0.01 ? "<$0.01" : `$${d.toFixed(2)}`);
+const speedText = (s: ModelInfo["speed"]) => {
+  if (!s?.runs) return "not measured yet";
+  const b: string[] = [];
+  if (s.tokensPerSec) b.push(`${s.tokensPerSec} tok/s`);
+  if (s.firstTokenMs !== undefined) b.push(`${s.firstTokenMs < 1000 ? `${Math.round(s.firstTokenMs)} ms` : `${(s.firstTokenMs / 1000).toFixed(1)} s`} first token`);
+  return b.join(" · ");
+};
+
+/** The composer's model switcher: local or cloud, price and measured speed for each model. */
+function ModelSwitcher(props: { models: ModelInfo[]; value: string; onChange: (ref: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const cur = props.models.find((m) => m.ref === props.value);
+  useEffect(() => {
+    if (!open) return;
+    const off = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", off);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", off);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open]);
+  return (
+    <div className="model-switch" ref={box}>
+      <button
+        className="model-picker"
+        onClick={() => setOpen(!open)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        title={cur ? [cur.priceLabel, speedText(cur.speed)].filter(Boolean).join(" · ") : undefined}
+      >
+        <span className={`sq ${cur?.local ? "inside" : "outside"}`} />
+        <span className="mono">{cur?.label ?? props.value}</span>
+        <Icon.Chevron />
+      </button>
+      {open && (
+        <div className="model-menu" role="listbox">
+          {props.models.map((m) => (
+            <button
+              key={m.ref}
+              role="option"
+              aria-selected={m.ref === props.value}
+              className={m.ref === props.value ? "on" : ""}
+              onClick={() => {
+                props.onChange(m.ref);
+                setOpen(false);
+              }}
+            >
+              <span className={`sq ${m.local ? "inside" : "outside"}`} />
+              <span className="mm-main">
+                <span className="mm-name">{m.label ?? m.ref}</span>
+                <span className="mm-meta mono">
+                  {m.local ? "local · free" : m.price ? `cloud · ${usd(m.price.input)} in / ${usd(m.price.output)} out per M` : "cloud"}
+                </span>
+              </span>
+              <span className="mm-speed mono">{speedText(m.speed)}</span>
+            </button>
+          ))}
+          <div className="mm-foot mono">Prices are per million tokens. Speed is measured on this machine from your own chats.</div>
+        </div>
       )}
     </div>
   );
@@ -972,7 +1117,8 @@ const Entry = memo(
               <Icon.Reload /> Retry
             </button>
           )}
-          {!streaming && <CopyButton text={() => ms.flatMap((m) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : ""))).filter(Boolean).join("\n\n")} label="Copy reply" />}
+          {!streaming && <CopyButton text={() => replyText(ms)} label="Copy reply" />}
+          {!streaming && <ReadAloudButton id={`reply-${no}`} text={() => replyText(ms)} />}
           {busy && !(tail.streaming && tail.content.some((p) => p.type === "text")) && !Object.values(approvals).includes("pending") && <Working />}
         </div>
       </article>
@@ -987,6 +1133,8 @@ const Entry = memo(
     return true;
   },
 );
+
+const replyText = (ms: Message[]) => ms.flatMap((m) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : ""))).filter(Boolean).join("\n\n");
 
 /** An artifact in the ledger: a titled card that opens it beside the chat. */
 function ArtifactCard({ call, result }: { call: Extract<Part, { type: "tool_call" }>; result?: Extract<Part, { type: "tool_result" }> }) {
@@ -1005,6 +1153,49 @@ function ArtifactCard({ call, result }: { call: Extract<Part, { type: "tool_call
         </span>
       </span>
       {m && <span className="mono small art-open">Open</span>}
+    </button>
+  );
+}
+
+/** One voice at a time across the app: which reply is being read, so its button can offer Stop. */
+const speech = {
+  id: "" as string,
+  subs: new Set<() => void>(),
+  set(id: string) {
+    this.id = id;
+    this.subs.forEach((f) => f());
+  },
+  async say(id: string, text: string) {
+    this.set(id);
+    try {
+      await api.speak(text);
+    } finally {
+      if (this.id === id) this.set("");
+    }
+  },
+  stop() {
+    this.set("");
+    api.stopSpeaking().catch(() => {});
+  },
+};
+const autoSpeak = { get: () => store.get("enclave-autospeak") === "1", set: (on: boolean) => store.set("enclave-autospeak", on ? "1" : "0") };
+
+function ReadAloudButton({ id, text }: { id: string; text: () => string }) {
+  const [, tick] = useState(0);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    const f = () => tick((n) => n + 1);
+    speech.subs.add(f);
+    return () => void speech.subs.delete(f);
+  }, []);
+  const on = speech.id === id;
+  return (
+    <button
+      className={`copy-btn mono ${on ? "on" : ""}`}
+      title={err || (on ? "Stop reading" : "Read this reply aloud, using this computer's voice")}
+      onClick={() => (on ? speech.stop() : speech.say(id, text()).catch((e) => setErr((e as Error).message)))}
+    >
+      <Icon.Speaker /> {on ? "Stop" : err ? "No voice" : "Read aloud"}
     </button>
   );
 }
@@ -1071,8 +1262,14 @@ function Working() {
 
 /** Where a tool's data goes. Only traffic that leaves the machine is called out in colour. */
 const custody = (name: string): { label: string; out: boolean } =>
-  name === "fetch_url"
-    ? { label: "outbound", out: true }
+  name === "fetch_url" || name.startsWith("browser_")
+    ? { label: name.startsWith("browser_") ? "browser" : "outbound", out: true }
+    : name === "email_send"
+      ? { label: "sends mail", out: true }
+    : /^(email|calendar|drive)_/.test(name)
+      ? { label: "connector", out: false }
+    : name === "analyze_data"
+      ? { label: "sandbox", out: false }
     : name.includes("__")
       ? { label: "connector", out: false }
       : name === "run_shell"
@@ -1221,6 +1418,47 @@ function Composer(props: {
   };
   const [menuIdx, setMenuIdx] = useState(0);
   const ta = useRef<HTMLTextAreaElement>(null);
+  // Voice input: record, then the engine transcribes on this machine and the text joins the draft.
+  const rec = useRef<Recording | undefined>(undefined);
+  const [listening, setListening] = useState<"off" | "on" | "busy">("off");
+  const [level, setLevel] = useState(0);
+  const [voiceErr, setVoiceErr] = useState("");
+  const [secs, setSecs] = useState(0);
+  useEffect(() => {
+    if (listening !== "on") return;
+    const started = Date.now();
+    const t = setInterval(() => (setLevel(rec.current?.level() ?? 0), setSecs(Math.floor((Date.now() - started) / 1000))), 100);
+    return () => clearInterval(t);
+  }, [listening]);
+  useEffect(() => () => rec.current?.cancel(), []);
+  const voiceReady = !!props.info.voice?.transcribe;
+  const toggleMic = async () => {
+    setVoiceErr("");
+    if (listening === "busy") return;
+    if (listening === "on") {
+      setListening("busy");
+      try {
+        const wav = await rec.current!.stop();
+        rec.current = undefined;
+        const { text: said } = await api.transcribe(await blobToBase64(wav));
+        if (said) setText((t) => (t && !/\s$/.test(t) ? t + " " : t) + said);
+        else setVoiceErr("Heard nothing. Try again a little closer to the microphone.");
+      } catch (e) {
+        setVoiceErr((e as Error).message);
+      } finally {
+        setListening("off");
+        ta.current?.focus();
+      }
+      return;
+    }
+    if (!voiceReady) return setVoiceErr(props.info.voice?.hint ?? "Voice input is not set up. See Settings > Voice.");
+    try {
+      rec.current = await startRecording();
+      setListening("on");
+    } catch (e) {
+      setVoiceErr(/denied|NotAllowed/i.test(String(e)) ? "The microphone is blocked. Allow it for this app in your system's privacy settings." : (e as Error).message);
+    }
+  };
   useEffect(() => {
     const el = ta.current;
     if (!el) return;
@@ -1278,6 +1516,30 @@ function Composer(props: {
           </button>
         </div>
       )}
+      {listening !== "off" && (
+        <div className="voice-bar mono small">
+          <span className="rec-dot" />
+          {listening === "on" ? (
+            <>
+              <span>Listening {Math.floor(secs / 60)}:{String(secs % 60).padStart(2, "0")}</span>
+              <span className="meter">
+                <span style={{ width: `${Math.min(100, Math.round(level * 160))}%` }} />
+              </span>
+              <span className="muted">click the mic or press ↵ to finish · esc cancels</span>
+            </>
+          ) : (
+            <span>Transcribing on this computer…</span>
+          )}
+        </div>
+      )}
+      {voiceErr && (
+        <div className="voice-bar err mono small">
+          <span>{voiceErr}</span>
+          <button className="link-btn mono" onClick={() => setVoiceErr("")}>
+            Dismiss
+          </button>
+        </div>
+      )}
       {drag && <div className="drop-hint mono">Drop to attach. Files are copied into the workspace, nothing is uploaded.</div>}
       {!!files.length && (
         <div className="file-chips">
@@ -1325,6 +1587,12 @@ function Composer(props: {
             pick(items[menuIdx].cmd);
             return;
           }
+          if (listening === "on" && (e.key === "Escape" || e.key === "Enter")) {
+            e.preventDefault();
+            if (e.key === "Enter") toggleMic();
+            else (rec.current?.cancel(), (rec.current = undefined), setListening("off"));
+            return;
+          }
           if (e.key === "Escape" && props.busy) props.onStop();
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -1336,6 +1604,14 @@ function Composer(props: {
         <button className="icon-btn attach" title="Attach files (PDF, Word, Excel, PowerPoint, text)" onClick={() => picker.current?.click()}>
           <Icon.Clip />
         </button>
+        <button
+          className={`icon-btn mic ${listening !== "off" ? "on" : ""} ${voiceReady ? "" : "dim"}`}
+          title={listening === "on" ? "Finish and transcribe" : voiceReady ? "Speak instead of typing (transcribed on this computer)" : props.info.voice?.hint ?? "Voice input is not set up"}
+          aria-pressed={listening === "on"}
+          onClick={toggleMic}
+        >
+          <Icon.Mic />
+        </button>
         <input
           ref={picker}
           type="file"
@@ -1346,19 +1622,7 @@ function Composer(props: {
             e.target.value = "";
           }}
         />
-        <label className="model-picker">
-          <span className={`sq ${props.info.models.find((m) => m.ref === props.model)?.local ? "inside" : "outside"}`} />
-          <span className="mono">{props.info.models.find((m) => m.ref === props.model)?.label ?? props.model}</span>
-          <Icon.Chevron />
-          <select value={props.model} onChange={(e) => props.setModel(e.target.value)}>
-            {props.info.models.map((m) => (
-              <option key={m.ref} value={m.ref}>
-                {m.label ?? m.ref}
-                {m.local ? " (local)" : " (cloud)"}
-              </option>
-            ))}
-          </select>
-        </label>
+        <ModelSwitcher models={props.info.models} value={props.model} onChange={props.setModel} />
         <div className="spacer" />
         <span className="hints mono">{props.busy ? "esc stop" : "drop files · / skills · ↵ send"}</span>
         {props.busy ? (
@@ -1775,11 +2039,335 @@ function MemoryView() {
   );
 }
 
+const KIND_LABEL: Record<ShelfItem["kind"], string> = { skill: "Skill", template: "Template", chat: "Chat" };
+const ago = (iso: string) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(iso).toLocaleDateString([], { month: "short", day: "numeric" });
+};
+
+/** Team: teammates on this network and what they share; your own shelf and what to put on it. */
+function TeamView(props: { sessions: SessionSummary[]; info: Info; onOpenSettings: () => void; onImported: (r: { kind: string; name: string; session?: string }) => void }) {
+  const [st, setSt] = useState<SharingState>();
+  const [err, setErr] = useState("");
+  const [shelves, setShelves] = useState<Record<string, { name: string; items: ShelfItem[] } | { error: string }>>({});
+  const [done, setDone] = useState<Record<string, string>>({});
+  const [kind, setKind] = useState<ShelfItem["kind"]>("skill");
+  const [ref, setRef] = useState("");
+  const [templates, setTemplates] = useState<{ id: string; name: string }[]>([]);
+  const load = useCallback(() => api.sharing().then(setSt, (e) => setErr((e as Error).message)), []);
+  useEffect(() => {
+    load();
+    api.templates().then(setTemplates).catch(() => {});
+    const t = setInterval(load, 8000);
+    return () => clearInterval(t);
+  }, [load]);
+  useEffect(() => {
+    for (const p of st?.peers ?? [])
+      if (!shelves[p.id]) api.peerShelf(p.id).then((x) => setShelves((s) => ({ ...s, [p.id]: x })), (e) => setShelves((s) => ({ ...s, [p.id]: { error: (e as Error).message } })));
+  }, [st?.peers]); // eslint-disable-line react-hooks/exhaustive-deps
+  const options =
+    kind === "skill"
+      ? props.info.skills.map((x) => ({ id: x.name, label: x.name }))
+      : kind === "template"
+        ? templates.map((t) => ({ id: t.id, label: t.name }))
+        : props.sessions.slice(0, 40).map((x) => ({ id: x.id, label: x.title }));
+  return (
+    <div className="page narrow">
+      <div className="page-title">
+        <h2>Team</h2>
+        <p className="muted small">Share skills, templates and chats with colleagues on the same network. Apps with the same team code find each other; nothing goes through a server, and everything sent is encrypted with the code.</p>
+      </div>
+      {err && <div className="notice">{err}</div>}
+      {st && !st.enabled ? (
+        <div className="empty-state">
+          <p>{st.error ? <span className="err-text">{st.error}</span> : "Team sharing is off."}</p>
+          <button className="btn primary" onClick={props.onOpenSettings}>
+            Turn it on in Settings
+          </button>
+        </div>
+      ) : st ? (
+        <>
+          <div className="team-status mono small">
+            <span className="sq inside" /> Sharing as <strong>{st.name}</strong> · {st.addresses.join(", ") || `port ${st.port}`}
+            {st.error && <div className="err-text">{st.error}</div>}
+          </div>
+          <h3 className="label">Teammates</h3>
+          {!st.peers.length && <p className="muted small">Looking for teammates on this network… Anyone with the same team code shows up here.</p>}
+          {st.peers.map((p) => {
+            const sh = shelves[p.id];
+            return (
+              <section key={p.id} className="peer">
+                <div className="peer-head">
+                  <strong>{sh && "name" in sh ? sh.name : p.name}</strong> <span className="mono small muted">{p.address}</span>
+                  <button className="link-btn mono small" onClick={() => setShelves((s) => ({ ...s, [p.id]: undefined as never }))}>
+                    Refresh
+                  </button>
+                </div>
+                {!sh ? (
+                  <p className="muted small">Loading…</p>
+                ) : "error" in sh ? (
+                  <p className="err-text small">{sh.error}</p>
+                ) : (
+                  <div className="ruled tool-list">
+                    {sh.items.map((it) => (
+                      <div key={it.id} className="tool-row">
+                        <span className="tag">{KIND_LABEL[it.kind]}</span>
+                        <span className="grow">
+                          <strong>{it.title}</strong>
+                          <br />
+                          <span className="small muted">
+                            {it.description ? `${it.description} · ` : ""}
+                            {ago(it.at)}
+                          </span>
+                        </span>
+                        {done[it.id] ? (
+                          <span className="small muted">{done[it.id]}</span>
+                        ) : (
+                          <button
+                            className="btn ghost"
+                            onClick={() =>
+                              api.importShared(p.id, it.id).then(
+                                (r) => (setDone((d) => ({ ...d, [it.id]: `Added as ${r.name}` })), props.onImported(r)),
+                                (e) => setDone((d) => ({ ...d, [it.id]: (e as Error).message })),
+                              )
+                            }
+                          >
+                            Add to mine
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {!sh.items.length && <div className="muted small pad">Nothing shared yet.</div>}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </>
+      ) : (
+        <p className="muted">Loading…</p>
+      )}
+      {st && (
+        <>
+          <h3 className="label">Your shelf</h3>
+          <p className="muted small">Teammates can copy these. Each is a snapshot from when you shared it; share again to update it.</p>
+          <div className="add-row">
+            <select className="input" value={kind} onChange={(e) => (setKind(e.target.value as ShelfItem["kind"]), setRef(""))}>
+              <option value="skill">Skill</option>
+              <option value="template">Template</option>
+              <option value="chat">Chat</option>
+            </select>
+            <select className="input" value={ref} onChange={(e) => setRef(e.target.value)}>
+              <option value="">Choose…</option>
+              {options.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <button className="btn primary" disabled={!ref} onClick={() => api.share(kind, ref).then(() => (setRef(""), load()), (e) => setErr((e as Error).message))}>
+              Share
+            </button>
+          </div>
+          <div className="ruled tool-list">
+            {st.shelf.map((it) => (
+              <div key={it.id} className="tool-row">
+                <span className="tag">{KIND_LABEL[it.kind]}</span>
+                <span className="grow">
+                  <strong>{it.title}</strong> <span className="small muted">{ago(it.at)}</span>
+                </span>
+                <button className="icon-btn" title="Stop sharing" onClick={() => api.unshare(it.id).then(load)}>
+                  <Icon.Trash />
+                </button>
+              </div>
+            ))}
+            {!st.shelf.length && <div className="muted small pad">You are not sharing anything.</div>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Settings for team sharing: on or off, your name, and the team code. */
+function SharingSettingsPanel(props: { value: SharingSettings; setValue: (v: SharingSettings) => void; locked: boolean }) {
+  const v = props.value;
+  if (props.locked)
+    return (
+      <section>
+        <h3>
+          Team sharing<span className="lock-tag">Off by policy</span>
+        </h3>
+      </section>
+    );
+  return (
+    <section>
+      <h3>Team sharing</h3>
+      <p className="muted small">Swap skills, templates and chats with colleagues on this network. Everyone uses the same team code; give it out in person or by message.</p>
+      <label className="check">
+        <input type="checkbox" checked={!!v.enabled} onChange={(e) => props.setValue({ ...v, enabled: e.target.checked })} /> Share on this network
+      </label>
+      <label className="field">
+        <span>Your name</span>
+        <input className="input" placeholder="How teammates see you" value={v.name ?? ""} onChange={(e) => props.setValue({ ...v, name: e.target.value })} />
+      </label>
+      <div className="field-row">
+        <label className="field">
+          <span>Team code</span>
+          <input className="input mono" placeholder="abcd-efgh-jkmn-pqrs" value={v.teamCode ?? ""} onChange={(e) => props.setValue({ ...v, teamCode: e.target.value })} />
+        </label>
+        <button className="btn ghost" onClick={() => api.teamCode().then((r) => props.setValue({ ...v, teamCode: r.code }))}>
+          New code
+        </button>
+      </div>
+      <label className="field">
+        <span>Other addresses</span>
+        <input className="input mono" placeholder="optional, e.g. 10.0.4.21:47821 (when the network blocks discovery)" value={(v.peers ?? []).join(", ")} onChange={(e) => props.setValue({ ...v, peers: e.target.value.split(/[\s,]+/).filter(Boolean) })} />
+      </label>
+    </section>
+  );
+}
+
 const KEY_FIELDS = [
   { key: "ANTHROPIC_API_KEY", label: "Anthropic" },
   { key: "OPENAI_API_KEY", label: "OpenAI" },
   { key: "OPENROUTER_API_KEY", label: "OpenRouter" },
 ];
+
+/** Projects in the sidebar: pick one to see its chats, open it to edit its instructions and files. */
+function ProjectPicker(props: { projects: Project[]; current: string; onPick: (id: string) => void; onOpen: (id: string) => void; onCreate: (name: string) => void }) {
+  const [adding, setAdding] = useState(false);
+  const cur = props.projects.find((p) => p.id === props.current);
+  return (
+    <div className="project-picker">
+      <div className="label">Projects</div>
+      <div className="ruled">
+        <button className={`proj-row ${!props.current ? "on" : ""}`} onClick={() => props.onPick("")}>
+          <span className="grow">All chats</span>
+        </button>
+        {props.projects.map((p) => (
+          <button key={p.id} className={`proj-row ${p.id === props.current ? "on" : ""}`} onClick={() => props.onPick(p.id)} onDoubleClick={() => props.onOpen(p.id)} title={p.instructions || p.name}>
+            <span className="sq" />
+            <span className="grow">{p.name}</span>
+            <span className="mono small muted">{typeof p.files === "number" ? p.files : p.files.length}f · {p.chats ?? 0}c</span>
+          </button>
+        ))}
+        {adding ? (
+          <input
+            className="input rename"
+            autoFocus
+            placeholder="Project name"
+            onBlur={() => setAdding(false)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setAdding(false);
+              if (e.key === "Enter" && e.currentTarget.value.trim()) (props.onCreate(e.currentTarget.value.trim()), setAdding(false));
+            }}
+          />
+        ) : (
+          <button className="proj-row add mono small" onClick={() => setAdding(true)}>
+            <Icon.Plus /> New project
+          </button>
+        )}
+      </div>
+      {cur && (
+        <button className="link-btn mono small proj-edit" onClick={() => props.onOpen(cur.id)}>
+          Instructions and files for {cur.name} →
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A project's name, standing instructions and shared files. */
+function ProjectPanel(props: { id: string; onClose: () => void; onDeleted: () => void }) {
+  const [p, setP] = useState<Project & { files: { name: string; size: number; updatedAt: string }[] }>();
+  const [name, setName] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [msg, setMsg] = useState("");
+  const [drag, setDrag] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    api.project(props.id).then((x) => (setP(x), setName(x.name), setInstructions(x.instructions))).catch((e) => setMsg((e as Error).message));
+  }, [props.id]);
+  const add = async (list: FileList | File[]) => {
+    for (const f of Array.from(list)) {
+      setMsg(`Adding ${f.name}…`);
+      const files = await api.addProjectFile(props.id, f).catch((e) => (setMsg((e as Error).message), undefined));
+      if (files) setP((x) => x && { ...x, files }), setMsg("");
+    }
+  };
+  const save = async () => {
+    await api.updateProject(props.id, { name, instructions }).then(
+      () => props.onClose(),
+      (e) => setMsg((e as Error).message),
+    );
+  };
+  return (
+    <div className="modal-backdrop" onClick={props.onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>Project</h2>
+          <button className="icon-btn" onClick={props.onClose}>
+            <Icon.X />
+          </button>
+        </div>
+        {!p ? (
+          <p className="muted">{msg || "Loading…"}</p>
+        ) : (
+          <>
+            <section>
+              <label className="field">
+                <span>Name</span>
+                <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+              </label>
+            </section>
+            <section>
+              <h3>Instructions</h3>
+              <p className="muted small">Every chat in this project follows these: who it is for, tone, what to always or never do.</p>
+              <textarea className="input" rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="For the Acme rebrand. Write in Acme's voice: plain, warm, no jargon. Prices are in the price list file." />
+            </section>
+            <section
+              className={drag ? "drop-on" : ""}
+              onDragOver={(e) => e.dataTransfer.types.includes("Files") && (e.preventDefault(), setDrag(true))}
+              onDragLeave={() => setDrag(false)}
+              onDrop={(e) => (e.preventDefault(), setDrag(false), add(e.dataTransfer.files))}
+            >
+              <h3>Files</h3>
+              <p className="muted small">Shared by every chat in the project. Small text files are given to the assistant whole; PDFs, Word, Excel and slides it reads or searches when needed. Kept on this computer.</p>
+              <div className="ruled tool-list">
+                {p.files.map((f) => (
+                  <div key={f.name} className="tool-row">
+                    <span className="grow">
+                      <Icon.File /> <span className="mono">{f.name}</span> <span className="muted small mono">{Math.max(1, Math.round(f.size / 1024))} KB</span>
+                    </span>
+                    <button className="icon-btn" title="Remove from the project" onClick={() => api.removeProjectFile(p.id, f.name).then((files) => setP({ ...p, files }))}>
+                      <Icon.Trash />
+                    </button>
+                  </div>
+                ))}
+                {!p.files.length && <div className="muted small pad">No files yet. Drop files here.</div>}
+              </div>
+              <button className="btn ghost" onClick={() => picker.current?.click()}>
+                <Icon.Clip /> Add files
+              </button>
+              <input ref={picker} type="file" multiple hidden onChange={(e) => (e.target.files && add(e.target.files), (e.target.value = ""))} />
+            </section>
+            <div className="modal-foot">
+              <button className="link-btn mono small danger" onClick={() => api.deleteProject(p.id).then(props.onDeleted)} title="The chats stay, outside any project">
+                Delete project
+              </button>
+              <span className="spacer" />
+              <span className="muted small">{msg}</span>
+              <button className="btn primary" onClick={save}>
+                Save
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 
 /** Folder name and a quick switch between recent workspaces: each folder is its own project. */
 function WorkspaceSwitcher({ info, onSwitch, onMore }: { info: Info; onSwitch: (w: string) => void; onMore: () => void }) {
@@ -1824,6 +2412,200 @@ function WorkspaceSwitcher({ info, onSwitch, onMore }: { info: Info; onSwitch: (
   );
 }
 
+type BuiltinName = "email" | "calendar" | "drive";
+const CONNECTOR_INFO: Record<BuiltinName, { title: string; blurb: string }> = {
+  email: { title: "Email", blurb: "Search, read and draft mail over IMAP; send over SMTP. Use an app password." },
+  calendar: { title: "Calendar", blurb: "Read events and find free time from .ics feeds or a CalDAV calendar; add events." },
+  drive: { title: "Drive", blurb: "Google Drive, OneDrive, Dropbox or iCloud Drive folders synced to this computer." },
+};
+
+/** Email, calendar and drive, run by the engine on this computer. Passwords are kept with the API keys. */
+function BuiltinConnectors(props: {
+  info: Info;
+  value: ConnectorSettings;
+  setValue: (v: ConnectorSettings) => void;
+  keys: Record<string, string>;
+  setKeys: (f: (k: Record<string, string>) => Record<string, string>) => void;
+}) {
+  const [open, setOpen] = useState<BuiltinName>();
+  const [result, setResult] = useState<Partial<Record<BuiltinName, { ok: boolean; message: string } | "testing">>>({});
+  const [drives, setDrives] = useState<DriveRoot[]>();
+  const [hint, setHint] = useState<{ imapHost?: string; smtpHost?: string }>();
+  useEffect(() => {
+    api.detectConnectors().then((d) => setDrives(d.drive)).catch(() => setDrives([]));
+  }, []);
+  const v = props.value;
+  const set = <K extends BuiltinName>(k: K, patch: NonNullable<ConnectorSettings[K]>) => props.setValue({ ...v, [k]: { ...(v[k] ?? {}), ...patch } });
+  const status = new Map((props.info.builtinConnectors ?? []).map((c) => [c.name, c]));
+  const test = async (name: BuiltinName) => {
+    setResult((r) => ({ ...r, [name]: "testing" }));
+    const r = await api.testConnector(name, v[name] ?? {}, props.keys[`connector.${name}`]).catch((e) => ({ ok: false, message: (e as Error).message }));
+    setResult((x) => ({ ...x, [name]: r }));
+  };
+  const on = (name: BuiltinName) => (name === "drive" ? v.drive?.enabled === true || !!v.drive?.folders?.length : !!v[name] && v[name]!.enabled !== false);
+  const email = v.email ?? {};
+  const cal = v.calendar ?? {};
+  const folders = v.drive?.folders ?? [];
+  return (
+    <section>
+      <h3>Connectors</h3>
+      <p className="muted small">Your mail, calendar and drive, reached from this computer. Nothing goes through Enclave's servers. Reading runs without asking; sending, drafting and adding events ask first.</p>
+      <div className="ruled tool-list">
+        {(["email", "calendar", "drive"] as BuiltinName[]).map((name) => {
+          const st = status.get(name);
+          const r = result[name];
+          const locked = st && !st.allowed;
+          return (
+            <div key={name} className={`builtin-conn ${open === name ? "open" : ""}`}>
+              <div className="tool-row connector">
+                <span className={`sq ${st?.on ? "ok" : ""}`} />
+                <span className="grow">
+                  <span className="mono">{CONNECTOR_INFO[name].title}</span>
+                  {locked && <span className="lock-tag">Off by policy</span>}
+                  <br />
+                  <span className="small muted">{st?.on ? `${st.tools.length} tools · ${st.tools.join(", ")}` : CONNECTOR_INFO[name].blurb}</span>
+                </span>
+                {!locked && (
+                  <button className="btn ghost" onClick={() => setOpen((o) => (o === name ? undefined : name))}>
+                    {open === name ? "Done" : on(name) ? "Edit" : "Set up"}
+                  </button>
+                )}
+              </div>
+              {open === name && (
+                <div className="conn-form">
+                  {name === "email" && (
+                    <>
+                      <label className="field">
+                        <span>Address</span>
+                        <input
+                          className="input mono"
+                          placeholder="you@company.com"
+                          value={email.user ?? ""}
+                          onChange={(e) => set("email", { user: e.target.value, enabled: true })}
+                          onBlur={(e) => e.target.value.includes("@") && api.detectConnectors(e.target.value).then((d) => setHint(d.email)).catch(() => {})}
+                        />
+                      </label>
+                      <label className="field">
+                        <span>App password</span>
+                        <input className="input mono" type="password" placeholder="connector.email" value={props.keys["connector.email"] ?? ""} onChange={(e) => props.setKeys((k) => ({ ...k, "connector.email": e.target.value }))} />
+                      </label>
+                      <div className="field-row">
+                        <label className="field">
+                          <span>IMAP server</span>
+                          <input className="input mono" placeholder={hint?.imapHost ?? "imap.company.com"} value={email.imapHost ?? ""} onChange={(e) => set("email", { imapHost: e.target.value })} />
+                        </label>
+                        <label className="field narrow">
+                          <span>Port</span>
+                          <input className="input mono" placeholder="993" value={email.imapPort ?? ""} onChange={(e) => set("email", { imapPort: Number(e.target.value) || undefined })} />
+                        </label>
+                      </div>
+                      <div className="field-row">
+                        <label className="field">
+                          <span>SMTP server</span>
+                          <input className="input mono" placeholder={hint?.smtpHost ?? "smtp.company.com"} value={email.smtpHost ?? ""} onChange={(e) => set("email", { smtpHost: e.target.value })} />
+                        </label>
+                        <label className="field narrow">
+                          <span>Port</span>
+                          <input className="input mono" placeholder="465" value={email.smtpPort ?? ""} onChange={(e) => set("email", { smtpPort: Number(e.target.value) || undefined })} />
+                        </label>
+                      </div>
+                      <p className="muted small">Gmail, Outlook, iCloud, Yahoo and Fastmail fill in the servers from the address. They need an app password, made in your account's security settings.</p>
+                    </>
+                  )}
+                  {name === "calendar" && (
+                    <>
+                      <label className="field">
+                        <span>Calendar addresses</span>
+                        <textarea
+                          className="input mono"
+                          rows={3}
+                          placeholder={"https://calendar.google.com/calendar/ical/…/basic.ics\nwebcal://p01-caldav.icloud.com/published/…\n~/Calendars/team.ics"}
+                          value={(cal.feeds ?? []).join("\n")}
+                          onChange={(e) => set("calendar", { feeds: e.target.value.split("\n"), enabled: true })}
+                        />
+                      </label>
+                      <p className="muted small">One per line. Google: Settings › your calendar › Secret address in iCal format. Outlook: Settings › Calendar › Shared calendars › Publish.</p>
+                      <label className="field">
+                        <span>CalDAV calendar (to add events)</span>
+                        <input className="input mono" placeholder="https://caldav.fastmail.com/dav/calendars/user/you@fastmail.com/Default/" value={cal.caldavUrl ?? ""} onChange={(e) => set("calendar", { caldavUrl: e.target.value, enabled: true })} />
+                      </label>
+                      <div className="field-row">
+                        <label className="field">
+                          <span>CalDAV user</span>
+                          <input className="input mono" value={cal.user ?? ""} onChange={(e) => set("calendar", { user: e.target.value })} />
+                        </label>
+                        <label className="field">
+                          <span>Password</span>
+                          <input className="input mono" type="password" value={props.keys["connector.calendar"] ?? ""} onChange={(e) => props.setKeys((k) => ({ ...k, "connector.calendar": e.target.value }))} />
+                        </label>
+                      </div>
+                      <p className="muted small">Without CalDAV, new events are saved as .ics files in the workspace for you to open.</p>
+                    </>
+                  )}
+                  {name === "drive" && (
+                    <>
+                      <label className="check">
+                        <input type="checkbox" checked={on("drive")} onChange={(e) => set("drive", { enabled: e.target.checked })} /> Let the assistant read these folders
+                      </label>
+                      <div className="ruled">
+                        {(drives ?? []).map((d) => (
+                          <label key={d.path} className="check drive-row">
+                            <input
+                              type="checkbox"
+                              checked={!folders.length || folders.includes(d.path)}
+                              onChange={(e) => {
+                                const all = folders.length ? folders : (drives ?? []).map((x) => x.path);
+                                set("drive", { folders: e.target.checked ? [...new Set([...all, d.path])] : all.filter((f) => f !== d.path) });
+                              }}
+                            />
+                            <span>{d.name}</span> <span className="mono small muted">{d.path}</span>
+                          </label>
+                        ))}
+                        {folders
+                          .filter((f) => !(drives ?? []).some((d) => d.path === f))
+                          .map((f) => (
+                            <label key={f} className="check drive-row">
+                              <input type="checkbox" checked onChange={() => set("drive", { folders: folders.filter((x) => x !== f) })} /> <span className="mono small">{f}</span>
+                            </label>
+                          ))}
+                        {drives && !drives.length && !folders.length && <p className="muted small pad">No Google Drive, OneDrive, Dropbox or iCloud Drive folder found. Add a folder below.</p>}
+                      </div>
+                      <input
+                        className="input mono"
+                        placeholder="Add a folder path and press Enter"
+                        onKeyDown={(e) => {
+                          const val = e.currentTarget.value.trim();
+                          if (e.key === "Enter" && val) {
+                            const base = folders.length ? folders : (drives ?? []).map((x) => x.path);
+                            set("drive", { folders: [...new Set([...base, val])], enabled: true });
+                            e.currentTarget.value = "";
+                          }
+                        }}
+                      />
+                    </>
+                  )}
+                  <div className="conn-actions">
+                    <button className="btn ghost" onClick={() => test(name)} disabled={r === "testing"}>
+                      {r === "testing" ? "Checking…" : "Test"}
+                    </button>
+                    {r && r !== "testing" && <span className={`small ${r.ok ? "" : "err-text"}`}>{r.message}</span>}
+                    <span className="spacer" />
+                    {on(name) && (
+                      <button className="link-btn mono small" onClick={() => props.setValue({ ...v, [name]: { ...(v[name] ?? {}), enabled: false } })}>
+                        Turn off
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 /** Connectors: MCP servers the user adds on top of the template's. */
 function Connectors(props: { info: Info; mcp: Record<string, McpServer>; setMcp: (m: Record<string, McpServer>) => void }) {
   const [name, setName] = useState("");
@@ -1841,7 +2623,7 @@ function Connectors(props: { info: Info; mcp: Record<string, McpServer>; setMcp:
   const names = [...new Set([...(props.info.connectors ?? []).map((c) => c.name), ...Object.keys(props.mcp)])];
   return (
     <section>
-      <h3>Connectors</h3>
+      <h3>MCP servers</h3>
       <p className="muted small">Tools from other systems over MCP: a local command (stdio) or an HTTP address. Their tools ask before running unless you allow them. Saved changes reconnect.</p>
       <div className="ruled tool-list">
         {names.map((n) => {
@@ -1915,6 +2697,101 @@ function ManagedPanel({ policy: p }: { policy: NonNullable<Info["policy"]> }) {
   );
 }
 
+/** Voice: what this computer can do, the speech model, and reading replies aloud. */
+function VoiceSettingsPanel(props: { value: VoiceSettings; setValue: (v: VoiceSettings) => void }) {
+  const [st, setSt] = useState<VoiceStatus>();
+  const [auto, setAuto] = useState(autoSpeak.get());
+  const refresh = useCallback(() => api.voice().then(setSt).catch(() => {}), []);
+  useEffect(() => void refresh(), [refresh]);
+  const downloading = st?.download && !st.download.error && st.download.progress < 1;
+  useEffect(() => {
+    if (!downloading) return;
+    const t = setInterval(refresh, 700);
+    return () => clearInterval(t);
+  }, [downloading, refresh]);
+  const v = props.value;
+  return (
+    <section>
+      <h3>Voice</h3>
+      <p className="muted small">Speak instead of typing, and hear replies. Both run on this computer; no audio is sent anywhere.</p>
+      <div className="ruled tool-list">
+        <div className="tool-row">
+          <span className="grow">
+            <span className="mono">Voice input</span>
+            <br />
+            <span className="small muted">
+              {st?.transcribe ? `Ready · ${st.transcribe.kind === "server" ? `Whisper server ${st.transcribe.detail}` : st.transcribe.kind === "whisper.cpp" ? `whisper.cpp · ${st.transcribe.detail}` : st.transcribe.detail}` : st?.hint ?? "Checking…"}
+            </span>
+          </span>
+          <span className={`tag ${st?.transcribe ? "allow" : "ask"}`}>{st?.transcribe ? "ready" : "set up"}</span>
+        </div>
+        {st?.needsModel && (
+          <div className="tool-row">
+            <span className="grow small">
+              {downloading ? `Downloading ${st.download!.name}… ${Math.round(st.download!.progress * 100)}%` : st.download?.error ? <span className="err-text">Download failed: {st.download.error}</span> : "whisper.cpp is installed. Download a speech model (once) to turn on voice input."}
+            </span>
+            {!downloading &&
+              Object.entries(st.models ?? {}).map(([k, m]) => (
+                <button key={k} className="btn ghost" title={m.note} onClick={() => api.downloadVoiceModel(k).then(refresh)}>
+                  {k} · {m.mb} MB
+                </button>
+              ))}
+          </div>
+        )}
+        <div className="tool-row">
+          <span className="grow">
+            <span className="mono">Read aloud</span>
+            <br />
+            <span className="small muted">{st?.speak ? `${st.speak}` : "No speech engine found. On Linux: install speech-dispatcher or espeak-ng."}</span>
+          </span>
+          <label className="check">
+            <input type="checkbox" checked={auto} onChange={(e) => (autoSpeak.set(e.target.checked), setAuto(e.target.checked))} /> Read every reply
+          </label>
+        </div>
+      </div>
+      <label className="field">
+        <span>Whisper server</span>
+        <input className="input mono" placeholder="optional, e.g. http://127.0.0.1:8178/inference" value={v.transcribeUrl ?? ""} onChange={(e) => props.setValue({ ...v, transcribeUrl: e.target.value || undefined })} />
+      </label>
+      <div className="field-row">
+        <label className="field">
+          <span>Voice</span>
+          <input className="input mono" placeholder="system default" value={v.voice ?? ""} onChange={(e) => props.setValue({ ...v, voice: e.target.value || undefined })} />
+        </label>
+        <label className="field narrow">
+          <span>Speed</span>
+          <input className="input mono" placeholder="1.0" value={v.rate ?? ""} onChange={(e) => props.setValue({ ...v, rate: Number(e.target.value) || undefined })} />
+        </label>
+      </div>
+    </section>
+  );
+}
+
+/** Browser control: which browser, and whether its window shows. */
+function BrowserSettingsPanel(props: { info: Info; value: BrowserSettings; setValue: (v: BrowserSettings) => void }) {
+  const b = props.info.browser;
+  const v = props.value;
+  return (
+    <section>
+      <h3>Browser{b && !b.allowed && <span className="lock-tag">Off by policy</span>}</h3>
+      <p className="muted small">For web tasks the assistant uses its own window of a browser on this computer, with a separate profile: your own browser, logins and history are not touched. Clicking and typing ask first.</p>
+      <div className="ruled tool-list">
+        <div className="tool-row">
+          <span className="grow small">{b?.path ? <span className="mono">{b.path}</span> : "No Chrome, Edge, Brave or Chromium found. Install one, or give its path below."}</span>
+          <span className={`tag ${b?.available ? "allow" : "ask"}`}>{b?.available ? "ready" : "not found"}</span>
+        </div>
+      </div>
+      <label className="field">
+        <span>Browser program</span>
+        <input className="input mono" placeholder="found automatically" value={v.path ?? ""} onChange={(e) => props.setValue({ ...v, path: e.target.value || undefined })} />
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={!!v.headless} onChange={(e) => props.setValue({ ...v, headless: e.target.checked })} /> Work without showing the browser window
+      </label>
+    </section>
+  );
+}
+
 function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => void; onClose: () => void; onChanged: () => Promise<void> }) {
   const [cfg, setCfg] = useState<Config>();
   const [templates, setTemplates] = useState<{ id: string; name: string; description?: string }[]>([]);
@@ -1922,6 +2799,10 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [workspace, setWorkspace] = useState("");
   const [instructions, setInstructions] = useState("");
   const [mcp, setMcp] = useState<Record<string, McpServer>>({});
+  const [connectors, setConnectors] = useState<ConnectorSettings>({});
+  const [voice, setVoice] = useState<VoiceSettings>({});
+  const [sharing, setSharing] = useState<SharingSettings>({});
+  const [browser, setBrowser] = useState<BrowserSettings>({});
   const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -1933,6 +2814,10 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setWorkspace(c.workspace ?? props.info.workspace);
       setInstructions(c.instructions ?? "");
       setMcp(c.mcp ?? {});
+      setConnectors(c.connectors ?? {});
+      setVoice(c.voice ?? {});
+      setSharing(c.sharing ?? {});
+      setBrowser(c.browser ?? {});
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -1941,7 +2826,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -2035,6 +2920,14 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
             </label>
           ))}
         </section>
+
+        <VoiceSettingsPanel value={voice} setValue={setVoice} />
+
+        <SharingSettingsPanel value={sharing} setValue={setSharing} locked={props.info.policy?.sharing === "off"} />
+
+        <BrowserSettingsPanel info={props.info} value={browser} setValue={setBrowser} />
+
+        <BuiltinConnectors info={props.info} value={connectors} setValue={setConnectors} keys={keys} setKeys={setKeys} />
 
         <Connectors info={props.info} mcp={mcp} setMcp={setMcp} />
 

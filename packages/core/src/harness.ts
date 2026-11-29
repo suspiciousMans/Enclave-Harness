@@ -9,11 +9,16 @@ import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skill
 import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
+import { ProjectStore, projectTool } from "./projects.js";
+import { BrowserController, browserTools, findBrowser, type BrowserSettings } from "./browser.js";
+import { describeTables, loadTables, runAnalysis, type Table } from "./analysis.js";
 import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
+import { ModelStats } from "./models.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
 import { stricterMode, type SandboxSettings } from "./sandbox.js";
-import { applyPolicy, auditExporter, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
-import type { HarnessTemplate, McpServerConfig, ModelConfig, ToolPolicy } from "./template.js";
+import { applyPolicy, auditExporter, connectorAllowed, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
+import { BUILTIN_CONNECTORS, connectorConfigured, connectorTools, type BuiltinConnector, type ConnectorSettings } from "./connectors/index.js";
+import { deepMerge, type HarnessTemplate, type McpServerConfig, type ModelConfig, type ToolPolicy } from "./template.js";
 import type { AgentEvent, Message, Part, Provider, StopReason } from "./types.js";
 
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
@@ -33,6 +38,10 @@ export interface HarnessOptions {
   instructions?: string;
   /** Connectors the user added in Settings, on top of the template's. The admin policy still applies. */
   mcp?: Record<string, McpServerConfig>;
+  /** Built-in connectors (email, calendar, drive) the user set up, over the template's presets. */
+  connectors?: ConnectorSettings;
+  /** Browser control settings from the user (program path, headless). */
+  browser?: BrowserSettings;
   /** The admin policy. Left out, the machine's policy file is read; null runs without one (tests). */
   policy?: LoadedPolicy | null;
 }
@@ -52,14 +61,24 @@ export class Harness {
   readonly audit: AuditLog;
   /** Originals of files the assistant changed, per chat, for undo. */
   readonly checkpoints: Checkpoints;
+  /** Projects: shared instructions and files for groups of chats. */
+  readonly projects: ProjectStore;
   /** Artifacts per chat, with every version. */
   readonly artifacts: ArtifactStore;
+  readonly stats: ModelStats;
   private disabledSkills: string[];
   private mcp = new McpManager();
   readonly template: HarnessTemplate;
   readonly instructions?: string;
   /** The admin policy in force, if any. */
   readonly policy?: LoadedPolicy;
+  /** Built-in connectors in effect (template presets with the user's settings on top). */
+  readonly connectorSettings: ConnectorSettings;
+  /** Built-in connectors that are switched on, with how many tools each added. */
+  readonly connectors: { name: BuiltinConnector; tools: string[] }[] = [];
+  private keys: Record<string, string>;
+  /** The assistant's browser, when one is installed and allowed. */
+  readonly browser?: BrowserController;
 
   private constructor(template: HarnessTemplate, opts: HarnessOptions) {
     this.policy = opts.policy === undefined ? loadPolicy() : (opts.policy ?? undefined);
@@ -72,6 +91,8 @@ export class Harness {
     this.instructions = opts.instructions?.trim() || undefined;
     this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
     this.artifacts = new ArtifactStore(path.join(this.dataDir, "artifacts"));
+    this.stats = new ModelStats(path.join(this.dataDir, "model-stats.json"));
+    this.projects = new ProjectStore(path.join(this.dataDir, "projects"));
     this.checkpoints = new Checkpoints(path.join(this.dataDir, "checkpoints"));
     this.audit = new AuditLog(path.join(this.dataDir, "audit"), auditExporter(this.policy, this.dataDir));
     this.reloadSkills();
@@ -91,10 +112,36 @@ export class Harness {
       const t = BUILTIN_TOOLS[name];
       if (t && policy !== "deny") this.tools.set(name, { ...t, policy });
     }
+    this.keys = opts.keys ?? {};
+    this.connectorSettings = deepMerge(template.connectors ?? {}, opts.connectors ?? {}) as ConnectorSettings;
+    for (const name of BUILTIN_CONNECTORS) {
+      if (!connectorConfigured(name, this.connectorSettings) || !connectorAllowed(this.policy, name)) continue;
+      const added: string[] = [];
+      for (const t of connectorTools(name, this.connectorSettings, (k) => this.secret(k))) {
+        const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? t.policy);
+        if (policy === "deny") continue;
+        this.tools.set(t.spec.name, { ...t, policy });
+        added.push(t.spec.name);
+      }
+      this.connectors.push({ name, tools: added });
+    }
+    const bs = { ...(template.browser ?? {}), ...(opts.browser ?? {}) };
+    if (this.policy?.browser !== false && findBrowser(bs)) {
+      this.browser = new BrowserController(path.join(this.dataDir, "browser-profile"), bs);
+      for (const t of browserTools(this.browser)) {
+        const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? t.policy);
+        if (policy !== "deny") this.tools.set(t.spec.name, { ...t, policy });
+      }
+    }
     for (const t of this.harnessTools()) {
       const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? (t.spec.name === "save_skill" ? "ask" : "allow"));
       if (policy !== "deny") this.tools.set(t.spec.name, { ...t, policy });
     }
+  }
+
+  /** A saved secret (connector password) by key name, or ENCLAVE_<KEY> from the environment. */
+  secret(key: string): string | undefined {
+    return this.keys[key] || process.env[`ENCLAVE_${key.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`] || undefined;
   }
 
   /** How run_shell is sandboxed: the template's choice, raised by the admin policy. */
@@ -138,13 +185,13 @@ export class Harness {
   }
 
   /** Search the workspace and format the hits for the model or a terminal. */
-  async searchDocuments(query: string, limit = 6): Promise<string> {
-    const hits = await this.index.search(query, limit);
+  async searchDocuments(query: string, limit = 6, index: SearchIndex = this.index): Promise<string> {
+    const hits = await index.search(query, limit);
     const e = this.template.embeddings;
     const note = !e
       ? "\n(Search by meaning is not set up for this template; results match words only.)"
-      : this.index.embedError
-        ? `\n(Search by meaning is unavailable: ${/connection|ECONNREFUSED|fetch failed/i.test(this.index.embedError) ? `${e.provider} is not running` : this.index.embedError.slice(0, 160).replace(/\.$/, "")}. Results match words only. To turn it on with Ollama: ollama pull ${e.model})`
+      : index.embedError
+        ? `\n(Search by meaning is unavailable: ${/connection|ECONNREFUSED|fetch failed/i.test(index.embedError) ? `${e.provider} is not running` : index.embedError.slice(0, 160).replace(/\.$/, "")}. Results match words only. To turn it on with Ollama: ollama pull ${e.model})`
         : "";
     if (!hits.length) return `No passages matched "${query}".${note}`;
     return (
@@ -169,6 +216,50 @@ export class Harness {
           },
         },
         run: async (input) => this.searchDocuments(String(input.query ?? ""), Math.min(20, Number(input.limit) || 6)),
+      },
+      {
+        spec: {
+          name: "analyze_data",
+          description:
+            "Analyse spreadsheets and CSV files in the workspace by running JavaScript in a locked-down sandbox (no files, network or modules). Call it first with just `files` to see the tables and columns. Then pass `code`: a function body that reads rows() (or rows(name) when several tables are loaded; each row is an object keyed by column, numbers already parsed) and returns a result. Helpers: sum, mean, median, min, max, stdev, count, unique, where, sortBy, top, groupBy(rows, key, {name: g => sum(g, 'col')}), pivot(rows, rowKey, colKey, agg), round, pct, table(rows) for a Markdown table, console.log, and chart({type: 'bar'|'line', data, x, y, title}) to draw a chart shown beside the chat. Report the numbers it returns; do not guess them.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              files: { type: "array", items: { type: "string" }, description: "Workspace paths of .csv, .tsv, .xlsx, .ods or .json files" },
+              code: { type: "string", description: "JavaScript function body; return the result" },
+            },
+            required: ["files"],
+            additionalProperties: false,
+          },
+        },
+        run: async (input, ctx) => {
+          const files = (Array.isArray(input.files) ? input.files : [input.files]).map(String).filter(Boolean);
+          if (!files.length) throw new Error("files is required");
+          const tables: Record<string, Table> = {};
+          for (const f of files) Object.assign(tables, await loadTables(this.workspace, f));
+          const code = typeof input.code === "string" ? input.code.trim() : "";
+          if (!code) {
+            const peek = Object.entries(tables)
+              .map(([n, t]) => `${n}, first rows:\n${JSON.stringify(t.slice(0, 5))}`)
+              .join("\n\n");
+            return `Tables loaded:\n${describeTables(tables)}\n\n${peek}\n\nNow call analyze_data again with code.`;
+          }
+          const r = await runAnalysis(code, tables, { workspace: this.workspace, sandbox: this.sandbox, dataDir: this.dataDir, signal: ctx.signal });
+          const made: string[] = [];
+          for (const c of r.charts.slice(0, 6)) {
+            const a = this.artifacts.create(ctx.sessionId ?? "scratch", { title: c.title, type: "svg", content: c.svg, msg: ctx.messageIndex });
+            ctx.emit?.({ type: "artifact", artifact: summary(a) });
+            made.push(`"${a.title}" (artifact ${a.id})`);
+          }
+          const parts = [
+            r.output && `Printed:\n${r.output.slice(0, 20_000)}`,
+            r.result !== undefined && `Result:\n${String(r.result).slice(0, 30_000)}`,
+            made.length && `Charts shown to the user: ${made.join(", ")}`,
+            `(ran in ${r.sandbox}, no network or file access)`,
+          ].filter(Boolean);
+          if (r.error) throw new Error(`${r.error}${r.output ? `\nPrinted before the error:\n${r.output.slice(0, 4000)}` : ""}\nTables: ${describeTables(tables)}`);
+          return parts.join("\n\n");
+        },
       },
       {
         spec: {
@@ -331,6 +422,8 @@ export class Harness {
   }
 
   async close() {
+    this.stats.save();
+    await this.browser?.close();
     await this.mcp.close();
   }
 
@@ -348,10 +441,19 @@ export class Harness {
     throw new Error(`Unknown model: ${want}`);
   }
 
-  systemPrompt(): string {
+  /** The search index of a project's files, with the template's embedding model. */
+  projectIndex(id: string): SearchIndex {
+    const e = this.template.embeddings;
+    const p = e ? this.providers.get(e.provider) : undefined;
+    const embed = p && "embed" in p ? (texts: string[]) => (p as OpenAICompatProvider).embed(e!.model, texts) : undefined;
+    return this.projects.index(id, this.dataDir, embed, e ? `${e.provider}/${e.model}` : undefined);
+  }
+
+  systemPrompt(project?: string): string {
     let s = this.template.system.trim();
     s += `\n\nWorkspace folder: ${this.workspace}\nOperating system: ${process.platform}\nToday's date: ${new Date().toISOString().slice(0, 10)}`;
     if (this.instructions) s += `\n\n<user_instructions>\nThe user asks you to always keep to these:\n${this.instructions}\n</user_instructions>`;
+    if (project) s += this.projects.prompt(project);
     const notes = projectNotes(this.workspace);
     if (notes) s += `\n\n<project_notes file="ENCLAVE.md">\n${notes.trim()}\n</project_notes>`;
     const mem = this.memory.items();
@@ -370,16 +472,22 @@ export class Harness {
    */
   async run(
     messages: Message[],
-    opts: { model?: string; emit: (e: AgentEvent) => void; approve: ApprovalHandler; signal?: AbortSignal; sessionId?: string },
+    opts: { model?: string; emit: (e: AgentEvent) => void; approve: ApprovalHandler; signal?: AbortSignal; sessionId?: string; project?: string },
   ): Promise<StopReason> {
     const mc = this.model(opts.model);
     const provider = this.providers.get(mc.provider);
     if (!provider) throw new Error(`Provider not configured: ${mc.provider}`);
-    const specs = [...this.tools.values()].map((t) => t.spec);
-    const system = this.systemPrompt();
+    // A chat in a project also gets the project's files tool.
+    const project = opts.project && this.projects.get(opts.project) ? opts.project : undefined;
+    const tools = new Map(this.tools);
+    if (project) tools.set("project_files", { ...projectTool(this.projects, project, (q) => this.searchDocuments(q, 6, this.projectIndex(project))), policy: toolPolicy(this.policy, "project_files", "allow") });
+    const specs = [...tools.values()].filter((t) => t.policy !== "deny").map((t) => t.spec);
+    const system = this.systemPrompt(project);
 
     for (let turn = 0; turn < (this.template.maxTurns ?? 50); turn++) {
       opts.emit({ type: "turn_start" });
+      const t0 = Date.now();
+      let first = -1;
       const result = await provider.generate({
         model: mc.id,
         system,
@@ -387,8 +495,12 @@ export class Harness {
         tools: specs,
         maxTokens: mc.maxTokens,
         signal: opts.signal,
-        onEvent: (e) => opts.emit(e),
+        onEvent: (e) => {
+          if (first < 0) first = Date.now();
+          opts.emit(e);
+        },
       });
+      if (first >= 0) this.stats.record(`${mc.provider}/${mc.id}`, first - t0, result.usage?.outputTokens, Date.now() - first);
       messages.push(result.message);
       if (result.usage) opts.emit({ type: "usage", ...result.usage });
       opts.emit({ type: "message", message: result.message });
@@ -403,7 +515,7 @@ export class Harness {
       const results = await Promise.all(
         calls.map(async (c): Promise<Part> => {
           opts.emit({ type: "tool_call", id: c.id, name: c.name, input: c.input });
-          const tool = this.tools.get(c.name);
+          const tool = tools.get(c.name);
           const change = tool ? proposedChange(this.workspace, c.name, c.input) : undefined;
           const started = Date.now();
           let content: string;
