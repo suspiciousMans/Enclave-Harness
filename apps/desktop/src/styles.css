@@ -489,19 +489,71 @@ textarea.input {
   background: transparent;
   padding: 12px 6px;
   font-size: 15px;
-  transition:
-    background-color 150ms ease-out,
-    padding 150ms ease-out;
+  transition: background-color 150ms ease-out;
+}
+.suggestions .row-btn .idx {
+  font-size: 12px;
+  color: var(--mute);
+  width: 24px;
 }
 .suggestions .row-btn svg {
   color: var(--mute);
+  transition: transform 150ms ease-out;
 }
 .suggestions .row-btn:hover {
   background: var(--tint);
-  padding-left: 12px;
 }
 .suggestions .row-btn:hover svg {
   color: var(--ink);
+  transform: translateX(4px);
+}
+.welcome-inner > .label:first-child {
+  margin-bottom: 14px;
+}
+.plate {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.25fr) minmax(0, 1.2fr) minmax(0, 1.2fr);
+  margin: 26px 0 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background-color: var(--surface);
+}
+.plate > div {
+  min-width: 0;
+  padding: 0 12px;
+}
+.plate > div:first-child {
+  padding-left: 0;
+}
+.plate > div + div {
+  border-left: 1px solid var(--line);
+}
+.plate dd {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.plate dd.clip {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sq.inside {
+  background: var(--inside);
+}
+.sq.outside {
+  background: var(--warn);
+}
+.inside-text {
+  color: var(--inside);
+}
+.warn-text {
+  color: var(--warn);
 }
 .skill-chips {
   display: flex;
@@ -540,30 +592,116 @@ textarea.input {
   }
 }
 
-/* ---------- thread ---------- */
+/* ---------- thread: the ledger ----------
+ * Each turn is a numbered record with a mono gutter (number, who), like a logbook or court record.
+ * A single hairline runs down the gutter edge. Your turns open with a 2px ink rule, as site sections do.
+ */
 .thread {
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
 }
-.thread-inner {
-  width: min(780px, 100% - 56px);
+.ledger {
+  --gut: 92px;
+  position: relative;
+  width: min(880px, 100% - 48px);
   margin: 0 auto;
   padding: 28px 0 24px;
 }
-.msg {
-  margin-bottom: 22px;
+.ledger::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--gut) - 1px);
+  width: 1px;
+  background: var(--line);
 }
-.msg.user {
-  border-left: 4px solid var(--ink);
-  padding: 2px 0 2px 14px;
+.entry {
+  display: grid;
+  grid-template-columns: var(--gut) minmax(0, 1fr);
+  /* Off-screen records skip layout and paint entirely; long chats stay cheap to scroll. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
 }
-.msg.user .label {
-  margin-bottom: 2px;
+.entry.streaming {
+  content-visibility: visible;
+}
+.gutter {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px 14px 0 0;
+  font-size: 11px;
+  line-height: 1.3;
+  text-transform: uppercase;
+  color: var(--mute);
+  text-align: right;
+}
+.gutter .no {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.gutter .who {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.entry .body {
+  padding: 0 0 26px 20px;
+  min-width: 0;
+}
+.entry.user {
+  margin-top: 6px;
+}
+.entry.user .gutter,
+.entry.user .body {
+  border-top: 2px solid var(--rule);
+  padding-top: 12px;
+}
+.entry.user .gutter .who {
+  color: var(--ink);
+}
+.entry:first-child.user {
+  margin-top: 0;
 }
 .user-text {
   white-space: pre-wrap;
+  font-family: var(--display);
+  font-stretch: 108%;
   font-weight: 600;
-  font-size: 16px;
+  font-size: 18px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.turn + .turn {
+  margin-top: 10px;
+}
+.entry .tool:first-child {
+  margin-top: 0;
+}
+.skill-tag {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 7px;
+  margin-bottom: 6px;
+  background: var(--ink);
+  color: var(--bg);
+  border-radius: var(--r);
+}
+/* A block cursor at the end of a reply that is still being written. Only exists while streaming. */
+.entry.streaming .md:last-child > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 0.55em;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--ink);
+  animation: blink 1s steps(1) infinite;
 }
 .md {
   overflow-wrap: anywhere;
@@ -755,22 +893,74 @@ textarea.input {
   max-height: 320px;
   overflow: auto;
 }
-.approval {
+/* Approval as a permit slip: amber edge, perforated tear line, decision stamped onto the record. */
+.permit {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding: 12px;
-  border-top: 1px solid var(--warn);
+  padding: 14px 14px 14px 16px;
+  border-top: 1px dashed var(--warn);
+  border-left: 4px solid var(--warn);
   background: var(--warn-bg);
 }
-.approval-text {
+.permit-text {
   display: flex;
   flex-direction: column;
+  gap: 2px;
   flex: 1;
+  min-width: 0;
 }
-.approval-actions {
+.permit-text .label {
+  color: var(--warn);
+}
+.permit-text strong {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.permit-text strong .mono {
+  font-size: 14px;
+}
+.permit-actions {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.custody {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  color: var(--mute);
+  border: 1px solid var(--line);
+  padding: 2px 5px;
+  border-radius: var(--r);
+  white-space: nowrap;
+}
+.custody.out {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.stamp {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 2px 6px;
+  border: 1.5px solid currentColor;
+  border-radius: var(--r);
+  transform: rotate(-4deg);
+  animation: stamp 220ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.stamp.allowed {
+  color: var(--inside);
+}
+.stamp.denied {
+  color: var(--danger);
+}
+@keyframes stamp {
+  from {
+    transform: rotate(-4deg) scale(1.6);
+    opacity: 0;
+  }
 }
 
 /* ---------- composer ---------- */
@@ -781,14 +971,22 @@ textarea.input {
 }
 .composer {
   position: relative;
-  border: 1px solid var(--ink);
+  border: 1px solid var(--line);
   border-radius: var(--r);
-  background: var(--surface);
-  padding: 10px 12px 8px;
+  background-color: var(--surface);
+  padding: 12px 14px 8px;
+  transition: border-color 150ms ease-out;
 }
 .composer:focus-within {
-  outline: 1px solid var(--ink);
-  outline-offset: -2px;
+  border-color: var(--ink);
+}
+.composer.busy {
+  --corner: var(--warn);
+}
+.hints {
+  font-size: 11px;
+  color: var(--mute);
+  white-space: nowrap;
 }
 .composer textarea {
   width: 100%;
@@ -852,6 +1050,21 @@ textarea.input {
 .send.stop {
   background: var(--bg);
   color: var(--ink);
+}
+/* Viewfinder corners: four 2px ink brackets, painted as background layers (no extra elements). */
+.corners {
+  --c: var(--corner, var(--ink));
+  --l: 12px;
+  background-image:
+    linear-gradient(var(--c), var(--c)), linear-gradient(var(--c), var(--c)), linear-gradient(var(--c), var(--c)), linear-gradient(var(--c), var(--c)),
+    linear-gradient(var(--c), var(--c)), linear-gradient(var(--c), var(--c)), linear-gradient(var(--c), var(--c)), linear-gradient(var(--c), var(--c));
+  background-repeat: no-repeat;
+  background-size:
+    var(--l) 2px, 2px var(--l), var(--l) 2px, 2px var(--l),
+    var(--l) 2px, 2px var(--l), var(--l) 2px, 2px var(--l);
+  background-position:
+    left top, left top, right top, right top,
+    left bottom, left bottom, right bottom, right bottom;
 }
 .dock-foot {
   display: flex;
@@ -957,6 +1170,35 @@ textarea.input {
 }
 .plan li.empty {
   display: block;
+}
+.custody-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.custody-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 10px 0 2px;
+  max-height: 64px;
+  overflow: hidden;
+}
+.custody-strip span {
+  width: 10px;
+  height: 10px;
+  background: var(--inside);
+}
+.custody-strip span.out,
+.custody-strip span.err {
+  background: var(--danger);
+}
+.custody-strip span.run {
+  background: var(--warn);
+}
+.custody-strip span.none {
+  background: none;
+  border: 1px dashed var(--line);
 }
 .trace {
   flex: 1;
@@ -1317,6 +1559,23 @@ table.audit .num {
   }
 }
 @media (max-width: 760px) {
+  .ledger {
+    --gut: 0px;
+  }
+  .gutter {
+    display: none;
+  }
+  .plate {
+    grid-template-columns: 1fr 1fr;
+    row-gap: 12px;
+  }
+  .plate > div:nth-child(3) {
+    border-left: 0;
+    padding-left: 0;
+  }
+  .hints {
+    display: none;
+  }
   .chat-layout,
   .chat-layout.no-rail {
     grid-template-columns: minmax(0, 1fr);

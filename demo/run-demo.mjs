@@ -28,14 +28,14 @@ await page.keyboard.press("Enter");
 const deadline = Date.now() + 25 * 60_000;
 let shotApproval = false;
 while (Date.now() < deadline) {
-  const approve = page.locator(".approval .btn.primary").first(); // "Allow"
+  const approve = page.locator(".permit .btn.primary").first(); // "Allow"
   if (await approve.isVisible().catch(() => false)) {
     await page.waitForTimeout(1200);
     if (!shotApproval) await page.screenshot({ path: `${out}/2-approval.png` });
     shotApproval = true;
     await approve.click();
   }
-  const done = (await page.locator(".send.stop").count()) === 0 && (await page.locator(".msg.assistant").count()) > 0;
+  const done = (await page.locator(".send.stop").count()) === 0 && (await page.locator(".entry.assistant").count()) > 0;
   if (done) break;
   await page.waitForTimeout(500);
 }

@@ -41,6 +41,7 @@ export class SessionStore {
   save(s: Session) {
     s.updatedAt = new Date().toISOString();
     const tmp = this.file(s.id) + ".tmp";
+    fs.mkdirSync(path.dirname(tmp), { recursive: true }); // the folder may have been removed while running
     fs.writeFileSync(tmp, JSON.stringify(s));
     fs.renameSync(tmp, this.file(s.id));
   }

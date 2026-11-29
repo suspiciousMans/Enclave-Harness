@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -187,6 +187,7 @@ export default function App() {
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
+      flush();
       setBusy(false);
       setMessages((m) => m.filter((x) => !(x.streaming && !x.content.length && !x.thinking)).map((x) => ({ ...x, streaming: false })));
       refreshSessions();
@@ -196,7 +197,32 @@ export default function App() {
   const alwaysRef = useRef(alwaysAllow);
   alwaysRef.current = alwaysAllow;
 
+  const pending = useRef({ text: "", thinking: "" });
+  const frame = useRef(0);
+  const flush = () => {
+    cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    const { text, thinking } = pending.current;
+    if (!text && !thinking) return;
+    pending.current = { text: "", thinking: "" };
+    setMessages((m) => {
+      const last = m[m.length - 1];
+      if (!last?.streaming) return m;
+      const next = { ...last };
+      if (thinking) next.thinking = (next.thinking ?? "") + thinking;
+      if (text) {
+        const parts = [...next.content];
+        const tail = parts[parts.length - 1];
+        if (tail?.type === "text") parts[parts.length - 1] = { ...tail, text: tail.text + text };
+        else parts.push({ type: "text", text });
+        next.content = parts;
+      }
+      return [...m.slice(0, -1), next];
+    });
+  };
+
   const handleEvent = (e: AgentEvent) => {
+    if (e.type !== "text_delta" && e.type !== "thinking_delta") flush();
     switch (e.type) {
       case "session":
         refreshSessions();
@@ -206,20 +232,10 @@ export default function App() {
         break;
       case "text_delta":
       case "thinking_delta":
-        setMessages((m) => {
-          const last = m[m.length - 1];
-          if (!last?.streaming) return m;
-          const next = { ...last };
-          if (e.type === "thinking_delta") next.thinking = (next.thinking ?? "") + e.text;
-          else {
-            const parts = [...next.content];
-            const tail = parts[parts.length - 1];
-            if (tail?.type === "text") parts[parts.length - 1] = { ...tail, text: tail.text + e.text };
-            else parts.push({ type: "text", text: e.text });
-            next.content = parts;
-          }
-          return [...m.slice(0, -1), next];
-        });
+        // Tokens can arrive hundreds of times a second; collect them and paint once per frame.
+        if (e.type === "text_delta") pending.current.text += e.text;
+        else pending.current.thinking += e.text;
+        if (!frame.current) frame.current = requestAnimationFrame(flush);
         break;
       case "message":
         setMessages((m) => {
@@ -270,6 +286,8 @@ export default function App() {
     for (const m of messages) for (const p of m.content) if (p.type === "tool_result") map[p.id] = p;
     return map;
   }, [messages]);
+
+  const enabledSkills = useMemo(() => (info?.skills ?? []).filter((s) => s.enabled).map((s) => s.name), [info]);
 
   if (status !== "ready" || !info) {
     return (
@@ -354,7 +372,7 @@ export default function App() {
 
           <main className="main">
             {messages.length === 0 ? (
-              <Welcome info={info} onPick={send} onSkill={runSkill} />
+              <Welcome info={info} model={currentModel?.label ?? model} local={local} onPick={send} onSkill={runSkill} />
             ) : (
               <Thread
                 messages={messages}
@@ -363,7 +381,7 @@ export default function App() {
                 decide={decide}
                 busy={busy}
                 productName={brand.productName}
-                skills={info.skills.filter((s) => s.enabled).map((s) => s.name)}
+                skills={enabledSkills}
               />
             )}
             <div className="composer-dock">
@@ -420,13 +438,15 @@ export default function App() {
 
 const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
-function Welcome({ info, onPick, onSkill }: { info: Info; onPick: (s: string) => void; onSkill: (n: string) => void }) {
+function Welcome({ info, model, local, onPick, onSkill }: { info: Info; model: string; local: boolean; onPick: (s: string) => void; onSkill: (n: string) => void }) {
   const brand = info.template.brand;
   const isEnclave = brand.productName.toLowerCase() === "enclave";
   const skills = info.skills.filter((s) => s.enabled).slice(0, 6);
+  const asks = info.tools.filter((t) => t.policy === "ask").map((t) => t.name);
   return (
     <div className="welcome">
       <div className="welcome-inner">
+        <div className="label">{brand.productName} · {info.template.name}</div>
         {isEnclave ? (
           <h1>
             Private AI for your work. Not in the <Shredded word="cloud" />.
@@ -435,13 +455,37 @@ function Welcome({ info, onPick, onSkill }: { info: Info; onPick: (s: string) =>
           <h1>{brand.greeting ?? "How can I help today?"}</h1>
         )}
         <p className="lede">{isEnclave ? brand.greeting ?? "How can I help today?" : brand.tagline}</p>
+
+        {/* The equipment plate: what this assistant is, where data goes and what it must ask for. */}
+        <dl className="plate corners">
+          <div>
+            <dt className="label">Model</dt>
+            <dd className="mono">{model}</dd>
+          </div>
+          <div>
+            <dt className="label">Data</dt>
+            <dd className={`mono ${local ? "inside-text" : "warn-text"}`}>
+              <span className={`sq ${local ? "inside" : "outside"}`} /> {local ? "stays on this machine" : "goes to a cloud provider"}
+            </dd>
+          </div>
+          <div>
+            <dt className="label">Workspace</dt>
+            <dd className="mono clip" title={info.workspace}>{info.workspace}</dd>
+          </div>
+          <div>
+            <dt className="label">Asks first</dt>
+            <dd className="mono clip" title={asks.join(", ")}>{asks.length ? asks.join(" · ") : "nothing"}</dd>
+          </div>
+        </dl>
+
         {!!brand.suggestions?.length && (
           <>
             <div className="label rule-top">Start with</div>
             <div className="ruled suggestions">
-              {brand.suggestions.map((s) => (
+              {brand.suggestions.map((s, i) => (
                 <button key={s} className="row-btn" onClick={() => onPick(s)}>
-                  <span>{s}</span>
+                  <span className="mono idx">{String(i + 1).padStart(2, "0")}</span>
+                  <span className="grow">{s}</span>
                   <Icon.ArrowRight />
                 </button>
               ))}
@@ -466,41 +510,113 @@ function Welcome({ info, onPick, onSkill }: { info: Info; onPick: (s: string) =>
   );
 }
 
+type Results = Record<string, Extract<Part, { type: "tool_result" }>>;
+type Approvals = Record<string, "pending" | "allowed" | "denied">;
+
 function Thread(props: {
   messages: ViewMessage[];
-  results: Record<string, Extract<Part, { type: "tool_result" }>>;
-  approvals: Record<string, "pending" | "allowed" | "denied">;
+  results: Results;
+  approvals: Approvals;
   decide: (id: string, ok: boolean, always?: string) => void;
   busy: boolean;
   productName: string;
   skills: string[];
 }) {
-  const end = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  // Follow the output only while the reader is at the bottom; scrolling up to read stops it.
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [props.messages, props.approvals]);
 
+  // One record per exchange: a visible user turn, then everything the assistant did until the next one
+  // (text, tool calls, and the hidden tool-result turns in between) folds into a single numbered entry.
+  const groups: { role: "user" | "assistant"; ms: ViewMessage[] }[] = [];
+  for (const m of props.messages) {
+    const userVisible = m.role === "user" && m.content.some((p) => p.type === "text" && !p.hidden);
+    if (userVisible) groups.push({ role: "user", ms: [m] });
+    else if (m.role === "assistant" && (m.content.length || m.thinking || m.streaming)) {
+      const g = groups[groups.length - 1];
+      if (g?.role === "assistant") g.ms.push(m);
+      else groups.push({ role: "assistant", ms: [m] });
+    }
+  }
+  const last = props.messages[props.messages.length - 1];
+  const waiting = props.busy && !last?.streaming && groups[groups.length - 1]?.role !== "assistant";
   return (
-    <div className="thread">
-      <div className="thread-inner">
-        {props.messages.map((m, i) => {
-          if (m.role === "user") {
-            const shown = m.content.filter((p) => p.type === "text" && !p.hidden) as { text: string }[];
-            const typed = shown.map((p) => p.text).join("\n");
-            const skill =
-              (m.content.find((p) => p.type === "text" && p.skill) as { skill?: string } | undefined) ??
-              { skill: props.skills.find((n) => typed === `/${n}` || typed.startsWith(`/${n} `)) };
-            if (!shown.length) return null; // tool-result turns are shown under their tool calls
-            return (
-              <div key={i} className="msg user">
-                {skill?.skill && <div className="label">Skill · {skill.skill}</div>}
-                <div className="user-text">{shown.map((p) => p.text).join("\n")}</div>
-              </div>
-            );
-          }
-          if (!m.content.length && !m.thinking && !m.streaming) return null;
-          return (
-            <div key={i} className="msg assistant">
+    <div className="thread" ref={box} onScroll={(e) => {
+      const el = e.currentTarget;
+      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    }}>
+      <div className="ledger">
+        {groups.map((g, i) => (
+          <Entry key={i} no={i + 1} role={g.role} ms={g.ms} busy={props.busy && i === groups.length - 1} results={props.results} approvals={props.approvals} decide={props.decide} productName={props.productName} skills={props.skills} />
+        ))}
+        {waiting && (
+          <article className="entry assistant">
+            <div className="gutter mono">
+              <span className="no">{String(groups.length + 1).padStart(2, "0")}</span>
+              <span className="who">{props.productName}</span>
+            </div>
+            <div className="body">
+              <Working />
+            </div>
+          </article>
+        )}
+      </div>
+    </div>
+  );
+}
+
+type EntryProps = {
+  no: number;
+  role: "user" | "assistant";
+  ms: ViewMessage[];
+  busy: boolean;
+  results: Results;
+  approvals: Approvals;
+  decide: (id: string, ok: boolean, always?: string) => void;
+  productName: string;
+  skills: string[];
+};
+
+/** One numbered record in the ledger. Memoised: while a reply streams, only the entry being written re-renders. */
+const Entry = memo(
+  function Entry({ no, role, ms, busy, results, approvals, decide, productName, skills }: EntryProps) {
+    const num = String(no).padStart(2, "0");
+    if (role === "user") {
+      const m = ms[0];
+      const shown = m.content.filter((p) => p.type === "text" && !p.hidden) as { text: string }[];
+      const typed = shown.map((p) => p.text).join("\n");
+      const skill =
+        (m.content.find((p) => p.type === "text" && p.skill) as { skill?: string } | undefined)?.skill ??
+        skills.find((s) => typed === `/${s}` || typed.startsWith(`/${s} `));
+      const rest = skill && typed.startsWith(`/${skill}`) ? typed.slice(skill.length + 1).trim() : typed;
+      return (
+        <article className="entry user">
+          <div className="gutter mono">
+            <span className="no">{num}</span>
+            <span className="who">You</span>
+          </div>
+          <div className="body">
+            {skill && <span className="skill-tag mono">/{skill}</span>}
+            {rest && <div className="user-text">{rest}</div>}
+          </div>
+        </article>
+      );
+    }
+    const streaming = ms.some((m) => m.streaming);
+    const tail = ms[ms.length - 1];
+    return (
+      <article className={`entry assistant ${streaming ? "streaming" : ""}`}>
+        <div className="gutter mono">
+          <span className="no">{num}</span>
+          <span className="who">{productName}</span>
+        </div>
+        <div className="body">
+          {ms.map((m, k) => (
+            <div key={k} className="turn">
               {m.thinking ? (
                 <details className="thinking" open={m.streaming && !m.content.length}>
                   <summary className="label">{m.streaming && !m.content.length ? "Reasoning…" : "Reasoning"}</summary>
@@ -513,23 +629,25 @@ function Thread(props: {
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{p.text}</ReactMarkdown>
                   </div>
                 ) : p.type === "tool_call" && p.name !== "update_plan" ? (
-                  <ToolCall key={j} call={p} result={props.results[p.id]} approval={props.approvals[p.id]} decide={props.decide} />
+                  <ToolCall key={j} call={p} result={results[p.id]} approval={approvals[p.id]} decide={decide} />
                 ) : null,
               )}
-              {m.streaming && !m.content.length && !m.thinking && <Working />}
             </div>
-          );
-        })}
-        {props.busy && !props.messages[props.messages.length - 1]?.streaming && (
-          <div className="msg assistant">
-            <Working />
-          </div>
-        )}
-        <div ref={end} />
-      </div>
-    </div>
-  );
-}
+          ))}
+          {busy && !(tail.streaming && tail.content.some((p) => p.type === "text")) && !Object.values(approvals).includes("pending") && <Working />}
+        </div>
+      </article>
+    );
+  },
+  (a, b) => {
+    if (a.no !== b.no || a.role !== b.role || a.busy !== b.busy || a.ms.length !== b.ms.length || a.productName !== b.productName || a.skills !== b.skills) return false;
+    for (let i = 0; i < b.ms.length; i++) if (a.ms[i] !== b.ms[i]) return false;
+    for (const m of b.ms) for (const p of m.content) if (p.type === "tool_call" && (a.results[p.id] !== b.results[p.id] || a.approvals[p.id] !== b.approvals[p.id])) return false;
+    // The working indicator hides while any permit is open.
+    if (b.busy && Object.values(a.approvals).includes("pending") !== Object.values(b.approvals).includes("pending")) return false;
+    return true;
+  },
+);
 
 function Working() {
   return (
@@ -542,6 +660,18 @@ function Working() {
   );
 }
 
+/** Where a tool's data goes. Only traffic that leaves the machine is called out in colour. */
+const custody = (name: string): { label: string; out: boolean } =>
+  name === "fetch_url"
+    ? { label: "outbound", out: true }
+    : name.includes("__")
+      ? { label: "connector", out: false }
+      : name === "run_shell"
+        ? { label: "this machine", out: false }
+        : name === "memory" || name.endsWith("_skill")
+          ? { label: "harness", out: false }
+          : { label: "workspace", out: false };
+
 function ToolCall(props: {
   call: Extract<Part, { type: "tool_call" }>;
   result?: Extract<Part, { type: "tool_result" }>;
@@ -551,6 +681,7 @@ function ToolCall(props: {
   const { call, result, approval } = props;
   const arg = toolArg(call.input);
   const state = approval === "pending" ? "wait" : !result ? "run" : result.isError ? "err" : "ok";
+  const c = custody(call.name);
   return (
     <div className={`tool ${state}`}>
       <details>
@@ -558,9 +689,12 @@ function ToolCall(props: {
           <span className="sq" />
           <span className="tool-name mono">{toolLabel(call.name)}</span>
           {arg && <span className="tool-arg mono">{arg}</span>}
-          <span className="tool-state mono">
-            {approval === "allowed" ? "approved" : approval === "denied" ? "declined" : state === "run" ? "running" : state === "wait" ? "needs approval" : state === "err" ? "error" : "done"}
-          </span>
+          {c.label !== "workspace" && <span className={`custody mono ${c.out ? "out" : ""}`}>{c.label}</span>}
+          {approval === "allowed" || approval === "denied" ? (
+            <span className={`stamp mono ${approval}`}>{approval === "allowed" ? "Approved" : "Declined"}</span>
+          ) : (
+            <span className="tool-state mono">{state === "run" ? "running" : state === "wait" ? "held" : state === "err" ? "error" : "done"}</span>
+          )}
           <Icon.Chevron />
         </summary>
         <div className="tool-body instrument">
@@ -575,12 +709,22 @@ function ToolCall(props: {
         </div>
       </details>
       {approval === "pending" && (
-        <div className="approval">
-          <div className="approval-text">
-            <strong>Allow {toolLabel(call.name)}?</strong>
-            <span className="muted small">Nothing runs until you say so. Every decision is logged.</span>
+        <div className="permit">
+          <div className="permit-text">
+            <span className="label">Permit · held for you</span>
+            <strong>
+              Allow <span className="mono">{toolLabel(call.name)}</span>
+              {arg ? (
+                <>
+                  {" "}
+                  on <span className="mono">{arg}</span>
+                </>
+              ) : null}
+              ?
+            </strong>
+            <span className="muted small">Nothing runs until you decide. Every decision goes in the activity log.</span>
           </div>
-          <div className="approval-actions">
+          <div className="permit-actions">
             <button className="btn ghost" onClick={() => props.decide(call.id, false)}>
               Decline
             </button>
@@ -649,7 +793,7 @@ function Composer(props: {
   };
 
   return (
-    <div className="composer">
+    <div className={`composer corners ${props.busy ? "busy" : ""}`}>
       {!!items.length && (
         <div className="slash-menu" role="listbox">
           {items.map((c, i) => (
@@ -702,6 +846,7 @@ function Composer(props: {
           </select>
         </label>
         <div className="spacer" />
+        <span className="hints mono">{props.busy ? "esc stop" : "/ skills · ⇧↵ new line · ↵ send"}</span>
         {props.busy ? (
           <button className="send stop" onClick={props.onStop} title="Stop (Esc)">
             <Icon.Stop />
@@ -744,6 +889,18 @@ function Rail(props: {
         ))}
         {!props.plan.length && <li className="muted small empty">The assistant shows its plan here for work with several steps.</li>}
       </ol>
+      <div className="label rule-top custody-head">
+        <span>Custody</span>
+        <span>
+          {props.trace.length} call{props.trace.length === 1 ? "" : "s"} · {props.trace.filter((t) => custody(t.name).out).length} left this machine
+        </span>
+      </div>
+      <div className="custody-strip" aria-hidden="true">
+        {props.trace.map((t) => (
+          <span key={t.id} title={`${t.name} ${t.arg}`} className={custody(t.name).out ? "out" : t.ok === false ? "err" : t.ok === undefined ? "run" : ""} />
+        ))}
+        {!props.trace.length && <span className="none" />}
+      </div>
       <div className="label rule-top">Trace</div>
       <div className="trace instrument">
         <div className="trace-mode mono">
