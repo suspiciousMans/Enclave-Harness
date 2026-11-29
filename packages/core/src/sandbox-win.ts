@@ -63,6 +63,8 @@ static class Box {
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetHandleInformation(IntPtr h, uint mask, uint flags);
   [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, uint rev, out IntPtr sd, IntPtr size);
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorSacl(IntPtr sd, out bool present, out IntPtr sacl, out bool defaulted);
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetFileSecurity(string name, uint info, IntPtr sd);
+  [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr h);
   [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern uint SetNamedSecurityInfo(string name, int type, uint info, IntPtr owner, IntPtr group, IntPtr dacl, IntPtr sacl);
 
   // AppContainers run at low integrity, which may not write to the user's normal (medium) files
@@ -102,7 +104,12 @@ static class Box {
           if (r.IdentityReference.Equals(sid) && (r.FileSystemRights & rights) == rights) has = true;
         if (has) continue;
         acl.AddAccessRule(new FileSystemAccessRule(sid, rights, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
-        Directory.SetAccessControl(d.FullName, acl);
+        // SetFileSecurity writes this one folder's DACL without walking its children: Directory.SetAccessControl
+        // would re-propagate inheritance under it, which on a profile or drive root takes minutes.
+        IntPtr sd;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptor(acl.GetSecurityDescriptorSddlForm(AccessControlSections.Access), 1, out sd, IntPtr.Zero)) continue;
+        SetFileSecurity(d.FullName, 4 /* DACL_SECURITY_INFORMATION */, sd);
+        LocalFree(sd);
       } catch (Exception) { }
     }
   }
