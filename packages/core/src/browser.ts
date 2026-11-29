@@ -164,7 +164,12 @@ export class BrowserController {
     this.proc = p;
     const url = await new Promise<string>((resolve, reject) => {
       let err = "";
-      const t = setTimeout(() => reject(new Error(`The browser did not start: ${err.trim().split("\n").slice(-2).join(" ")}`)), 20_000);
+      // A first launch with a fresh profile can be slow on a busy or older machine, so allow 45 s.
+      // If it still has not started, stop it rather than leave a stray browser running.
+      const t = setTimeout(() => {
+        p.kill();
+        reject(new Error(`The browser did not start: ${err.trim().split("\n").slice(-2).join(" ")}`));
+      }, 45_000);
       p.stderr!.on("data", (d) => {
         err += d;
         const m = /DevTools listening on (ws:\/\/\S+)/.exec(err);
