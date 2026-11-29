@@ -200,6 +200,9 @@ static class Box {
     };
     foreach (var kv in defaults) if (!env.ContainsKey(kv.Key) && !string.IsNullOrEmpty(kv.Value)) env[kv.Key] = kv.Value;
     if (temp != null) { env["TEMP"] = temp; env["TMP"] = temp; }
+    // A PSModulePath inherited from PowerShell 7 points Windows PowerShell at modules it cannot load,
+    // so even built-in cmdlets go missing. Without it, Windows PowerShell uses its own module folders.
+    env.Remove("PSModulePath");
     var eb = new StringBuilder();
     foreach (var kv in env) eb.Append(kv.Key).Append('=').Append(kv.Value).Append('\0');
     eb.Append('\0');
