@@ -81,6 +81,7 @@ const COMMANDS: [string, string][] = [
   ["/log", "tool calls in this chat"],
   ["/changes", "files changed in this chat"],
   ["/undo", "put files back as before this chat: /undo [path]"],
+  ["/artifacts", "artifacts in this chat · /artifacts save <id> writes one to the workspace"],
   ["/export", "save this chat as Markdown in the workspace"],
   ["/attach", "attach a file: /attach <path> (or drop a file on the terminal)"],
   ["/new", "new chat"],
@@ -598,6 +599,19 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       case "undo": {
         const done = harness.checkpoints.restore(session.id, rest.join(" ").trim() || undefined);
         notice("Undo", done.length ? done.map((p) => `${ui.ink("■")} ${p} ${ui.mute("put back as before this chat")}`) : [ui.mute("Nothing to undo.")]);
+        return true;
+      }
+      case "artifacts": {
+        if (rest[0] === "save" && rest[1]) {
+          try {
+            notice("Artifact saved", [`${ui.blue("▤")} ${harness.artifacts.saveToWorkspace(session.id, rest[1], harness.workspace)}`]);
+          } catch (e) {
+            notice("Artifact", [ui.red((e as Error).message)]);
+          }
+          return true;
+        }
+        const list = harness.artifacts.list(session.id);
+        notice("Artifacts", list.length ? [...list.map((a) => `${ui.ink("▣")} ${ui.bold(a.title)} ${ui.mute(`${a.type} · v${a.version} · id ${a.id}`)}`), ui.mute("/artifacts save <id> writes one into the workspace's artifacts/ folder")] : [ui.mute("No artifacts in this chat yet.")]);
         return true;
       }
       case "export": {

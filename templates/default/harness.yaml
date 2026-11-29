@@ -78,6 +78,7 @@ tools:
   edit_file: ask
   run_shell: ask
   save_skill: ask
+  artifact: allow
 
 # Shell commands run in the OS sandbox (bubblewrap on Linux, sandbox-exec on macOS): they can change
 # only the workspace, cannot read the home folder, and have no network. auto | required | off.

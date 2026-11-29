@@ -18,3 +18,5 @@ export * from "./policy.js";
 export * from "./sandbox.js";
 export * from "./changes.js";
 export * from "./preview.js";
+export * from "./artifacts.js";
+export * from "./scheduler.js";

@@ -28,6 +28,8 @@ export interface ModelConfig {
   label?: string;
   local?: boolean;
   maxTokens?: number;
+  /** false for models that cannot read images; attached images then go as a note instead. */
+  vision?: boolean;
 }
 
 export interface McpServerConfig {

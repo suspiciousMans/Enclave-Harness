@@ -11,6 +11,10 @@ export interface Session {
   createdAt: string;
   updatedAt: string;
   messages: Message[];
+  /** Kept at the top of the list. */
+  pinned?: boolean;
+  /** Where the chat came from when not typed, e.g. "schedule:<task id>". */
+  source?: string;
 }
 
 export type SessionSummary = Omit<Session, "messages">;
@@ -68,7 +72,7 @@ export class SessionStore {
         }
       })
       .filter((s): s is SessionSummary => !!s)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /** Chats whose title or text contains every word of `q`, newest first, with a snippet around the first hit. */

@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -8,7 +8,9 @@ import {
   type AgentEvent,
   type AuditEntry,
   type Config,
+  type ArtifactSummary,
   type FileChange,
+  type McpServer,
   type ProposedChange,
   type Info,
   type Message,
@@ -19,7 +21,12 @@ import {
 } from "./api";
 import { Icon } from "./icons";
 import { checkForUpdate, type UpdateState } from "./updates";
-import { DiffView, PREVIEWABLE, PreviewContext, PreviewPane } from "./Preview";
+import { ScheduleView } from "./Schedules";
+import { notify, onQuickEntry } from "./desktop";
+
+/** Edit and retry, reachable from any entry in the ledger. */
+const ChatActions = createContext<{ edit: (m: Message) => void; retry: (m: Message) => void; rawBase?: string }>({ edit: () => {}, retry: () => {} });
+import { ArtifactPane, artifactLabel, DiffView, PREVIEWABLE, PreviewContext, PreviewPane } from "./Preview";
 
 /** What a held write or edit would change, by call id; filled from approval events. */
 const proposals = new Map<string, ProposedChange>();
@@ -43,12 +50,13 @@ const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean };
-type View = "chat" | "skills" | "activity" | "memory";
+type View = "chat" | "skills" | "scheduled" | "activity" | "memory";
 type Theme = "system" | "light" | "dark";
 
 const VIEWS: { id: View; label: string }[] = [
   { id: "chat", label: "Chat" },
   { id: "skills", label: "Skills" },
+  { id: "scheduled", label: "Scheduled" },
   { id: "activity", label: "Activity" },
   { id: "memory", label: "Memory" },
 ];
@@ -121,12 +129,25 @@ export default function App() {
   const [railOpen, setRailOpen] = useState(true);
   const [notice, setNotice] = useState("");
   const [draft, setDraft] = useState("");
-  const [previewPath, setPreviewPath] = useState<string>();
+  const [previewPath, setPreviewPathState] = useState<string>();
+  const [artifactId, setArtifactId] = useState<string>();
+  const [artifacts, setArtifacts] = useState<ArtifactSummary[]>([]);
+  const [artRev, setArtRev] = useState(0);
+  // One side pane at a time: a workspace file or an artifact.
+  const setPreviewPath = (p: string | undefined | ((x: string | undefined) => string | undefined)) => {
+    setArtifactId(undefined);
+    setPreviewPathState(p);
+  };
+  const openArtifact = useCallback((id: string) => (setPreviewPathState(undefined), setArtifactId(id)), []);
   const [previewRev, setPreviewRev] = useState(0);
   const [changes, setChanges] = useState<FileChange[]>([]);
   const [follow, setFollowState] = useState(() => store.get("enclave-follow") !== "0");
   const setFollow = (on: boolean) => (setFollowState(on), store.set("enclave-follow", on ? "1" : "0"));
   const [query, setQuery] = useState("");
+  const [editing, setEditing] = useState<{ keep: number; no: number }>();
+  const [renaming, setRenaming] = useState<string>();
+  const [schedKey, setSchedKey] = useState(0);
+  const messagesRef = useRef<ViewMessage[]>([]);
   const [found, setFound] = useState<(SessionSummary & { snippet?: string })[]>();
   const searchBox = useRef<HTMLInputElement>(null);
   const callInputs = useRef(new Map<string, Record<string, unknown>>());
@@ -185,6 +206,19 @@ export default function App() {
     api.changes(id).then(setChanges).catch(() => {});
   }, []);
   currentRef.current = current;
+  messagesRef.current = messages;
+
+  // Scheduled runs finish in the background: refresh the chat list and say so.
+  useEffect(() => {
+    if (status !== "ready") return;
+    return api.events((e) => {
+      refreshSessions();
+      if (e.type === "task_done") {
+        setSchedKey((k) => k + 1);
+        notify(`${e.ok ? "Done" : "Failed"}: ${e.task.name}`, e.summary);
+      }
+    });
+  }, [status, refreshSessions]);
 
   // Chat search: titles and message text, as you type.
   useEffect(() => {
@@ -210,6 +244,29 @@ export default function App() {
     }
   };
 
+  /** Index of the message in the chat, counting the hidden turns the engine keeps. */
+  const indexOf = (m: Message) => messagesRef.current.indexOf(m as ViewMessage);
+  const visibleText = (m: Message) => m.content.filter((p) => p.type === "text" && !p.hidden).map((p) => (p as { text: string }).text).join("\n");
+  const filesOf = (m: Message) => m.content.flatMap((p) => (p.type === "text" && p.files ? p.files : []));
+  const chatActions = {
+    edit: (m: Message) => {
+      const i = indexOf(m);
+      if (i < 0 || busy) return;
+      const no = messagesRef.current.slice(0, i + 1).filter((x) => x.role === "user" && x.content.some((p) => p.type === "text" && !p.hidden)).length;
+      setEditing({ keep: i, no });
+      setDraft(visibleText(m));
+    },
+    retry: async (m: Message) => {
+      const i = indexOf(m);
+      if (i < 0 || busy || !current) return;
+      await api.truncate(current, i).catch(() => {});
+      setMessages((x) => x.slice(0, i));
+      resetRun();
+      sendRef.current(visibleText(m), filesOf(m));
+    },
+    rawBase: info?.rawBase ? api.rawUrl(info.rawBase) : undefined,
+  };
+
   const resetRun = () => {
     setApprovals({});
     setPlan([]);
@@ -225,6 +282,8 @@ export default function App() {
     setCurrent(s.id);
     setMessages(s.messages);
     refreshChanges(s.id);
+    setArtifactId(undefined);
+    api.artifacts(s.id).then(setArtifacts).catch(() => setArtifacts([]));
     if (info?.models.some((m) => m.ref === s.model)) setModel(s.model);
     resetRun();
     // Rebuild the trace from the saved transcript.
@@ -246,6 +305,8 @@ export default function App() {
     setCurrent(undefined);
     setMessages([]);
     setChanges([]);
+    setArtifacts([]);
+    setArtifactId(undefined);
     resetRun();
   };
 
@@ -257,6 +318,13 @@ export default function App() {
     setNotice("");
     try {
       let id = current;
+      if (id && editing) {
+        // Editing an earlier message: drop it and everything after, then send the new text.
+        await api.truncate(id, editing.keep);
+        setMessages((m) => m.slice(0, editing.keep));
+        setEditing(undefined);
+        resetRun();
+      }
       if (!id) {
         const s = await api.createSession(model);
         id = s.id;
@@ -274,6 +342,8 @@ export default function App() {
     }
   };
 
+  const sendRef = useRef(send);
+  sendRef.current = send;
   const alwaysRef = useRef(alwaysAllow);
   alwaysRef.current = alwaysAllow;
 
@@ -347,6 +417,11 @@ export default function App() {
           api.approve(e.id, true).catch(() => {});
         } else setApprovals((a) => ({ ...a, [e.id]: "pending" }));
         break;
+      case "artifact":
+        setArtifacts((list) => [...list.filter((a) => a.id !== e.artifact.id), e.artifact]);
+        setArtRev((n) => n + 1);
+        openArtifact(e.artifact.id);
+        break;
       case "plan":
         setPlan(e.steps);
         break;
@@ -391,11 +466,20 @@ export default function App() {
   }, []);
   const newChatRef = useRef(newChat);
   newChatRef.current = newChat;
+  useEffect(
+    () =>
+      onQuickEntry(() => {
+        newChatRef.current();
+        setTimeout(() => document.querySelector<HTMLTextAreaElement>(".composer-dock textarea")?.focus(), 50);
+      }),
+    [],
+  );
   const exportRef = useRef(exportChat);
   exportRef.current = exportChat;
   const changesRef = useRef(changes);
   changesRef.current = changes;
-  const openPreview = useCallback((p: string) => setPreviewPath(p.replace(/^\.\//, "")), []);
+  const openPreview = useCallback((p: string) => (setArtifactId(undefined), setPreviewPathState(p.replace(/^\.\//, ""))), []);
+  const paneApi = useMemo(() => ({ file: openPreview, artifact: openArtifact }), [openPreview, openArtifact]);
 
   const enabledSkills = useMemo(() => (info?.skills ?? []).filter((s) => s.enabled).map((s) => s.name), [info]);
 
@@ -466,8 +550,8 @@ export default function App() {
       </header>
 
       {view === "chat" && (
-        <PreviewContext.Provider value={openPreview}>
-        <div className={`chat-layout ${previewPath ? "with-preview" : railOpen ? "" : "no-rail"}`} style={{ "--preview-w": `${previewW}px` } as CSSProperties}>
+        <PreviewContext.Provider value={paneApi}>
+        <div className={`chat-layout ${previewPath || artifactId ? "with-preview" : railOpen ? "" : "no-rail"}`} style={{ "--preview-w": `${previewW}px` } as CSSProperties}>
           <aside className="sidebar">
             <button className="btn primary block" onClick={newChat}>
               <Icon.Plus /> New chat
@@ -480,12 +564,37 @@ export default function App() {
             <div className="label">{found ? `${found.length} found` : "Recent chats"}</div>
             <nav className="recents ruled">
               {(found ?? sessions).map((s) => (
-                <div key={s.id} className={`recent ${s.id === current ? "active" : ""}`} onClick={() => openSession(s.id)}>
-                  <span className="title">
-                    {s.title}
+                <div key={s.id} className={`recent ${s.id === current ? "active" : ""} ${s.pinned ? "pinned" : ""}`} onClick={() => renaming !== s.id && openSession(s.id)}>
+                  {s.pinned && <span className="pin-mark" title="Pinned">■</span>}
+                  <span className="title" onDoubleClick={(ev) => (ev.stopPropagation(), setRenaming(s.id))} title="Double-click to rename">
+                    {renaming === s.id ? (
+                      <input
+                        className="rename"
+                        autoFocus
+                        defaultValue={s.title}
+                        onClick={(ev) => ev.stopPropagation()}
+                        onBlur={(ev) => (api.renameSession(s.id, ev.currentTarget.value).then(refreshSessions), setRenaming(undefined))}
+                        onKeyDown={(ev) => {
+                          if (ev.key === "Enter") ev.currentTarget.blur();
+                          if (ev.key === "Escape") setRenaming(undefined);
+                        }}
+                      />
+                    ) : (
+                      s.title
+                    )}
                     {(s as { snippet?: string }).snippet ? <span className="snippet">{(s as { snippet?: string }).snippet}</span> : null}
                   </span>
                   <span className="when mono">{new Date(s.updatedAt).toLocaleDateString([], { month: "short", day: "numeric" })}</span>
+                  <button
+                    className="del"
+                    title={s.pinned ? "Unpin" : "Pin to the top"}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      api.pinSession(s.id, !s.pinned).then(refreshSessions);
+                    }}
+                  >
+                    <Icon.Pin />
+                  </button>
                   <button
                     className="del exp"
                     title="Export as Markdown into the workspace (Ctrl+Shift+E)"
@@ -512,15 +621,23 @@ export default function App() {
               ))}
               {!(found ?? sessions).length && <div className="muted small pad">{found ? "No chats match" : "No chats yet"}</div>}
             </nav>
-            <div className="sidebar-foot mono small muted" title={info.template.description}>
-              {info.template.name}
-            </div>
+            <WorkspaceSwitcher
+              info={info}
+              onSwitch={async (w) => {
+                await api.saveConfig({ workspace: w });
+                newChat();
+                await loadInfo();
+                await refreshSessions();
+              }}
+              onMore={() => setSettingsOpen(true)}
+            />
           </aside>
 
           <main className="main">
             {messages.length === 0 ? (
               <Welcome info={info} model={currentModel?.label ?? model} local={local} onPick={send} onSkill={runSkill} />
             ) : (
+              <ChatActions.Provider value={chatActions}>
               <Thread
                 messages={messages}
                 results={results}
@@ -530,6 +647,7 @@ export default function App() {
                 productName={brand.productName}
                 skills={enabledSkills}
               />
+              </ChatActions.Provider>
             )}
             <div className="composer-dock">
               {notice && <div className="notice">{notice}</div>}
@@ -542,6 +660,8 @@ export default function App() {
                 onStop={() => current && api.stop(current)}
                 draft={draft}
                 clearDraft={() => setDraft("")}
+                editing={editing?.no}
+                cancelEdit={() => (setEditing(undefined), setDraft(""))}
               />
               <div className="dock-foot mono">
                 <span>{info.workspace}</span>
@@ -553,7 +673,20 @@ export default function App() {
             </div>
           </main>
 
-          {previewPath ? (
+          {artifactId && current ? (
+            <>
+              <Resizer width={previewW} setWidth={(w) => (setPreviewW(w), store.set("enclave-preview-w", String(w)))} />
+              <ArtifactPane
+                session={current}
+                id={artifactId}
+                list={artifacts}
+                rev={artRev}
+                onPick={openArtifact}
+                onSaved={(p) => setNotice(`Saved ${p}`)}
+                onClose={() => setArtifactId(undefined)}
+              />
+            </>
+          ) : previewPath ? (
             <>
               <Resizer width={previewW} setWidth={(w) => (setPreviewW(w), store.set("enclave-preview-w", String(w)))} />
               <PreviewPane
@@ -583,6 +716,7 @@ export default function App() {
       {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
       {view === "activity" && <ActivityView currentSession={current} />}
       {view === "memory" && <MemoryView />}
+      {view === "scheduled" && <ScheduleView info={info} refreshKey={schedKey} onOpenChat={openSession} />}
 
       {settingsOpen && (
         <Settings
@@ -715,7 +849,7 @@ function Thread(props: {
     }}>
       <div className="ledger">
         {groups.map((g, i) => (
-          <Entry key={i} no={i + 1} role={g.role} ms={g.ms} busy={props.busy && i === groups.length - 1} results={props.results} approvals={props.approvals} decide={props.decide} productName={props.productName} skills={props.skills} />
+          <Entry key={i} no={i + 1} role={g.role} ms={g.ms} prev={groups[i - 1]?.ms[0]} last={i === groups.length - 1} busy={props.busy && i === groups.length - 1} results={props.results} approvals={props.approvals} decide={props.decide} productName={props.productName} skills={props.skills} />
         ))}
         {waiting && (
           <article className="entry assistant">
@@ -735,6 +869,8 @@ function Thread(props: {
 
 type EntryProps = {
   no: number;
+  prev?: ViewMessage;
+  last: boolean;
   role: "user" | "assistant";
   ms: ViewMessage[];
   busy: boolean;
@@ -747,8 +883,9 @@ type EntryProps = {
 
 /** One numbered record in the ledger. Memoised: while a reply streams, only the entry being written re-renders. */
 const Entry = memo(
-  function Entry({ no, role, ms, busy, results, approvals, decide, productName, skills }: EntryProps) {
+  function Entry({ no, role, ms, prev, last, busy, results, approvals, decide, productName, skills }: EntryProps) {
     const num = String(no).padStart(2, "0");
+    const actions = useContext(ChatActions);
     if (role === "user") {
       const m = ms[0];
       const shown = m.content.filter((p) => p.type === "text" && !p.hidden) as { text: string }[];
@@ -769,11 +906,22 @@ const Entry = memo(
             {rest && <div className="user-text">{rest}</div>}
             {!!files.length && (
               <div className="file-chips">
-                {files.map((f) => (
-                  <span key={f} className="file-chip mono" title={f}>
-                    <Icon.File /> {f.replace(/^attachments\//, "")}
-                  </span>
-                ))}
+                {files.map((f) =>
+                  /\.(png|jpe?g|gif|webp)$/i.test(f) && actions.rawBase ? (
+                    <img key={f} className="thumb" src={`${actions.rawBase}/${f.split("/").map(encodeURIComponent).join("/")}`} alt={f} title={f} />
+                  ) : (
+                    <span key={f} className="file-chip mono" title={f}>
+                      <Icon.File /> {f.replace(/^attachments\//, "")}
+                    </span>
+                  ),
+                )}
+              </div>
+            )}
+            {!busy && (
+              <div className="entry-actions">
+                <button className="copy-btn mono" title="Edit this message and send it again" onClick={() => actions.edit(m)}>
+                  Edit
+                </button>
               </div>
             )}
           </div>
@@ -804,12 +952,19 @@ const Entry = memo(
                       {p.text}
                     </ReactMarkdown>
                   </div>
+                ) : p.type === "tool_call" && p.name === "artifact" ? (
+                  <ArtifactCard key={j} call={p} result={results[p.id]} />
                 ) : p.type === "tool_call" && p.name !== "update_plan" ? (
                   <ToolCall key={j} call={p} result={results[p.id]} approval={approvals[p.id]} decide={decide} />
                 ) : null,
               )}
             </div>
           ))}
+          {!streaming && last && !busy && prev && (
+            <button className="copy-btn mono retry" title="Ask again from your last message" onClick={() => actions.retry(prev)}>
+              <Icon.Reload /> Retry
+            </button>
+          )}
           {!streaming && <CopyButton text={() => ms.flatMap((m) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : ""))).filter(Boolean).join("\n\n")} label="Copy reply" />}
           {busy && !(tail.streaming && tail.content.some((p) => p.type === "text")) && !Object.values(approvals).includes("pending") && <Working />}
         </div>
@@ -817,7 +972,7 @@ const Entry = memo(
     );
   },
   (a, b) => {
-    if (a.no !== b.no || a.role !== b.role || a.busy !== b.busy || a.ms.length !== b.ms.length || a.productName !== b.productName || a.skills !== b.skills) return false;
+    if (a.no !== b.no || a.role !== b.role || a.busy !== b.busy || a.last !== b.last || a.prev !== b.prev || a.ms.length !== b.ms.length || a.productName !== b.productName || a.skills !== b.skills) return false;
     for (let i = 0; i < b.ms.length; i++) if (a.ms[i] !== b.ms[i]) return false;
     for (const m of b.ms) for (const p of m.content) if (p.type === "tool_call" && (a.results[p.id] !== b.results[p.id] || a.approvals[p.id] !== b.approvals[p.id])) return false;
     // The working indicator hides while any permit is open.
@@ -825,6 +980,27 @@ const Entry = memo(
     return true;
   },
 );
+
+/** An artifact in the ledger: a titled card that opens it beside the chat. */
+function ArtifactCard({ call, result }: { call: Extract<Part, { type: "tool_call" }>; result?: Extract<Part, { type: "tool_result" }> }) {
+  const pane = useContext(PreviewContext);
+  const m = result && !result.isError ? /artifact "(.*)" \(id: ([\w-]+), version (\d+)\)/.exec(result.content) : null;
+  const title = m?.[1] ?? String(call.input.title ?? call.input.id ?? "Artifact");
+  const type = String(call.input.type ?? "");
+  if (result?.isError) return <div className="tool err"><div className="art-card mono small">Artifact failed: {result.content.replace(/^Error: /, "")}</div></div>;
+  return (
+    <button className={`art-card ${m ? "" : "pending"}`} disabled={!m} onClick={() => m && pane.artifact(m[2])}>
+      <span className="art-icon">▣</span>
+      <span className="art-text">
+        <strong>{title}</strong>
+        <span className="mono small muted">
+          {m ? `${type ? artifactLabel({ type: type as never, language: call.input.language as string | undefined }) + " · " : ""}version ${m[3]}` : call.input.action === "update" ? "Updating…" : "Making…"}
+        </span>
+      </span>
+      {m && <span className="mono small art-open">Open</span>}
+    </button>
+  );
+}
 
 function CopyButton({ text, label = "Copy" }: { text: () => string; label?: string }) {
   const [done, setDone] = useState(false);
@@ -917,7 +1093,8 @@ function ToolCall(props: {
   const arg = toolArg(call.input);
   const state = approval === "pending" ? "wait" : !result ? "run" : result.isError ? "err" : "ok";
   const c = custody(call.name);
-  const openPreview = useContext(PreviewContext);
+  const pane = useContext(PreviewContext);
+  const openPreview = pane.file;
   const change = proposals.get(call.id);
   const filePath = FILE_TOOLS.has(call.name) && typeof call.input.path === "string" ? call.input.path : undefined;
   return (
@@ -1014,6 +1191,8 @@ function Composer(props: {
   onStop: () => void;
   draft: string;
   clearDraft: () => void;
+  editing?: number;
+  cancelEdit?: () => void;
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<{ name: string; path?: string; error?: string }[]>([]);
@@ -1084,6 +1263,14 @@ function Composer(props: {
         if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
       }}
     >
+      {props.editing !== undefined && (
+        <div className="edit-banner mono small">
+          <span>Editing message {String(props.editing).padStart(2, "0")}. Sending replaces it and everything after it.</span>
+          <button className="link-btn mono" onClick={() => (setText(""), props.cancelEdit?.())}>
+            Cancel
+          </button>
+        </div>
+      )}
       {drag && <div className="drop-hint mono">Drop to attach. Files are copied into the workspace, nothing is uploaded.</div>}
       {!!files.length && (
         <div className="file-chips">
@@ -1587,6 +1774,97 @@ const KEY_FIELDS = [
   { key: "OPENROUTER_API_KEY", label: "OpenRouter" },
 ];
 
+/** Folder name and a quick switch between recent workspaces: each folder is its own project. */
+function WorkspaceSwitcher({ info, onSwitch, onMore }: { info: Info; onSwitch: (w: string) => void; onMore: () => void }) {
+  const [open, setOpen] = useState(false);
+  const name = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+  const recents = (info.recentWorkspaces ?? []).filter((w) => w !== info.workspace);
+  return (
+    <div className="ws-switch">
+      {open && (
+        <div className="ws-menu" onMouseLeave={() => setOpen(false)}>
+          <div className="label">Recent folders</div>
+          {recents.map((w) => (
+            <button key={w} className="ws-item" title={w} onClick={() => (setOpen(false), onSwitch(w))}>
+              <Icon.Folder /> <span>{name(w)}</span>
+              <span className="mono small muted">{w}</span>
+            </button>
+          ))}
+          {!recents.length && <p className="muted small">Folders you open show here.</p>}
+          <button className="ws-item more" onClick={() => (setOpen(false), onMore())}>
+            Choose another folder, edit project notes…
+          </button>
+        </div>
+      )}
+      <button className="ws-current" onClick={() => setOpen((o) => !o)} title={info.workspace}>
+        <Icon.Folder />
+        <span className="grow">
+          <strong>{name(info.workspace)}</strong>
+          <span className="mono small muted">{info.template.name}</span>
+        </span>
+        <Icon.Chevron />
+      </button>
+    </div>
+  );
+}
+
+/** Connectors: MCP servers the user adds on top of the template's. */
+function Connectors(props: { info: Info; mcp: Record<string, McpServer>; setMcp: (m: Record<string, McpServer>) => void }) {
+  const [name, setName] = useState("");
+  const [target, setTarget] = useState("");
+  const [policy, setPolicy] = useState<"ask" | "allow">("ask");
+  const add = () => {
+    const t = target.trim();
+    if (!name.trim() || !t) return;
+    const server: McpServer = /^https?:\/\//.test(t) ? { url: t, policy } : { command: t.split(/\s+/)[0], args: t.split(/\s+/).slice(1), policy };
+    props.setMcp({ ...props.mcp, [name.trim().replace(/[^\w-]/g, "_")]: server });
+    setName("");
+    setTarget("");
+  };
+  const status = new Map((props.info.connectors ?? []).map((c) => [c.name, c]));
+  const names = [...new Set([...(props.info.connectors ?? []).map((c) => c.name), ...Object.keys(props.mcp)])];
+  return (
+    <section>
+      <h3>Connectors</h3>
+      <p className="muted small">Tools from other systems over MCP: a local command (stdio) or an HTTP address. Their tools ask before running unless you allow them. Saved changes reconnect.</p>
+      <div className="ruled tool-list">
+        {names.map((n) => {
+          const c = status.get(n);
+          const mine = !!props.mcp[n];
+          const target = c?.target ?? (props.mcp[n]?.url || [props.mcp[n]?.command, ...(props.mcp[n]?.args ?? [])].join(" "));
+          return (
+            <div key={n} className="tool-row connector">
+              <span className={`sq ${c?.error ? "err" : c ? "ok" : ""}`} />
+              <span className="grow">
+                <span className="mono">{n}</span> <span className="muted small mono">{target}</span>
+                <br />
+                <span className={`small ${c?.error ? "err-text" : "muted"}`}>{c?.error ? `Could not connect: ${c.error}` : c ? `${c.tools} tool${c.tools === 1 ? "" : "s"} · ${c.source === "template" ? "from the template" : "added by you"}` : "Not connected yet: save to connect"}</span>
+              </span>
+              {mine && (
+                <button className="icon-btn" title="Remove" onClick={() => props.setMcp(Object.fromEntries(Object.entries(props.mcp).filter(([k]) => k !== n)))}>
+                  <Icon.Trash />
+                </button>
+              )}
+            </div>
+          );
+        })}
+        {!names.length && <div className="muted small pad">No connectors.</div>}
+      </div>
+      <div className="connector-add">
+        <input className="input" placeholder="Name, e.g. crm" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className="input mono" placeholder="npx -y @acme/mcp-server  or  https://crm.internal/mcp" value={target} onChange={(e) => setTarget(e.target.value)} />
+        <select className="input" value={policy} onChange={(e) => setPolicy(e.target.value as "ask" | "allow")}>
+          <option value="ask">Ask first</option>
+          <option value="allow">Allow</option>
+        </select>
+        <button className="btn ghost" onClick={add}>
+          Add
+        </button>
+      </div>
+    </section>
+  );
+}
+
 /** Shown in Settings when IT manages this machine: what the admin policy locks, read-only. */
 function ManagedPanel({ policy: p }: { policy: NonNullable<Info["policy"]> }) {
   const rows: [string, string | undefined][] = [
@@ -1626,6 +1904,9 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [templates, setTemplates] = useState<{ id: string; name: string; description?: string }[]>([]);
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [workspace, setWorkspace] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [mcp, setMcp] = useState<Record<string, McpServer>>({});
+  const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -1634,14 +1915,18 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setCfg(c);
       setKeys(c.keys ?? {});
       setWorkspace(c.workspace ?? props.info.workspace);
+      setInstructions(c.instructions ?? "");
+      setMcp(c.mcp ?? {});
     });
     api.templates().then(setTemplates);
+    api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
   }, [props.info.workspace]);
 
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp });
+      if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
     } catch (e) {
@@ -1686,7 +1971,26 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
         <section>
           <h3>Workspace folder</h3>
           <p className="muted small">Files and commands are limited to this folder.</p>
-          <input className="input mono" value={workspace} onChange={(e) => setWorkspace(e.target.value)} />
+          <input className="input mono" list="recent-ws" value={workspace} onChange={(e) => setWorkspace(e.target.value)} />
+          <datalist id="recent-ws">
+            {(props.info.recentWorkspaces ?? []).map((w) => (
+              <option key={w} value={w} />
+            ))}
+          </datalist>
+        </section>
+
+        <section>
+          <h3>Your instructions</h3>
+          <p className="muted small">Added to every chat, in every folder. For example: answer in British English, keep replies short, our company is Acme Ltd.</p>
+          <textarea className="input" rows={3} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="How you want the assistant to work" />
+        </section>
+
+        <section>
+          <h3>Project notes</h3>
+          <p className="muted small">
+            Context for this folder only, kept in <span className="mono">ENCLAVE.md</span> in the workspace: what the project is, people, terms, where things are.
+          </p>
+          <textarea className="input mono" rows={5} value={notes ?? ""} disabled={notes === undefined || workspace !== props.info.workspace} onChange={(e) => setNotes(e.target.value)} placeholder={"# Project\nWhat this folder is for, who it is for, and anything the assistant should know."} />
         </section>
 
         <section>
@@ -1710,6 +2014,8 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
             </label>
           ))}
         </section>
+
+        <Connectors info={props.info} mcp={mcp} setMcp={setMcp} />
 
         <section>
           <h3>Tools</h3>

@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import { createSkill, deleteSkill } from "./skills.js";
 import { listTemplates, loadTemplate } from "./template.js";
 import { sandboxKind } from "./sandbox.js";
+import { Scheduler, TaskStore, describeSchedule, type ScheduledTask } from "./scheduler.js";
 import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
 import type { AgentEvent } from "./types.js";
 
@@ -25,6 +26,8 @@ export interface ServerOptions {
   template?: string;
   workspace?: string;
   dataDir?: string;
+  /** Leave scheduled tasks off (tests, or a second engine on the same data folder). */
+  noScheduler?: boolean;
 }
 
 /**
@@ -49,10 +52,57 @@ export async function startServer(opts: ServerOptions) {
       keys: cfg.keys,
       dataDir: base,
       disabledSkills: cfg.disabledSkills,
+      instructions: cfg.instructions,
+      mcp: cfg.mcp,
     });
     return harness;
   };
   await loadHarness(opts.template ?? cfg.defaultTemplate ?? "default");
+
+  // Background events for the app (scheduled runs starting and finishing), over one SSE stream.
+  const listeners = new Set<http.ServerResponse>();
+  const broadcast = (e: unknown) => {
+    for (const r of listeners) r.write(`data: ${JSON.stringify(e)}\n\n`);
+  };
+
+  const tasks = new TaskStore(path.join(base, "schedules.json"));
+  const runTask = async (t: ScheduledTask) => {
+    const h = harness!;
+    const s = store.create(h.template.id, t.model ?? info().defaultModel, `⏱ ${t.name}`);
+    s.source = `schedule:${t.id}`;
+    s.messages.push(h.userMessage(t.prompt));
+    store.save(s);
+    broadcast({ type: "task_started", task: { id: t.id, name: t.name }, session: s.id });
+    const ac = new AbortController();
+    running.set(s.id, ac);
+    let error = "";
+    try {
+      await h.run(s.messages, {
+        model: s.model,
+        signal: ac.signal,
+        sessionId: s.id,
+        emit: (e) => {
+          if (e.type === "message") store.save(s);
+          if (e.type === "error") error = e.error;
+        },
+        // Nobody is there to ask: only tools the task allows may run without approval.
+        approve: async (call) => !!t.allowTools?.includes(call.name),
+      });
+    } catch (e) {
+      error = (e as Error).message;
+    } finally {
+      running.delete(s.id);
+      store.save(s);
+    }
+    const last = [...s.messages].reverse().find((m) => m.role === "assistant" && m.content.some((p) => p.type === "text" && p.text.trim()));
+    const text = last?.content.map((p) => (p.type === "text" ? p.text : "")).join(" ").replace(/\s+/g, " ").trim() ?? "";
+    const r = { session: s.id, ok: !error, summary: (error || text || "Finished with no reply.").slice(0, 280) };
+    broadcast({ type: "task_done", task: { id: t.id, name: t.name }, ...r });
+    return r;
+  };
+  const scheduler = new Scheduler(tasks, runTask);
+  if (!opts.noScheduler) scheduler.start();
+  const taskView = (t: ScheduledTask) => ({ ...t, when: describeSchedule(t.schedule) });
 
   const pendingApprovals = new Map<string, (ok: boolean) => void>();
   const running = new Map<string, AbortController>();
@@ -70,6 +120,16 @@ export async function startServer(opts: ServerOptions) {
       workspace: h.workspace,
       platform: process.platform,
       policy: policySummary(policy),
+      connectors: Object.entries(h.template.mcp).map(([name, c]) => ({
+        name,
+        source: cfg.mcp?.[name] ? "user" : "template",
+        target: c.url ?? [c.command, ...(c.args ?? [])].join(" "),
+        tools: [...h.tools.keys()].filter((k) => k.startsWith(name.replace(/[^a-zA-Z0-9_-]/g, "_") + "__")).length,
+        error: h.mcpErrors[name],
+      })),
+      recentWorkspaces: cfg.recentWorkspaces ?? [],
+      rawBase: `/raw/${previewToken}`,
+      scheduler: !opts.noScheduler,
       sandbox: { ...h.sandbox, kind: sandboxKind() ?? null },
     };
   };
@@ -89,6 +149,22 @@ export async function startServer(opts: ServerOptions) {
     }
   };
 
+  // An artifact version as a page of its own. The CSP keeps it offline: inline code runs, nothing loads from the network.
+  const serveArtifact = (url: URL, res: http.ServerResponse) => {
+    const [, , tok, session, id, v] = url.pathname.split("/");
+    if (tok !== previewToken) return send(res, 401, { error: "unauthorized" });
+    const art = harness!.artifacts.get(session, id);
+    const ver = art?.versions[(Number(v) || art.versions.length) - 1];
+    if (!art || !ver) return send(res, 404, { error: "not found" });
+    const type = art.type === "html" ? "text/html; charset=utf-8" : art.type === "svg" ? "image/svg+xml" : "text/plain; charset=utf-8";
+    res.writeHead(200, {
+      "content-type": type,
+      "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:",
+    });
+    res.end(ver.content);
+  };
+
   const server = http.createServer(async (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Headers", "authorization, content-type");
@@ -98,6 +174,7 @@ export async function startServer(opts: ServerOptions) {
     // Workspace files for the preview pane: /raw/<preview token>/<path>. The token only opens this
     // route, so a previewed web page cannot use it to call the API; relative links keep working.
     if (url.pathname.startsWith("/raw/")) return serveRaw(url, res);
+    if (url.pathname.startsWith("/art/")) return serveArtifact(url, res);
     // <img> tags cannot send headers, so the logo also accepts the token as ?t=.
     const authed = req.headers.authorization === `Bearer ${opts.token}` || (url.pathname === "/api/logo" && url.searchParams.get("t") === opts.token);
     if (opts.token && !authed) return send(res, 401, { error: "unauthorized" });
@@ -105,7 +182,7 @@ export async function startServer(opts: ServerOptions) {
     const parts = url.pathname.split("/").filter(Boolean); // ["api", ...]
     try {
       if (parts[0] !== "api") return send(res, 404, { error: "not found" });
-      const [, a, b, c] = parts;
+      const [, a, b, c, d, e2] = parts;
 
       if (a === "health") return send(res, 200, { ok: true });
       if (a === "info" && req.method === "GET") return send(res, 200, info());
@@ -139,6 +216,7 @@ export async function startServer(opts: ServerOptions) {
           else if (!v.startsWith("…")) keys[k] = v;
         }
         cfg = { ...cfg, ...next, keys };
+        if (next.workspace) cfg.recentWorkspaces = [next.workspace, ...(cfg.recentWorkspaces ?? []).filter((w) => w !== next.workspace)].slice(0, 8);
         writeConfig(cfg, base);
         await loadHarness(harness!.template.id);
         return send(res, 200, { ok: true });
@@ -214,6 +292,49 @@ export async function startServer(opts: ServerOptions) {
         spawn(cmd, args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
         return send(res, 200, { ok: true });
       }
+      if (a === "notes") {
+        // The workspace's ENCLAVE.md: instructions and context for every chat in this folder.
+        const f = path.join(harness!.workspace, "ENCLAVE.md");
+        if (req.method === "GET") return send(res, 200, { text: fs.existsSync(f) ? fs.readFileSync(f, "utf8") : "", file: f });
+        if (req.method === "PUT") {
+          const { text } = await body(req);
+          if (String(text ?? "").trim()) fs.writeFileSync(f, String(text));
+          else fs.rmSync(f, { force: true });
+          return send(res, 200, { ok: true });
+        }
+      }
+      if (a === "events" && req.method === "GET") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+        res.write(": connected\n\n");
+        listeners.add(res);
+        const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
+        req.on("close", () => (clearInterval(ping), listeners.delete(res)));
+        return;
+      }
+      if (a === "schedules") {
+        if (!b && req.method === "GET") return send(res, 200, tasks.list().map(taskView));
+        if (!b && req.method === "POST") return send(res, 200, taskView(tasks.add(await body(req))));
+        if (!b && req.method === "PUT") {
+          // Check a schedule as it is typed: its description and the next three times.
+          const { schedule } = await body(req);
+          try {
+            const { nextRun } = await import("./scheduler.js");
+            const times: string[] = [];
+            let d = new Date();
+            for (let i = 0; i < 3; i++) (d = nextRun(schedule, d, i ? d : undefined)), times.push(d.toISOString());
+            return send(res, 200, { ok: true, when: describeSchedule(schedule), next: times });
+          } catch (e) {
+            return send(res, 200, { ok: false, error: (e as Error).message });
+          }
+        }
+        if (b && !c && req.method === "PUT") return send(res, 200, taskView(tasks.update(b, await body(req))));
+        if (b && !c && req.method === "DELETE") return tasks.remove(b), send(res, 200, { ok: true });
+        if (b && c === "run" && req.method === "POST") {
+          if (!tasks.get(b)) return send(res, 404, { error: "task not found" });
+          scheduler.runNow(b).catch(() => {});
+          return send(res, 202, { ok: true });
+        }
+      }
       if (a === "search" && req.method === "GET") return send(res, 200, store.search(url.searchParams.get("q") ?? ""));
 
       if (a === "files" && req.method === "POST") {
@@ -253,6 +374,16 @@ export async function startServer(opts: ServerOptions) {
         if (!s) return send(res, 404, { error: "session not found" });
         if (!c && req.method === "GET") return send(res, 200, s);
         if (!c && req.method === "DELETE") return store.delete(s.id), send(res, 200, { ok: true });
+        if (c === "artifacts") {
+          if (!d && req.method === "GET") return send(res, 200, harness!.artifacts.list(s.id));
+          const art = d ? harness!.artifacts.get(s.id, d) : undefined;
+          if (!art) return send(res, 404, { error: "artifact not found" });
+          if (!e2 && req.method === "GET") return send(res, 200, { ...art, raw: `/art/${previewToken}/${s.id}/${art.id}` });
+          if (e2 === "save" && req.method === "POST") {
+            const { version } = await body(req);
+            return send(res, 200, { path: harness!.artifacts.saveToWorkspace(s.id, art.id, harness!.workspace, Number(version) || undefined) });
+          }
+        }
         if (c === "changes" && req.method === "GET") {
           const rel = url.searchParams.get("path");
           if (!rel) return send(res, 200, harness!.checkpoints.list(s.id));
@@ -278,8 +409,19 @@ export async function startServer(opts: ServerOptions) {
           return send(res, 200, { path: rel });
         }
         if (!c && req.method === "PUT") {
-          const { title } = await body(req);
-          if (typeof title === "string") s.title = title;
+          const { title, pinned } = await body(req);
+          if (typeof title === "string" && title.trim()) s.title = title.trim().slice(0, 120);
+          if (typeof pinned === "boolean") s.pinned = pinned;
+          store.save(s);
+          return send(res, 200, s);
+        }
+        if (c === "truncate" && req.method === "POST") {
+          // Edit or retry: drop everything from message `keep` on, then the app sends again.
+          if (running.has(s.id)) return send(res, 409, { error: "already running" });
+          const { keep } = await body(req);
+          const n = Number(keep);
+          if (!Number.isInteger(n) || n < 0 || n > s.messages.length) return send(res, 400, { error: "bad keep" });
+          s.messages = s.messages.slice(0, n);
           store.save(s);
           return send(res, 200, s);
         }
@@ -341,6 +483,8 @@ export async function startServer(opts: ServerOptions) {
   return {
     port,
     close: async () => {
+      scheduler.stop();
+      for (const r of listeners) r.end();
       await harness?.close();
       await new Promise((r) => server.close(r));
     },

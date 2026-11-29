@@ -118,11 +118,14 @@ function toOpenAI(system: string, messages: Message[]): unknown[] {
       out.push({ role: "assistant", content: text || null, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) });
     } else {
       const texts: string[] = [];
+      const images: string[] = [];
       for (const p of m.content) {
         if (p.type === "tool_result") out.push({ role: "tool", tool_call_id: p.id, content: p.content });
         else if (p.type === "text") texts.push(p.text);
+        else if (p.type === "image" && p.data) images.push(`data:${p.mediaType};base64,${p.data}`);
       }
-      if (texts.length) out.push({ role: "user", content: texts.join("\n") });
+      if (images.length) out.push({ role: "user", content: [{ type: "text", text: texts.join("\n") }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))] });
+      else if (texts.length) out.push({ role: "user", content: texts.join("\n") });
     }
   }
   return out;

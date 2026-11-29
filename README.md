@@ -115,6 +115,28 @@ Attachments are copied into `attachments/` in the workspace; nothing is uploaded
 - **Undo:** before a chat first changes a file, the original is kept. Put one file or all of them back from the rail, the preview pane, or `/undo` in the TUI (`/changes` lists them). Shell commands are not tracked.
 - **Search chats** (Ctrl/Cmd+K), **copy** buttons on replies and code blocks, and **export** of a chat as Markdown into `exports/` (Ctrl/Cmd+Shift+E, or `/export` in the TUI).
 
+## Artifacts
+
+When the assistant makes something for you to look at rather than a workspace file (a page, a chart, a diagram, a document, a snippet, a table), it opens as an artifact beside the chat. Every change is a new version you can step back through, see as source, copy, or save into the workspace under `artifacts/`. Pages run with no network access. In the terminal: `/artifacts` and `/artifacts save <id>`.
+
+## Scheduled tasks
+
+A prompt that runs on its own at set times, with each run saved as a chat (and a desktop notification when it finishes). Schedules read like speech: `every 30m`, `hourly`, `daily 09:00`, `weekdays 8:30`, `weekly mon 9am`, `monthly 1 09:00`, or a cron line. Tools that normally ask first are declined unless the task lists them. Tasks run while the desktop app (it stays in the tray) or `enclave serve` is running; a run missed while it was off happens once at the next start.
+
+```
+enclave schedule add "Morning brief" --every "weekdays 8:30" --prompt "Summarize new files in inbox/" --allow write_file
+enclave schedule            # list
+enclave schedule disable <id>
+```
+
+## Everyday conveniences
+
+- Edit an earlier message or retry the last answer; the chat continues from there.
+- Paste or drop images (for models that can see them).
+- Pin and rename chats; switch between recent workspace folders from the sidebar.
+- Settings: your own instructions for every chat, project notes (`ENCLAVE.md` in the workspace), and connectors (MCP servers) with their status.
+- Desktop: tray icon, closing hides to the tray, and Cmd/Ctrl+Shift+Space opens a new chat from anywhere.
+
 ## Search by meaning
 
 `search_documents` (and `enclave search "<question>"`) searches every document and text file in the workspace and returns the best passages with file and page. It ranks by matching words (BM25) and, when an embedding model is available, by meaning, fusing both. The index is kept in the app data folder and only re-reads files that changed (`enclave index` builds it up front).

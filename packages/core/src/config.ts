@@ -12,6 +12,12 @@ export interface UserConfig {
   /** Skills switched off by name. */
   disabledSkills?: string[];
   theme?: "system" | "light" | "dark";
+  /** Standing instructions added to every chat ("answer in British English", "be brief"). */
+  instructions?: string;
+  /** Connectors (MCP servers) the user added, by name. */
+  mcp?: Record<string, import("./template.js").McpServerConfig>;
+  /** Workspaces opened recently, newest first. */
+  recentWorkspaces?: string[];
 }
 
 export function readConfig(base = appDataDir()): UserConfig {

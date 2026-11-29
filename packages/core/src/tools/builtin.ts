@@ -11,6 +11,8 @@ export interface ToolContext {
   sandbox?: SandboxSettings;
   /** The app's data folder, hidden from sandboxed commands. */
   dataDir?: string;
+  /** The chat this call belongs to, for tools that keep per-chat state (artifacts). */
+  sessionId?: string;
   signal?: AbortSignal;
   emit?: (e: AgentEvent) => void;
 }

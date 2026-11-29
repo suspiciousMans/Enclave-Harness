@@ -1,11 +1,11 @@
 import { createContext, memo, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { api, type DiffLine, type FileChange, type Preview } from "./api";
+import { api, type Artifact, type ArtifactSummary, type DiffLine, type FileChange, type Preview } from "./api";
 import { Icon } from "./icons";
 
-/** Lets any tool card open a file in the preview pane without threading a prop through the ledger. */
-export const PreviewContext = createContext<(path: string) => void>(() => {});
+/** Lets any tool card open a file or an artifact in the side pane without threading props through the ledger. */
+export const PreviewContext = createContext<{ file: (path: string) => void; artifact: (id: string) => void }>({ file: () => {}, artifact: () => {} });
 
 export const PREVIEWABLE = /\.(html?|svg|png|jpe?g|gif|webp|pdf|docx|pptx|xlsx|odt|ods|odp|csv|tsv|md|markdown|txt|json|ya?ml|css|js|ts|tsx|py)$/i;
 
@@ -294,4 +294,147 @@ export function DiffView({ lines, max }: { lines?: DiffLine[]; max?: number }) {
       {max && lines.length > max && <div className="gap">⋯ {lines.length - max} more lines</div>}
     </pre>
   );
+}
+
+const ART_LABEL: Record<string, string> = { html: "Page", svg: "Diagram", markdown: "Document", code: "Code", csv: "Table" };
+export const artifactLabel = (a: Pick<ArtifactSummary, "type" | "language">) => (a.type === "code" && a.language ? a.language : ART_LABEL[a.type] ?? a.type);
+
+/** The artifact pane: the latest version as it is made, earlier versions one click back. */
+export function ArtifactPane(props: {
+  session: string;
+  id: string;
+  list: ArtifactSummary[];
+  rev: number;
+  onPick: (id: string) => void;
+  onSaved: (path: string) => void;
+  onClose: () => void;
+}) {
+  const [art, setArt] = useState<Artifact>();
+  const [v, setV] = useState(0); // 0 = follow the latest
+  const [showSource, setShowSource] = useState(false);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.artifact(props.session, props.id).then((a) => live && setArt(a)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [props.session, props.id, props.rev]);
+  useEffect(() => (setV(0), setShowSource(false)), [props.id]);
+  if (!art) return <aside className="preview"><p className="muted small pad mono">Loading…</p></aside>;
+  const n = art.versions.length;
+  const cur = v || n;
+  const content = art.versions[cur - 1].content;
+  const rendered = art.type === "html" || art.type === "svg" || art.type === "markdown" || art.type === "csv";
+  return (
+    <aside className="preview artifact-pane" aria-label="Artifact">
+      <div className="preview-head">
+        <span className="label">Artifact · {artifactLabel(art)}</span>
+        <div className="spacer" />
+        <button className="icon-btn" title="Close" onClick={props.onClose}>
+          <Icon.X />
+        </button>
+      </div>
+      {props.list.length > 1 && (
+        <nav className="preview-tabs mono">
+          {props.list.map((a) => (
+            <button key={a.id} className={a.id === props.id ? "on" : ""} title={a.title} onClick={() => props.onPick(a.id)}>
+              <span className="st">▣</span>
+              {a.title}
+            </button>
+          ))}
+        </nav>
+      )}
+      <div className="preview-bar">
+        <strong className="art-title path">{art.title}</strong>
+        <div className="versions mono small">
+          <button className="icon-btn" disabled={cur <= 1} title="Earlier version" onClick={() => setV(cur - 1)}>
+            ‹
+          </button>
+          <span>
+            v{cur} of {n}
+          </span>
+          <button className="icon-btn" disabled={cur >= n} title="Later version" onClick={() => setV(cur + 1 >= n ? 0 : cur + 1)}>
+            ›
+          </button>
+        </div>
+        {rendered && (
+          <div className="seg small">
+            <button className={!showSource ? "on" : ""} onClick={() => setShowSource(false)}>
+              Preview
+            </button>
+            <button className={showSource ? "on" : ""} onClick={() => setShowSource(true)}>
+              Source
+            </button>
+          </div>
+        )}
+        <button
+          className="icon-btn"
+          title="Copy"
+          onClick={async () => {
+            await navigator.clipboard.writeText(content).catch(() => {});
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1200);
+          }}
+        >
+          {copied ? <Icon.Check /> : <Icon.Copy />}
+        </button>
+        <button className="icon-btn" title="Save to the workspace (artifacts/)" onClick={() => api.saveArtifact(props.session, art.id, cur).then((r) => props.onSaved(r.path))}>
+          <Icon.Download />
+        </button>
+        <button className="icon-btn" title="Save and open in its app" onClick={() => api.saveArtifact(props.session, art.id, cur).then((r) => api.open(r.path))}>
+          <Icon.External />
+        </button>
+      </div>
+      <div className={`preview-body kind-${showSource || !rendered ? "code" : art.type === "html" ? "web" : art.type}`}>
+        {showSource || !rendered ? (
+          <pre className="code-view mono">
+            {content.split("\n").map((l, i) => (
+              <div key={i}>
+                <span className="ln">{i + 1}</span>
+                {l || " "}
+              </div>
+            ))}
+          </pre>
+        ) : art.type === "html" ? (
+          <div className="device device-full">
+            <iframe key={cur} title={art.title} src={`${api.rawUrl(art.raw)}/${cur}`} sandbox="allow-scripts allow-forms allow-modals" />
+          </div>
+        ) : art.type === "svg" ? (
+          <div className="image-stage">
+            <img src={`${api.rawUrl(art.raw)}/${cur}`} alt={art.title} />
+          </div>
+        ) : art.type === "csv" ? (
+          <CsvTable text={content} />
+        ) : (
+          <div className="paper md">
+            <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+}
+
+function CsvTable({ text }: { text: string }) {
+  const rows = useMemo(() => {
+    const out: string[][] = [];
+    let row: string[] = [];
+    let cell = "";
+    let q = false;
+    for (let i = 0; i < text.length && out.length < 1000; i++) {
+      const ch = text[i];
+      if (q) {
+        if (ch === '"' && text[i + 1] === '"') (cell += '"'), i++;
+        else if (ch === '"') q = false;
+        else cell += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === ",") row.push(cell), (cell = "");
+      else if (ch === "\n") row.push(cell), out.push(row), (row = []), (cell = "");
+      else if (ch !== "\r") cell += ch;
+    }
+    if (cell || row.length) row.push(cell), out.push(row);
+    return out;
+  }, [text]);
+  return <Sheets sheets={[{ name: "Table", rows, truncated: false }]} />;
 }

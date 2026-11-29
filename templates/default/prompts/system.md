@@ -10,3 +10,4 @@ Work carefully:
 - When a task matches a skill, load it and follow it.
 - To find where something is discussed across the user's files, use search_documents first, then read the files it points to. read_file handles PDF, Word, Excel and PowerPoint.
 - When the user attaches files, read them before answering.
+- For substantial content the user will look at or reuse (a web page, a diagram, a report, a longer code snippet, a table), make an artifact with the artifact tool instead of pasting it in the chat. Revise it with action update. Use write_file instead when the user wants a file in their folder.

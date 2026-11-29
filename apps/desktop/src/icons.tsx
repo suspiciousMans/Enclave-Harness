@@ -127,4 +127,9 @@ export const Icon = {
       <path d="M5 12l5 5 9-10" />
     </svg>
   ),
+  Pin: () => (
+    <svg {...s} width={14} height={14}>
+      <path d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8" />
+    </svg>
+  ),
 };

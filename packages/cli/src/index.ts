@@ -29,6 +29,8 @@ import {
   templateAllowed,
   auditRange,
   auditCsv,
+  TaskStore,
+  describeSchedule,
 } from "@enclave/core";
 
 const VERSION = "0.1.0";
@@ -110,6 +112,8 @@ ${ui.label("usage")}
   enclave log [-n 50] [--json]        Audit log of every tool call
   enclave log --export <file>         Export it as .jsonl or .csv (--since/--until YYYY-MM-DD)
   enclave policy                      Show the admin policy on this machine
+  enclave schedule                    Scheduled tasks · add "<name>" --every "daily 09:00" --prompt "…"
+              [--allow write_file]     Tools that may run unattended · remove|enable|disable <id>
   enclave read <file>                 Print the text of a PDF, Word, Excel or PowerPoint file
   enclave search "<question>"         Search the workspace's documents by meaning and words
   enclave index                       Build or refresh the workspace search index
@@ -202,6 +206,27 @@ async function main() {
       row("audit export", sum.auditExport);
       return;
     }
+    case "schedule":
+    case "schedules": {
+      const store = new TaskStore(path.join(appDataDir(), "schedules.json"));
+      const [, sub, ...rest] = positional;
+      if (sub === "add") {
+        const name = rest.join(" ") || str("name");
+        const t = store.add({ name: name ?? "", prompt: str("prompt") ?? "", schedule: str("every") ?? str("at") ?? "", allowTools: str("allow")?.split(",").filter(Boolean) });
+        return console.log(`${green("Scheduled")} ${bold(t.name)} ${mute(`(${t.id})`)} ${describeSchedule(t.schedule)} · next ${new Date(t.nextRun!).toLocaleString()}\n${mute("Runs while the desktop app or `enclave serve` is running.")}`);
+      }
+      if (sub === "remove" || sub === "rm") return store.remove(rest[0]), console.log(`Removed ${rest[0]}`);
+      if (sub === "enable" || sub === "disable") return store.update(rest[0], { enabled: sub === "enable" }), console.log(`${rest[0]} ${sub === "enable" ? green("on") : mute("off")}`);
+      console.log(ui.rule(bold("Scheduled tasks")));
+      const list = store.list();
+      if (!list.length) console.log(mute(' None yet. enclave schedule add "Morning brief" --every "weekdays 08:30" --prompt "Summarize new files in inbox/"'));
+      for (const t of list)
+        console.log(
+          ` ${t.enabled ? ui.ink("■") : mute("□")} ${ui.pad(bold(t.name), 28)} ${ui.pad(describeSchedule(t.schedule), 26)} ${mute(t.enabled && t.nextRun ? `next ${new Date(t.nextRun).toLocaleString()}` : "off")}  ${mute(t.id)}` +
+            (t.lastRun ? `\n   ${t.lastRun.ok ? mute("last ok") : red("last failed")} ${mute(new Date(t.lastRun.at).toLocaleString())} ${mute(short(t.lastRun.summary, 60))}` : ""),
+        );
+      return;
+    }
     case "sessions": {
       for (const s of new SessionStore(sessionsDir()).list()) console.log(`${dim(s.id)}  ${s.title}  ${dim(s.model)}`);
       return;
@@ -214,6 +239,8 @@ async function main() {
     workspace: str("workspace") ?? cfg.workspace,
     keys: cfg.keys,
     disabledSkills: cfg.disabledSkills,
+    instructions: cfg.instructions,
+    mcp: cfg.mcp,
   });
   for (const [name, err] of Object.entries(harness.mcpErrors)) console.error(red(`MCP ${name} failed: ${err}`));
 

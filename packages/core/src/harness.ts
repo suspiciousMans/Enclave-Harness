@@ -9,11 +9,14 @@ import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skill
 import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
+import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
 import { stricterMode, type SandboxSettings } from "./sandbox.js";
 import { applyPolicy, auditExporter, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
-import type { HarnessTemplate, ModelConfig, ToolPolicy } from "./template.js";
+import type { HarnessTemplate, McpServerConfig, ModelConfig, ToolPolicy } from "./template.js";
 import type { AgentEvent, Message, Part, Provider, StopReason } from "./types.js";
+
+const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 
 export type ApprovalHandler = (call: { id: string; name: string; input: Record<string, unknown> }) => Promise<boolean>;
 
@@ -26,6 +29,10 @@ export interface HarnessOptions {
   dataDir?: string;
   /** Skill names the user switched off. */
   disabledSkills?: string[];
+  /** The user's own standing instructions, added to every chat. */
+  instructions?: string;
+  /** Connectors the user added in Settings, on top of the template's. The admin policy still applies. */
+  mcp?: Record<string, McpServerConfig>;
   /** The admin policy. Left out, the machine's policy file is read; null runs without one (tests). */
   policy?: LoadedPolicy | null;
 }
@@ -45,9 +52,12 @@ export class Harness {
   readonly audit: AuditLog;
   /** Originals of files the assistant changed, per chat, for undo. */
   readonly checkpoints: Checkpoints;
+  /** Artifacts per chat, with every version. */
+  readonly artifacts: ArtifactStore;
   private disabledSkills: string[];
   private mcp = new McpManager();
   readonly template: HarnessTemplate;
+  readonly instructions?: string;
   /** The admin policy in force, if any. */
   readonly policy?: LoadedPolicy;
 
@@ -59,7 +69,9 @@ export class Harness {
       throw new Error(`Your organisation's policy does not allow the workspace ${this.workspace}. Allowed: ${this.policy!.workspaceRoots!.join(", ")}`);
     this.dataDir = opts.dataDir ?? appDataDir();
     this.disabledSkills = opts.disabledSkills ?? [];
+    this.instructions = opts.instructions?.trim() || undefined;
     this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
+    this.artifacts = new ArtifactStore(path.join(this.dataDir, "artifacts"));
     this.checkpoints = new Checkpoints(path.join(this.dataDir, "checkpoints"));
     this.audit = new AuditLog(path.join(this.dataDir, "audit"), auditExporter(this.policy, this.dataDir));
     this.reloadSkills();
@@ -199,6 +211,41 @@ export class Harness {
       },
       {
         spec: {
+          name: "artifact",
+          description:
+            "Make or revise an artifact: a self-contained piece of work shown beside the chat, such as a web page or small app (html, with inline CSS and JS and no external URLs), a diagram or chart (svg), a document or report (markdown), a code snippet (code), or a table (csv). Use it for substantial content the reader will look at, reuse or download; keep short answers in the chat. To revise, use action update with the same id: either the whole new content, or old_string and new_string for one exact replacement. Each update keeps the earlier versions.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["create", "update"] },
+              id: { type: "string", description: "For update: the id returned by create" },
+              title: { type: "string" },
+              type: { type: "string", enum: ARTIFACT_TYPES },
+              language: { type: "string", description: "For code: the language, e.g. python" },
+              content: { type: "string" },
+              old_string: { type: "string" },
+              new_string: { type: "string" },
+            },
+            required: ["action"],
+            additionalProperties: false,
+          },
+        },
+        run: async (input, ctx) => {
+          const session = ctx.sessionId ?? "scratch";
+          const a =
+            input.action === "update"
+              ? this.artifacts.update(session, String(input.id ?? ""), input as { content?: string; old_string?: string; new_string?: string; title?: string })
+              : (() => {
+                  if (!input.title || typeof input.content !== "string") throw new Error("create needs title, type and content");
+                  const type = (ARTIFACT_TYPES.includes(input.type as ArtifactType) ? input.type : "markdown") as ArtifactType;
+                  return this.artifacts.create(session, { title: String(input.title), type, content: input.content, language: input.language as string | undefined });
+                })();
+          ctx.emit?.({ type: "artifact", artifact: summary(a) });
+          return `${input.action === "update" ? "Updated" : "Created"} artifact "${a.title}" (id: ${a.id}, version ${a.versions.length}). It is shown to the user beside the chat.`;
+        },
+      },
+      {
+        spec: {
           name: "memory",
           description:
             "Save, remove or list short facts to remember across chats (preferences, names, recurring details). Never store secrets.",
@@ -236,13 +283,21 @@ export class Harness {
         skill: cmd.skill.name,
         text: `The user ran the /${cmd.skill.name} skill. Follow these instructions:\n\n${skillInstructions(cmd.skill)}`,
       });
+    const images = files.filter((f) => IMAGE_TYPES[path.extname(f).toLowerCase()]);
+    const docs = files.filter((f) => !images.includes(f));
     if (files.length)
       content.push({
         type: "text",
         hidden: true,
         files,
-        text: `The user attached ${files.length === 1 ? "this file" : "these files"} to the message. Read ${files.length === 1 ? "it" : "them"} with read_file before answering:\n${files.map((f) => `- ${f}`).join("\n")}`,
+        text: [
+          docs.length ? `The user attached ${docs.length === 1 ? "this file" : "these files"} to the message. Read ${docs.length === 1 ? "it" : "them"} with read_file before answering:\n${docs.map((f) => `- ${f}`).join("\n")}` : "",
+          images.length ? `The user attached ${images.length === 1 ? "an image" : `${images.length} images`}, included below: ${images.join(", ")}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
       });
+    for (const f of images) content.push({ type: "image", path: f, mediaType: IMAGE_TYPES[path.extname(f).toLowerCase()] });
     content.push({ type: "text", text: cmd && !cmd.request ? `${text}\n\n(No extra details given. Use sensible defaults and ask only if blocked.)` : text });
     return { role: "user", content };
   }
@@ -262,6 +317,7 @@ export class Harness {
 
 
   static async create(template: HarnessTemplate, opts: HarnessOptions = {}): Promise<Harness> {
+    if (opts.mcp && Object.keys(opts.mcp).length) template = { ...template, mcp: { ...template.mcp, ...opts.mcp } };
     const h = new Harness(template, opts);
     for (const t of await h.mcp.connect(h.template.mcp)) {
       t.policy = toolPolicy(h.policy, t.spec.name, t.policy);
@@ -295,6 +351,7 @@ export class Harness {
   systemPrompt(): string {
     let s = this.template.system.trim();
     s += `\n\nWorkspace folder: ${this.workspace}\nOperating system: ${process.platform}\nToday's date: ${new Date().toISOString().slice(0, 10)}`;
+    if (this.instructions) s += `\n\n<user_instructions>\nThe user asks you to always keep to these:\n${this.instructions}\n</user_instructions>`;
     const notes = projectNotes(this.workspace);
     if (notes) s += `\n\n<project_notes file="ENCLAVE.md">\n${notes.trim()}\n</project_notes>`;
     const mem = this.memory.items();
@@ -326,7 +383,7 @@ export class Harness {
       const result = await provider.generate({
         model: mc.id,
         system,
-        messages,
+        messages: this.withImages(messages, mc),
         tools: specs,
         maxTokens: mc.maxTokens,
         signal: opts.signal,
@@ -370,7 +427,7 @@ export class Harness {
                   /* the tool reports a bad path itself */
                 }
               }
-              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir });
+              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir, sessionId: opts.sessionId });
             } catch (e) {
               content = `Error: ${(e as Error).message}`;
               isError = true;
@@ -398,6 +455,29 @@ export class Harness {
     }
     opts.emit({ type: "done", stopReason: "max_tokens" });
     return "max_tokens";
+  }
+
+  /** Images go to the model as data, read fresh from the workspace; a model without vision gets a note instead. */
+  private withImages(messages: Message[], mc: ModelConfig): Message[] {
+    if (!messages.some((m) => m.content.some((p) => p.type === "image"))) return messages;
+    return messages.map((m) =>
+      m.content.some((p) => p.type === "image")
+        ? {
+            ...m,
+            content: m.content.map((p): Part => {
+              if (p.type !== "image") return p;
+              if (mc.vision === false) return { type: "text", text: `[image ${p.path} attached; this model cannot see images]` };
+              try {
+                const full = path.resolve(this.workspace, p.path);
+                if (!full.startsWith(path.resolve(this.workspace) + path.sep) || fs.statSync(full).size > 5 * 1024 * 1024) throw new Error("too large");
+                return { ...p, data: fs.readFileSync(full).toString("base64") };
+              } catch {
+                return { type: "text", text: `[image ${p.path} could not be read]` };
+              }
+            }),
+          }
+        : m,
+    );
   }
 
   private ask(c: { id: string; name: string; input: Record<string, unknown> }, opts: { emit: (e: AgentEvent) => void; approve: ApprovalHandler }, change?: ProposedChange) {

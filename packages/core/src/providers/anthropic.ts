@@ -92,6 +92,8 @@ function toAnthropic(messages: Message[], providerId: string): unknown[] {
           return { type: "tool_use", id: p.id, name: p.name, input: p.input };
         case "tool_result":
           return { type: "tool_result", tool_use_id: p.id, content: p.content, is_error: p.isError ?? false };
+        case "image":
+          return p.data ? { type: "image", source: { type: "base64", media_type: p.mediaType, data: p.data } } : { type: "text", text: `[image ${p.path} could not be read]` };
       }
     });
     return { role: m.role, content };

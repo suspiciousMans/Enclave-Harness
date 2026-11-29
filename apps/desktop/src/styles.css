@@ -2251,3 +2251,349 @@ table.audit .num {
     display: none;
   }
 }
+
+/* ---------- Artifacts ---------- */
+.art-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin: 6px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 2px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.art-card:hover:not(:disabled) {
+  box-shadow: 3px 3px 0 var(--ink);
+}
+.art-card.pending {
+  cursor: default;
+  border-style: dashed;
+}
+.art-icon {
+  font-size: 22px;
+  line-height: 1;
+}
+.art-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.art-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.art-open {
+  border: 1px solid var(--ink);
+  padding: 3px 8px;
+  border-radius: 2px;
+}
+.versions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--mute);
+}
+.versions .icon-btn {
+  font-size: 16px;
+  width: 22px;
+  height: 22px;
+}
+.art-title {
+  font-size: 13px;
+}
+.preview-body.kind-svg .image-stage {
+  background: var(--surface);
+}
+
+/* ---------- Scheduled tasks ---------- */
+.schedules .grow {
+  flex: 1;
+}
+.task-list {
+  margin-top: 16px;
+}
+.task-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 14px;
+  align-items: start;
+  padding: 14px 2px;
+}
+.task-row .switch {
+  margin-top: 4px;
+  cursor: pointer;
+}
+.task-row.off .task-main strong {
+  color: var(--mute);
+}
+.task-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.task-prompt {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.task-last {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--inside);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.task-last .sq {
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+}
+.task-last.err {
+  color: var(--danger);
+}
+.task-when {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: right;
+}
+.task-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.btn.small {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.task-form {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+.task-form .field {
+  grid-template-columns: 140px 1fr;
+}
+.task-form fieldset.field {
+  display: block;
+  border: 0;
+  padding: 0;
+  margin: 12px 0 0;
+}
+.task-form .chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0 150px;
+}
+.task-form fieldset .chips {
+  margin-left: 0;
+}
+.task-form .chip {
+  min-height: 28px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.task-form .chip.on {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+.task-form .chip input {
+  display: none;
+}
+.task-form > p.small {
+  margin: 8px 0 0 150px;
+}
+.err-text {
+  color: var(--danger);
+}
+.row-end {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.empty-state {
+  padding: 24px 2px;
+}
+.empty-state ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  line-height: 1.8;
+}
+
+/* ---------- Chats: pin, rename, edit, retry ---------- */
+.recent .pin-mark {
+  font-size: 8px;
+  color: var(--ink);
+}
+.recent .rename {
+  width: 100%;
+  border: 1px solid var(--ink);
+  border-radius: var(--r);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  padding: 1px 4px;
+}
+.entry-actions {
+  margin-top: 6px;
+  opacity: 0;
+}
+.entry.user:hover .entry-actions,
+.entry-actions:focus-within {
+  opacity: 1;
+}
+.entry.assistant .body > .copy-btn.retry {
+  opacity: 1;
+  margin-right: 6px;
+}
+.copy-btn svg {
+  width: 12px;
+  height: 12px;
+}
+.edit-banner {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  margin: -2px -2px 8px;
+  border-left: 3px solid var(--warn);
+  background: var(--warn-bg);
+}
+.thumb {
+  max-width: 220px;
+  max-height: 160px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  object-fit: cover;
+}
+
+/* ---------- Workspace switcher ---------- */
+.ws-switch {
+  position: relative;
+  margin-top: auto;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+.ws-current {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: var(--r);
+  background: none;
+  color: var(--ink);
+  padding: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-current:hover {
+  border-color: var(--line);
+  background: var(--surface);
+}
+.ws-current .grow {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ws-current strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-menu {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  padding: 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r);
+  background: var(--surface);
+  box-shadow: 4px 4px 0 var(--ink);
+}
+.ws-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  width: 100%;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  padding: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+.ws-item .small {
+  grid-column: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-item:hover {
+  background: var(--tint);
+}
+.ws-item.more {
+  display: block;
+  border-top: 1px solid var(--line);
+  margin-top: 4px;
+  color: var(--mute);
+}
+
+/* ---------- Connectors ---------- */
+.tool-row.connector {
+  justify-content: flex-start;
+  gap: 10px;
+  align-items: flex-start;
+}
+.tool-row.connector .grow {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tool-row.connector .sq {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  background: var(--line);
+  flex: none;
+}
+.tool-row.connector .sq.ok {
+  background: var(--inside);
+}
+.tool-row.connector .sq.err {
+  background: var(--danger);
+}
+.connector-add {
+  display: grid;
+  grid-template-columns: 120px 1fr 110px auto;
+  gap: 6px;
+  margin-top: 8px;
+}

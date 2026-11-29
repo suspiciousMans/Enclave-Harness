@@ -345,3 +345,79 @@ test("chat search and Markdown export", () => {
   assert.match(md, /## You\n\n- Attached: `attachments\/a.pdf`\n\nCompare Northwind invoices/);
   assert.match(md, /> Used \*\*read_file\*\* on `attachments\/a.pdf`/);
 });
+
+import { ArtifactStore } from "./artifacts.js";
+import { TaskStore, Scheduler, describeSchedule, nextRun, parseSchedule } from "./scheduler.js";
+
+test("artifacts keep every version and save into the workspace", async () => {
+  const dir = tmp();
+  const store = new ArtifactStore(path.join(dir, "arts"));
+  const a = store.create("s1", { title: "Sales Chart", type: "svg", content: "<svg>1</svg>" });
+  assert.equal(a.id, "sales-chart");
+  assert.equal(store.create("s1", { title: "Sales Chart", type: "svg", content: "x" }).id, "sales-chart-2");
+  store.update("s1", "sales-chart", { old_string: "1", new_string: "2" });
+  assert.throws(() => store.update("s1", "sales-chart", { old_string: "zzz", new_string: "" }), /not found/);
+  const got = store.get("s1", "sales-chart")!;
+  assert.deepEqual(got.versions.map((v) => v.content), ["<svg>1</svg>", "<svg>2</svg>"]);
+  assert.equal(store.list("s1").find((x) => x.id === "sales-chart")!.version, 2);
+  const ws = path.join(dir, "ws");
+  assert.equal(store.saveToWorkspace("s1", "sales-chart", ws, 1), "artifacts/sales-chart.svg");
+  assert.equal(fs.readFileSync(path.join(ws, "artifacts/sales-chart.svg"), "utf8"), "<svg>1</svg>");
+
+  // Through the harness tool, with the chat id and an event for the app.
+  const h = await Harness.create(loadTemplate("default", [templates]), { workspace: ws, dataDir: path.join(dir, "data"), policy: null });
+  const events: any[] = [];
+  const out = await h.tools.get("artifact")!.run({ action: "create", title: "Brief", type: "markdown", content: "# Hi" }, { workspace: ws, sessionId: "chat1", emit: (e) => events.push(e) });
+  assert.match(out, /id: brief, version 1/);
+  assert.equal(events[0].type, "artifact");
+  assert.equal(h.artifacts.list("chat1")[0].title, "Brief");
+  await h.close();
+});
+
+test("schedules read like speech and fire at the right times", async () => {
+  assert.deepEqual(parseSchedule("daily 09:00"), { cron: "0 9 * * *" });
+  assert.deepEqual(parseSchedule("weekdays 8:30pm"), { cron: "30 20 * * 1-5" });
+  assert.deepEqual(parseSchedule("weekly mon 9am"), { cron: "0 9 * * 1" });
+  assert.deepEqual(parseSchedule("every 30m"), { everyMs: 1_800_000 });
+  assert.throws(() => parseSchedule("sometimes"), /could not read/);
+  assert.throws(() => parseSchedule("61 * * * *"), /out of range/);
+  assert.equal(describeSchedule("weekdays 08:30"), "Weekdays at 08:30");
+  const from = new Date(2026, 10, 27, 10, 0); // Friday 27 Nov 2026, 10:00
+  assert.equal(nextRun("daily 09:00", from).getTime(), new Date(2026, 10, 28, 9, 0).getTime());
+  assert.equal(nextRun("weekdays 09:00", from).getTime(), new Date(2026, 10, 30, 9, 0).getTime()); // Monday
+  assert.equal(nextRun("*/15 * * * *", from).getTime(), new Date(2026, 10, 27, 10, 15).getTime());
+  assert.equal(nextRun("monthly 1 07:00", from).getTime(), new Date(2026, 11, 1, 7, 0).getTime());
+
+  const store = new TaskStore(path.join(tmp(), "schedules.json"));
+  const t = store.add({ name: "Brief", prompt: "Summarize inbox/", schedule: "every 5m" });
+  store.update(t.id, { nextRun: new Date(Date.now() - 1000).toISOString() }); // missed while off
+  const ran: string[] = [];
+  const sch = new Scheduler(store, async (task) => (ran.push(task.prompt), { session: "s9", ok: true, summary: "done" }));
+  await sch.tick();
+  await sch.tick(); // not due again
+  assert.deepEqual(ran, ["Summarize inbox/"]);
+  const after = store.get(t.id)!;
+  assert.equal(after.lastRun?.session, "s9");
+  assert.ok(Date.parse(after.nextRun!) > Date.now());
+});
+
+test("images go to the model as data, personal instructions in the prompt", async () => {
+  const dir = tmp();
+  const ws = path.join(dir, "ws");
+  fs.mkdirSync(path.join(ws, "attachments"), { recursive: true });
+  fs.writeFileSync(path.join(ws, "attachments", "shot.png"), Buffer.from([137, 80, 78, 71]));
+  const t = loadTemplate("default", [templates]);
+  let seen: any;
+  const h = await Harness.create({ ...t, models: [{ id: "m", provider: "fake" }, { id: "blind", provider: "fake", vision: false }], defaultModel: "m" }, { workspace: ws, dataDir: path.join(dir, "d"), policy: null, instructions: "Answer in French." });
+  h.providers.set("fake", { id: "fake", generate: async (req) => ((seen = req), { message: { role: "assistant", content: [{ type: "text", text: "ok" }] }, stopReason: "end_turn" }) });
+  const msgs = [h.userMessage("what is this?", ["attachments/shot.png"])];
+  assert.ok(msgs[0].content.some((p) => p.type === "image"));
+  await h.run(msgs, { emit: () => {}, approve: async () => true });
+  const img = seen.messages[0].content.find((p: any) => p.type === "image");
+  assert.equal(img.data, Buffer.from([137, 80, 78, 71]).toString("base64"));
+  assert.equal(msgs[0].content.find((p) => p.type === "image")!.hasOwnProperty("data"), false, "stored transcript keeps only the path");
+  assert.match(seen.system, /<user_instructions>[\s\S]*Answer in French/);
+  await h.run([h.userMessage("again", ["attachments/shot.png"])], { model: "blind", emit: () => {}, approve: async () => true });
+  assert.match(JSON.stringify(seen.messages[0].content), /cannot see images/);
+  await h.close();
+});

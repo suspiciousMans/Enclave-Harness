@@ -4,7 +4,10 @@
 
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::{Manager, RunEvent, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -13,6 +16,7 @@ struct Engine {
     error: Mutex<Option<String>>,
     token: String,
     child: Mutex<Option<CommandChild>>,
+    quitting: std::sync::atomic::AtomicBool,
 }
 
 #[tauri::command]
@@ -102,11 +106,65 @@ fn updater_enabled() -> bool {
     UPDATER_ENABLED.is_some()
 }
 
+/// Brings the window to the front; `quick` also starts a new chat with the composer focused.
+fn show_main(app: &tauri::AppHandle, quick: bool) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        if quick {
+            let _ = w.emit("quick-entry", ());
+        }
+    }
+}
+
+/// Tray icon: the app keeps running there when its window is closed, so scheduled tasks still run.
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open", true, None::<&str>)?;
+    let new_chat = MenuItem::with_id(app, "new", "New chat", true, Some("CmdOrCtrl+Shift+Space"))?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &new_chat, &quit])?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Enclave")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "open" => show_main(app, false),
+            "new" => show_main(app, true),
+            "quit" => {
+                app.state::<Engine>().quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                show_main(tray.app_handle(), false);
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            // Ctrl/Cmd+Shift+Space from anywhere: bring the app up with a new chat.
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        show_main(app, true);
+                    }
+                })
+                .build(),
+        );
     if UPDATER_ENABLED.is_some() {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
@@ -116,11 +174,20 @@ pub fn run() {
             error: Mutex::new(None),
             token: uuid::Uuid::new_v4().to_string(),
             child: Mutex::new(None),
+            quitting: std::sync::atomic::AtomicBool::new(false),
         })
         .invoke_handler(tauri::generate_handler![engine_info, updater_enabled])
         .setup(|app| {
             if let Err(e) = start_engine(app.handle()) {
                 *app.state::<Engine>().error.lock().unwrap() = Some(e);
+            }
+            // Tray and shortcut are conveniences: if the desktop has no tray or the key is taken, carry on.
+            if let Err(e) = setup_tray(app) {
+                eprintln!("tray unavailable: {e}");
+            }
+            let mods = if cfg!(target_os = "macos") { Modifiers::SUPER | Modifiers::SHIFT } else { Modifiers::CONTROL | Modifiers::SHIFT };
+            if let Err(e) = app.global_shortcut().register(Shortcut::new(Some(mods), Code::Space)) {
+                eprintln!("quick-open shortcut unavailable: {e}");
             }
             Ok(())
         })
@@ -128,6 +195,16 @@ pub fn run() {
         .expect("error while building Enclave");
 
     app.run(|handle, event| {
+        // Closing the window hides it to the tray; Quit in the tray menu ends the app.
+        if let RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } = &event {
+            let st = handle.state::<Engine>();
+            if label == "main" && !st.quitting.load(std::sync::atomic::Ordering::SeqCst) && handle.tray_by_id("main").is_some() {
+                api.prevent_close();
+                if let Some(w) = handle.get_webview_window(label) {
+                    let _ = w.hide();
+                }
+            }
+        }
         if let RunEvent::Exit = event {
             if let Some(child) = handle.state::<Engine>().child.lock().unwrap().take() {
                 let _ = child.kill();

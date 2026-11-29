@@ -1,3 +1,4 @@
+import type { ArtifactSummary } from "./artifacts.js";
 import type { ProposedChange } from "./changes.js";
 /** Provider-neutral conversation model shared by every provider, the CLI and the GUI. */
 
@@ -5,7 +6,9 @@ import type { ProposedChange } from "./changes.js";
 export type TextPart = { type: "text"; text: string; hidden?: boolean; skill?: string; files?: string[] };
 export type ToolCallPart = { type: "tool_call"; id: string; name: string; input: Record<string, unknown> };
 export type ToolResultPart = { type: "tool_result"; id: string; content: string; isError?: boolean };
-export type Part = TextPart | ToolCallPart | ToolResultPart;
+/** An image the user attached, by workspace path; the harness reads it into `data` just before a model call. */
+export type ImagePart = { type: "image"; path: string; mediaType: string; data?: string };
+export type Part = TextPart | ToolCallPart | ToolResultPart | ImagePart;
 
 export interface Message {
   role: "user" | "assistant";
@@ -59,6 +62,7 @@ export type AgentEvent =
   | { type: "approval_required"; id: string; name: string; input: Record<string, unknown>; change?: ProposedChange }
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
   | { type: "message"; message: Message }
+  | { type: "artifact"; artifact: ArtifactSummary }
   | { type: "plan"; steps: { step: string; status: "pending" | "in_progress" | "done" }[] }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: StopReason }

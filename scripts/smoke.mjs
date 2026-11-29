@@ -273,6 +273,14 @@ pump(4); os.write(fd, b"/exit"); pump(0.4); os.write(fd, b"\\r"); pump(4)
     check("engine toggles and reads a skill", one.enabled === true && one.source === "user", JSON.stringify(one));
     const audit = await (await fetch(`${base}/audit?session=${s.id}`, { headers: h })).json();
     check("engine audit log for the session", audit.length === 3 && audit.every((e) => e.session === s.id), JSON.stringify(audit).slice(0, 500));
+    const chk = await (await fetch(`${base}/schedules`, { method: "PUT", headers: h, body: JSON.stringify({ schedule: "weekdays 8:30" }) })).json();
+    const task = await (await fetch(`${base}/schedules`, { method: "POST", headers: h, body: JSON.stringify({ name: "Brief", prompt: "Say hi", schedule: "daily 09:00" }) })).json();
+    const tasks = await (await fetch(`${base}/schedules`, { headers: h })).json();
+    await fetch(`${base}/schedules/${task.id}`, { method: "DELETE", headers: h });
+    const after = await (await fetch(`${base}/schedules`, { headers: h })).json();
+    check("engine checks, adds and removes a scheduled task", chk.ok && chk.next?.length === 3 && tasks.some((t) => t.id === task.id && t.nextRun) && !after.some((t) => t.id === task.id), JSON.stringify({ chk, tasks }).slice(0, 500));
+    const arts = await (await fetch(`${base}/sessions/${s.id}/artifacts`, { headers: h })).json();
+    check("engine lists the chat's artifacts", Array.isArray(arts), JSON.stringify(arts).slice(0, 300));
   }
   p.kill();
 }

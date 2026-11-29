@@ -3,7 +3,8 @@
 export type Part =
   | { type: "text"; text: string; hidden?: boolean; skill?: string; files?: string[] }
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
-  | { type: "tool_result"; id: string; content: string; isError?: boolean };
+  | { type: "tool_result"; id: string; content: string; isError?: boolean }
+  | { type: "image"; path: string; mediaType: string };
 export interface Message {
   role: "user" | "assistant";
   content: Part[];
@@ -14,6 +15,8 @@ export interface SessionSummary {
   template: string;
   model: string;
   updatedAt: string;
+  pinned?: boolean;
+  source?: string;
 }
 export interface Session extends SessionSummary {
   messages: Message[];
@@ -41,6 +44,11 @@ export interface Info {
   platform: string;
   /** How shell commands are confined; kind is null when this machine has no sandbox. */
   sandbox?: { mode: "auto" | "required" | "off"; network: boolean; kind: string | null };
+  connectors?: { name: string; source: "user" | "template"; target: string; tools: number; error?: string }[];
+  recentWorkspaces?: string[];
+  scheduler?: boolean;
+  /** Prefix for workspace files on the preview route, e.g. image thumbnails. */
+  rawBase?: string;
   /** Set when IT manages this machine with an admin policy file. */
   policy?: {
     source: string;
@@ -63,7 +71,34 @@ export interface Config {
   keys?: Record<string, string>;
   disabledSkills?: string[];
   theme?: "system" | "light" | "dark";
+  instructions?: string;
+  mcp?: Record<string, McpServer>;
+  recentWorkspaces?: string[];
 }
+export interface McpServer {
+  command?: string;
+  args?: string[];
+  url?: string;
+  headers?: Record<string, string>;
+  env?: Record<string, string>;
+  policy?: "allow" | "ask" | "deny";
+}
+export interface ScheduledTask {
+  id: string;
+  name: string;
+  prompt: string;
+  schedule: string;
+  when: string;
+  model?: string;
+  enabled: boolean;
+  allowTools?: string[];
+  createdAt: string;
+  nextRun?: string;
+  lastRun?: { at: string; session: string; ok: boolean; summary: string };
+}
+export type BackgroundEvent =
+  | { type: "task_started"; task: { id: string; name: string }; session: string }
+  | { type: "task_done"; task: { id: string; name: string }; session: string; ok: boolean; summary: string };
 export interface SkillInfo {
   name: string;
   description: string;
@@ -109,6 +144,19 @@ export type Preview = { path: string; mtime: number; raw: string } & (
   | { kind: "code"; text: string; language: string }
   | { kind: "none"; reason: string }
 );
+export type ArtifactType = "html" | "svg" | "markdown" | "code" | "csv";
+export interface ArtifactSummary {
+  id: string;
+  title: string;
+  type: ArtifactType;
+  language?: string;
+  version: number;
+  updatedAt: string;
+}
+export interface Artifact extends Omit<ArtifactSummary, "version" | "updatedAt"> {
+  versions: { content: string; at: string }[];
+  raw: string;
+}
 export type PlanStep = { step: string; status: "pending" | "in_progress" | "done" };
 export type AgentEvent =
   | { type: "session"; session: { id: string; title: string } }
@@ -120,6 +168,7 @@ export type AgentEvent =
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
   | { type: "message"; message: Message }
   | { type: "plan"; steps: PlanStep[] }
+  | { type: "artifact"; artifact: ArtifactSummary }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: string }
   | { type: "error"; error: string };
@@ -166,6 +215,50 @@ export const api = {
   createSession: (model: string) => req<Session>("POST", "/api/sessions", { model }),
   deleteSession: (id: string) => req<{ ok: true }>("DELETE", `/api/sessions/${id}`),
   renameSession: (id: string, title: string) => req<Session>("PUT", `/api/sessions/${id}`, { title }),
+  pinSession: (id: string, pinned: boolean) => req<Session>("PUT", `/api/sessions/${id}`, { pinned }),
+  truncate: (id: string, keep: number) => req<Session>("POST", `/api/sessions/${id}/truncate`, { keep }),
+  schedules: () => req<ScheduledTask[]>("GET", "/api/schedules"),
+  addSchedule: (t: { name: string; prompt: string; schedule: string; allowTools?: string[]; model?: string }) => req<ScheduledTask>("POST", "/api/schedules", t),
+  updateSchedule: (id: string, patch: Partial<ScheduledTask>) => req<ScheduledTask>("PUT", `/api/schedules/${id}`, patch),
+  deleteSchedule: (id: string) => req<{ ok: true }>("DELETE", `/api/schedules/${id}`),
+  runSchedule: (id: string) => req<{ ok: true }>("POST", `/api/schedules/${id}/run`),
+  checkSchedule: (schedule: string) => req<{ ok: boolean; when?: string; next?: string[]; error?: string }>("PUT", "/api/schedules", { schedule }),
+  notes: () => req<{ text: string; file: string }>("GET", "/api/notes"),
+  saveNotes: (text: string) => req<{ ok: true }>("PUT", "/api/notes", { text }),
+  /** Background events (scheduled runs). Reconnects on its own; returns a stop function. */
+  events(onEvent: (e: BackgroundEvent) => void): () => void {
+    let stop = false;
+    let ctl: AbortController | undefined;
+    (async () => {
+      while (!stop) {
+        try {
+          ctl = new AbortController();
+          const res = await fetch(`${base}/api/events`, { headers: token ? { authorization: `Bearer ${token}` } : {}, signal: ctl.signal });
+          const reader = res.body!.getReader();
+          const dec = new TextDecoder();
+          let buf = "";
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            let i;
+            while ((i = buf.indexOf("\n\n")) >= 0) {
+              const line = buf.slice(0, i).split("\n").find((l) => l.startsWith("data: "));
+              buf = buf.slice(i + 2);
+              if (line) onEvent(JSON.parse(line.slice(6)));
+            }
+          }
+        } catch {
+          /* engine restarting */
+        }
+        if (!stop) await new Promise((r) => setTimeout(r, 3000));
+      }
+    })();
+    return () => {
+      stop = true;
+      ctl?.abort();
+    };
+  },
   stop: (id: string) => req<{ ok: true }>("POST", `/api/sessions/${id}/stop`),
   skills: () => req<SkillInfo[]>("GET", "/api/skills"),
   skill: (name: string) => req<SkillInfo>("GET", `/api/skills/${encodeURIComponent(name)}`),
@@ -191,6 +284,9 @@ export const api = {
   changes: (id: string) => req<FileChange[]>("GET", `/api/sessions/${id}/changes`),
   change: (id: string, path: string) => req<{ path: string; existedBefore: boolean; exists: boolean; diff?: DiffLine[] }>("GET", `/api/sessions/${id}/changes?path=${encodeURIComponent(path)}`),
   undo: (id: string, path?: string) => req<{ restored: string[]; changes: FileChange[] }>("POST", `/api/sessions/${id}/undo`, { path }),
+  artifacts: (id: string) => req<ArtifactSummary[]>("GET", `/api/sessions/${id}/artifacts`),
+  artifact: (id: string, aid: string) => req<Artifact>("GET", `/api/sessions/${id}/artifacts/${aid}`),
+  saveArtifact: (id: string, aid: string, version?: number) => req<{ path: string }>("POST", `/api/sessions/${id}/artifacts/${aid}/save`, { version }),
   exportChat: (id: string) => req<{ path: string }>("POST", `/api/sessions/${id}/export`),
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
