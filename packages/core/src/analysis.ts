@@ -219,6 +219,13 @@ export function setAnalysisWorker(file: string, args: string[]) {
   workerCommand = { file, args };
 }
 
+/** The line that names the error (Node prints it under the stack), else the last lines. */
+function errSummary(err: string) {
+  const lines = err.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const named = lines.find((l) => /^(\w*Error|Error)\b|^error\b|EPERM|EACCES|ENOENT/.test(l));
+  return (named ? [named, ...lines.slice(-2)] : lines.slice(-3)).join(" ").slice(0, 600);
+}
+
 export async function runAnalysis(
   code: string,
   tables: Record<string, Table>,
@@ -255,7 +262,7 @@ export async function runAnalysis(
       try {
         resolve({ ...(JSON.parse(out) as AnalysisResult), sandbox: sb?.label ?? "separate process" });
       } catch {
-        reject(new Error(o.signal?.aborted ? "Stopped" : `The analysis process ended without a result (${codeNum ?? "killed"}). ${err.trim().split("\n").slice(-3).join(" ")}`.trim()));
+        reject(new Error(o.signal?.aborted ? "Stopped" : `The analysis process ended without a result (${codeNum ?? "killed"}). ${errSummary(err)}`.trim()));
       }
     });
     p.stdin.end(input);

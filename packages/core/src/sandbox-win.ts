@@ -273,6 +273,6 @@ export function containerName(workspace: string) {
 }
 
 export function appContainerArgs(exeShell: string, args: string[], o: { workspace: string; network: boolean; readOnly?: string[] }) {
-  const ro = (o.readOnly ?? []).filter((r) => fs.existsSync(r)).join("|");
+  const ro = (o.readOnly ?? []).filter((r) => fs.existsSync(r)).map((r) => fs.realpathSync.native(r)).join("|");
   return [containerName(o.workspace), o.network ? "1" : "0", o.workspace, ro, "--", exeShell, ...args];
 }

@@ -75,7 +75,8 @@ export function sandboxCommand(
       );
     return undefined;
   }
-  const ws = fs.realpathSync(o.workspace);
+  // On Windows the long form (no 8.3 names like RUNNER~1): a container cannot list the parent folders to expand them.
+  const ws = process.platform === "win32" ? fs.realpathSync.native(o.workspace) : fs.realpathSync(o.workspace);
   const label = `${kind}, ${network ? "network on" : "no network"}`;
   if (kind === "appcontainer") return { file: windowsLauncher()!, args: appContainerArgs(shell, args, { workspace: ws, network, readOnly: o.readOnly }), label };
   if (kind === "bubblewrap") {
