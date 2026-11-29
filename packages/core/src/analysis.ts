@@ -190,7 +190,9 @@ export async function analysisWorkerMain(): Promise<void> {
 /** How to start the worker: the CLI binary sets this to itself with `__analyze`. */
 let workerCommand: { file: string; args: string[] } = {
   file: process.execPath,
-  args: [path.join(path.dirname(fileURLToPath(import.meta.url)), "analysis-worker.js")],
+  // Node resolves the real path of its script by checking every folder above it, which a sandbox
+  // may hide (the Windows AppContainer cannot see the drive root); the paths here are already real.
+  args: ["--preserve-symlinks", "--preserve-symlinks-main", path.join(path.dirname(fileURLToPath(import.meta.url)), "analysis-worker.js")],
 };
 /**
  * The folders the worker's own code lives in, which the sandbox must still let it read even when

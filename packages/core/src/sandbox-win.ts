@@ -90,6 +90,23 @@ static class Box {
     return sb.Append('"').ToString();
   }
 
+  // Lets the container see the attributes of the folders above a path (not list or read them),
+  // which programs need to resolve the path. Best effort: a folder the user does not own is skipped.
+  static void GrantAncestors(SecurityIdentifier sid, string p) {
+    var rights = FileSystemRights.ReadAttributes | FileSystemRights.Traverse | FileSystemRights.Synchronize;
+    for (var d = Directory.GetParent(p); d != null; d = d.Parent) {
+      try {
+        var acl = Directory.GetAccessControl(d.FullName);
+        bool has = false;
+        foreach (FileSystemAccessRule r in acl.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+          if (r.IdentityReference.Equals(sid) && (r.FileSystemRights & rights) == rights) has = true;
+        if (has) continue;
+        acl.AddAccessRule(new FileSystemAccessRule(sid, rights, InheritanceFlags.None, PropagationFlags.None, AccessControlType.Allow));
+        Directory.SetAccessControl(d.FullName, acl);
+      } catch (Exception) { }
+    }
+  }
+
   static bool HasGrant(SecurityIdentifier sid, string p, bool write) {
     var rights = write ? FileSystemRights.Modify | FileSystemRights.Synchronize : FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize;
     var acl = Directory.GetAccessControl(p);
@@ -133,10 +150,10 @@ static class Box {
     var sid = new SecurityIdentifier(sidText);
     try {
       // Label first, then grant: the grant is what marks the workspace as set up.
-      if (!HasGrant(sid, ws, true)) { LowLabel(ws); Grant(sid, ws, true); }
+      if (!HasGrant(sid, ws, true)) { LowLabel(ws); GrantAncestors(sid, ws); Grant(sid, ws, true); }
       // Code the command needs (the engine itself) is readable by every container, granted once.
       var allPackages = new SecurityIdentifier("S-1-15-2-1");
-      foreach (var r in argv[3].Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries)) Grant(allPackages, r, false);
+      foreach (var r in argv[3].Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries)) { if (Grant(allPackages, r, false)) GrantAncestors(allPackages, r); }
     } catch (Exception e) { return Fail("could not grant the workspace: " + e.Message); }
 
     // The container's own folder holds its temp files.
@@ -273,6 +290,14 @@ export function containerName(workspace: string) {
 }
 
 export function appContainerArgs(exeShell: string, args: string[], o: { workspace: string; network: boolean; readOnly?: string[] }) {
+  // PowerShell checks every folder above its working folder, which the container may not read, and
+  // then falls back to C:\. A drive rooted at the workspace gives it a working folder it can resolve.
+  const ci = args.indexOf("-Command");
+  if (/powershell(\.exe)?$/i.test(exeShell) && ci >= 0 && ci + 1 < args.length) {
+    const lit = o.workspace.replace(/'/g, "''");
+    args = [...args];
+    args[ci + 1] = `$null = New-PSDrive -Name WS -PSProvider FileSystem -Root '${lit}' -Scope Global; Set-Location WS:\\; ${args[ci + 1]}`;
+  }
   const ro = (o.readOnly ?? []).filter((r) => fs.existsSync(r)).map((r) => fs.realpathSync.native(r)).join("|");
   return [containerName(o.workspace), o.network ? "1" : "0", o.workspace, ro, "--", exeShell, ...args];
 }
