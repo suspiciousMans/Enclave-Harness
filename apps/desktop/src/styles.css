@@ -3302,3 +3302,52 @@ section.drop-on {
 .guard-note { display: flex; align-items: baseline; gap: 8px; margin: 8px 0; padding: 6px 10px; border: 1px dashed var(--warn); background: var(--warn-bg); font-size: 13px; }
 .guard-note .guard-mark { color: var(--warn); font-weight: 700; }
 .guard-note .label { color: var(--warn); flex: none; }
+
+/* ---------- Small windows ---------- */
+/* The top bar never pushes the window wider: the view tabs scroll sideways instead. */
+.shell { grid-template-columns: minmax(0, 1fr); }
+.topbar { min-width: 0; }
+.topbar > * { flex: none; }
+.topbar .seg { flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.topbar .seg::-webkit-scrollbar { display: none; }
+.topbar .seg button { flex: none; white-space: nowrap; }
+.topbar .spacer { flex: 1 1 0; min-width: 0; }
+.boundary { white-space: nowrap; }
+@media (max-width: 900px) {
+  .topbar { gap: 8px; padding: 0 10px; }
+  .topbar .wordmark { display: none; }
+  .brand { margin-right: 0; }
+}
+/* The welcome screen starts at its top on short windows instead of being cut off above. */
+.welcome { align-items: flex-start; }
+.welcome-inner { margin: auto; }
+.welcome h1 { font-size: clamp(30px, min(4.4vw, 6.4vh), 52px); }
+/* Wide tables in answers scroll inside the answer. */
+.md table { display: block; overflow-x: auto; width: max-content; max-width: 100%; }
+.md table tbody, .md table thead { width: 100%; }
+@media (max-width: 760px) {
+  .page, .page-main { padding: 20px 16px 32px; }
+  .page-title.row { flex-wrap: wrap; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .stats > div:nth-child(3) { border-left: 0; padding-left: 0; }
+  .two-col { grid-template-columns: minmax(0, 1fr); }
+  .page-side { border-right: 0; border-bottom: 1px solid var(--line); }
+}
+@media (max-width: 1100px) {
+  .topbar .wordmark { display: none; }
+  .brand { margin-right: 0; }
+}
+/* The message box adapts to its own width (it narrows when the preview pane is open). */
+.composer { container-type: inline-size; }
+.composer-row { flex-wrap: wrap; row-gap: 6px; }
+@container (max-width: 760px) { .hints { display: none; } }
+@container (max-width: 560px) {
+  .composer-row { gap: 6px; }
+  .composer .model-picker { padding: 5px 6px; gap: 6px; }
+  .composer .model-picker .mono { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; }
+}
+.md th, .md td { overflow-wrap: normal; word-break: normal; }
+.md td { min-width: 8ch; }
+@container (max-width: 440px) {
+  .composer-row > .model-switch ~ * .model-picker > .mono { display: none; }
+}
