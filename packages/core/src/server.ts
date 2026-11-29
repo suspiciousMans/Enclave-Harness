@@ -7,6 +7,7 @@ import { appDataDir, sessionsDir, userTemplatesDir } from "./paths.js";
 import { SessionStore, titleFrom } from "./sessions.js";
 import { createSkill, deleteSkill } from "./skills.js";
 import { listTemplates, loadTemplate } from "./template.js";
+import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
 import type { AgentEvent } from "./types.js";
 
 export interface ServerOptions {
@@ -30,10 +31,14 @@ export async function startServer(opts: ServerOptions) {
   let cfg: UserConfig = readConfig(base);
   const searchPaths = () => [...(cfg.templatePaths ?? []), userTemplatesDir(base), ...opts.templatePaths];
 
+  // Read once: the admin policy cannot change under a running engine.
+  const policy = loadPolicy();
+  const skillsLocked = policy?.skills?.create === false;
   let harness: Harness | undefined;
   const loadHarness = async (ref: string) => {
     await harness?.close();
-    harness = await Harness.create(loadTemplate(ref, searchPaths()), {
+    harness = await Harness.create(loadTemplate(policy?.template ?? ref, searchPaths()), {
+      policy: policy ?? null,
       workspace: opts.workspace ?? cfg.workspace,
       keys: cfg.keys,
       dataDir: base,
@@ -58,6 +63,7 @@ export async function startServer(opts: ServerOptions) {
       mcpErrors: h.mcpErrors,
       workspace: h.workspace,
       platform: process.platform,
+      policy: policySummary(policy),
     };
   };
 
@@ -86,9 +92,10 @@ export async function startServer(opts: ServerOptions) {
         return void res.end(fs.readFileSync(logo));
       }
 
-      if (a === "templates" && req.method === "GET") return send(res, 200, listTemplates(searchPaths()));
+      if (a === "templates" && req.method === "GET") return send(res, 200, listTemplates(searchPaths()).filter((t) => templateAllowed(policy, t.id)));
       if (a === "templates" && req.method === "POST") {
         const { id } = await body(req);
+        if (!templateAllowed(policy, id)) return send(res, 403, { error: "Your organisation's policy locks the template." });
         await loadHarness(id);
         cfg = { ...cfg, defaultTemplate: id };
         writeConfig(cfg, base);
@@ -124,7 +131,9 @@ export async function startServer(opts: ServerOptions) {
           file: s.file,
         });
         if (!b && req.method === "GET") return send(res, 200, h.skills.map(view));
+        const locked = () => send(res, 403, { error: "Your organisation's policy does not allow changing skills." });
         if (!b && req.method === "POST") {
+          if (skillsLocked) return locked();
           const { name, description, body: text } = await body(req);
           createSkill(h.userSkillsDir, { name, description, body: text ?? "" });
           h.reloadSkills();
@@ -143,6 +152,7 @@ export async function startServer(opts: ServerOptions) {
             h.reloadSkills(cfg.disabledSkills);
           }
           if (typeof next.body === "string" || typeof next.description === "string") {
+            if (skillsLocked) return locked();
             if (s.source === "template") return send(res, 400, { error: "template skills are read-only; duplicate it to edit" });
             createSkill(s.dir ? path.dirname(s.dir) : path.dirname(s.file), { name: s.name, description: next.description ?? s.description, body: next.body ?? s.body }, true);
             h.reloadSkills();
@@ -150,6 +160,7 @@ export async function startServer(opts: ServerOptions) {
           return send(res, 200, h.skills.map(view));
         }
         if (req.method === "DELETE") {
+          if (skillsLocked) return locked();
           deleteSkill(s);
           h.reloadSkills();
           return send(res, 200, h.skills.map(view));

@@ -22,9 +22,14 @@ export interface AuditEntry {
 }
 
 export class AuditLog {
-  constructor(readonly dir: string) {}
+  constructor(readonly dir: string, private exporter?: (e: AuditEntry) => void) {}
 
   append(e: AuditEntry) {
+    try {
+      this.exporter?.(e);
+    } catch {
+      /* exporting must not break a run either */
+    }
     try {
       fs.mkdirSync(this.dir, { recursive: true });
       fs.appendFileSync(path.join(this.dir, `${e.ts.slice(0, 10)}.jsonl`), JSON.stringify(e) + "\n");
@@ -54,6 +59,35 @@ export class AuditLog {
     }
     return out;
   }
+}
+
+/** Every entry from `since` to `until` (YYYY-MM-DD, inclusive), oldest first. */
+export function auditRange(dir: string, since = "0000-00-00", until = "9999-99-99"): AuditEntry[] {
+  if (!fs.existsSync(dir)) return [];
+  const out: AuditEntry[] = [];
+  for (const f of fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort()) {
+    const day = f.slice(0, 10);
+    if (day < since || day > until) continue;
+    for (const l of fs.readFileSync(path.join(dir, f), "utf8").split("\n")) {
+      if (!l) continue;
+      try {
+        out.push(JSON.parse(l));
+      } catch {
+        /* torn line */
+      }
+    }
+  }
+  return out;
+}
+
+/** Entries as CSV for a spreadsheet: one row per tool call. */
+export function auditCsv(entries: AuditEntry[]): string {
+  const q = (v: unknown) => {
+    const s = v === undefined || v === null ? "" : typeof v === "string" ? v : JSON.stringify(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const cols = ["ts", "session", "template", "model", "tool", "decision", "ok", "ms", "input", "summary"] as const;
+  return [cols.join(","), ...entries.map((e) => cols.map((c) => q((e as any)[c])).join(","))].join("\n") + "\n";
 }
 
 /** Keep secrets that models sometimes echo into tool input out of the log. */

@@ -1338,6 +1338,40 @@ const KEY_FIELDS = [
   { key: "OPENROUTER_API_KEY", label: "OpenRouter" },
 ];
 
+/** Shown in Settings when IT manages this machine: what the admin policy locks, read-only. */
+function ManagedPanel({ policy: p }: { policy: NonNullable<Info["policy"]> }) {
+  const rows: [string, string | undefined][] = [
+    ["Template", p.template],
+    ["Models", p.models ? p.models + (p.localOnly ? " · local only" : "") : p.localOnly ? "local only" : undefined],
+    ["Tools", p.tools && Object.entries(p.tools).map(([k, v]) => `${k === "*" ? "all tools" : k} ${v}`).join(" · ")],
+    ["Connectors", p.mcp],
+    ["Skills", p.skillsLocked ? "cannot be changed" + (p.userSkills ? "" : " · template skills only") : !p.userSkills ? "template skills only" : undefined],
+    ["Workspace", p.workspaceRoots?.join(", ")],
+    ["Shell sandbox", p.sandbox],
+    ["Activity copied to", p.auditExport],
+  ];
+  return (
+    <section className="managed">
+      <div className="managed-head">
+        <span className="managed-mark">■</span>
+        <span>MANAGED BY YOUR ORGANISATION</span>
+      </div>
+      <p className="small">{p.message ?? "Some settings are set by your IT team and cannot be changed here."}</p>
+      <dl>
+        {rows
+          .filter(([, v]) => v)
+          .map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd className="mono">{v}</dd>
+            </div>
+          ))}
+      </dl>
+      <p className="muted small mono">{p.source}</p>
+    </section>
+  );
+}
+
 function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => void; onClose: () => void; onChanged: () => Promise<void> }) {
   const [cfg, setCfg] = useState<Config>();
   const [templates, setTemplates] = useState<{ id: string; name: string; description?: string }[]>([]);
@@ -1378,11 +1412,14 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
           </button>
         </div>
 
+        {props.info.policy && <ManagedPanel policy={props.info.policy} />}
+
         <section>
-          <h3>Template</h3>
+          <h3>Template{props.info.policy?.template && <span className="lock-tag">Locked</span>}</h3>
           <p className="muted small">Sets the assistant's instructions, models, tools, skills and connectors.</p>
           <select
             className="input"
+            disabled={!!props.info.policy?.template && !props.info.policy.template.includes(",")}
             value={props.info.template.id}
             onChange={async (e) => {
               await api.switchTemplate(e.target.value);

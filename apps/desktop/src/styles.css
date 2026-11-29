@@ -1689,3 +1689,54 @@ table.audit .num {
   background: var(--bg);
   color: var(--ink);
 }
+
+/* Admin policy: a ruled, read-only plate at the top of Settings. */
+.managed {
+  border: 1px solid var(--ink);
+  border-left: 4px solid var(--inside);
+  border-radius: 2px;
+  padding: 12px 14px;
+}
+.managed-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font: 600 11px/1 var(--mono);
+  letter-spacing: 0.08em;
+}
+.managed-mark {
+  color: var(--inside);
+}
+.managed dl {
+  margin: 10px 0 6px;
+  display: grid;
+  gap: 4px;
+}
+.managed dl > div {
+  display: grid;
+  grid-template-columns: 140px 1fr;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.managed dt {
+  font: 500 11px/1.6 var(--mono);
+  text-transform: uppercase;
+  color: var(--mute);
+}
+.managed dd {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.lock-tag {
+  margin-left: 8px;
+  font: 500 10px/1 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 2px 5px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  color: var(--mute);
+  vertical-align: middle;
+}

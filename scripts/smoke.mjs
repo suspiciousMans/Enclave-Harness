@@ -147,6 +147,27 @@ const run = (args, opts = {}) =>
   const m = await run(["memory", "-t", tdir]);
   check("cli memory add and list", m.out.includes("Fiscal year ends in June"), m.out);
 }
+{
+  // Admin policy: locks the template, denies the shell, locks skills, copies the audit log.
+  const central = path.join(tmp, "central-audit");
+  const pf = path.join(tmp, "policy.yaml");
+  fs.writeFileSync(pf, `templates: [smoke]\ntools: { run_shell: deny }\nskills: { create: false }\naudit: { dir: ${JSON.stringify(central)} }\nmessage: Managed by Smoke IT\n`);
+  const penv = { env: { ...env, ENCLAVE_POLICY: pf } };
+  const show = await run(["policy"], penv);
+  check("cli policy shows the admin policy", show.code === 0 && show.out.includes(pf) && show.out.includes("run_shell=deny") && show.out.includes("locked"), show.out);
+  const sk = await run(["skills", "new", "sneaky", "-t", tdir], penv);
+  check("policy blocks creating skills", sk.code !== 0 && /policy does not allow changing skills/.test(sk.out), sk.out);
+  const other = await run(["models", "-t", "default"], penv);
+  check("policy refuses other templates", other.code !== 0 && /does not allow the "default" template/.test(other.out), other.out);
+  const r = await run(["run", "-t", tdir, "-w", ws, "--yes", "do the smoke task"], penv);
+  const files = fs.existsSync(central) ? fs.readdirSync(central) : [];
+  const copied = files.length ? fs.readFileSync(path.join(central, files[0]), "utf8") : "";
+  check("policy denies run_shell even with --yes", r.out.includes("DONE shell said: missing"), r.out);
+  check("policy copies the audit log to the central folder", copied.includes('"tool":"read_file"') && copied.includes('"host":'), files.join(",") + copied.slice(0, 300));
+  const csv = path.join(tmp, "audit.csv");
+  const ex = await run(["log", "--export", csv, "-t", tdir]);
+  check("cli log --export writes CSV", ex.code === 0 && fs.existsSync(csv) && /^ts,session,template/.test(fs.readFileSync(csv, "utf8")) && fs.readFileSync(csv, "utf8").includes("read_file"), ex.out);
+}
 if (process.platform !== "win32") {
   // Full-screen UI in a real pty: it should draw, take /exit and restore the terminal.
   // A tiny Python pty driver works the same on Linux and macOS (BSD and util-linux `script` differ).

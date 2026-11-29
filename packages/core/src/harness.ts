@@ -9,6 +9,7 @@ import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skill
 import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
+import { applyPolicy, auditExporter, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
 import type { HarnessTemplate, ModelConfig, ToolPolicy } from "./template.js";
 import type { AgentEvent, Message, Part, Provider, StopReason } from "./types.js";
 
@@ -23,6 +24,8 @@ export interface HarnessOptions {
   dataDir?: string;
   /** Skill names the user switched off. */
   disabledSkills?: string[];
+  /** The admin policy. Left out, the machine's policy file is read; null runs without one (tests). */
+  policy?: LoadedPolicy | null;
 }
 
 interface RegisteredTool extends Tool {
@@ -40,13 +43,20 @@ export class Harness {
   readonly audit: AuditLog;
   private disabledSkills: string[];
   private mcp = new McpManager();
+  readonly template: HarnessTemplate;
+  /** The admin policy in force, if any. */
+  readonly policy?: LoadedPolicy;
 
-  private constructor(readonly template: HarnessTemplate, opts: HarnessOptions) {
+  private constructor(template: HarnessTemplate, opts: HarnessOptions) {
+    this.policy = opts.policy === undefined ? loadPolicy() : (opts.policy ?? undefined);
+    this.template = template = applyPolicy(template, this.policy);
     this.workspace = path.resolve(opts.workspace ?? template.workspace ?? process.cwd());
+    if (!workspaceAllowed(this.policy, this.workspace))
+      throw new Error(`Your organisation's policy does not allow the workspace ${this.workspace}. Allowed: ${this.policy!.workspaceRoots!.join(", ")}`);
     this.dataDir = opts.dataDir ?? appDataDir();
     this.disabledSkills = opts.disabledSkills ?? [];
     this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
-    this.audit = new AuditLog(path.join(this.dataDir, "audit"));
+    this.audit = new AuditLog(path.join(this.dataDir, "audit"), auditExporter(this.policy, this.dataDir));
     this.reloadSkills();
     for (const [id, cfg] of Object.entries(template.providers)) {
       // ENCLAVE_<PROVIDER>_BASE_URL overrides the template, e.g. ENCLAVE_ENCLAVE_OS_BASE_URL.
@@ -65,7 +75,7 @@ export class Harness {
       if (t && policy !== "deny") this.tools.set(name, { ...t, policy });
     }
     for (const t of this.harnessTools()) {
-      const policy = template.tools[t.spec.name] ?? (t.spec.name === "save_skill" ? "ask" : "allow");
+      const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? (t.spec.name === "save_skill" ? "ask" : "allow"));
       if (policy !== "deny") this.tools.set(t.spec.name, { ...t, policy });
     }
   }
@@ -79,8 +89,8 @@ export class Harness {
     if (disabled) this.disabledSkills = disabled;
     this.skills = collectSkills({
       template: this.template.skills,
-      user: this.userSkillsDir,
-      workspace: path.join(this.workspace, ".enclave", "skills"),
+      user: this.policy?.skills?.userSkills === false ? undefined : this.userSkillsDir,
+      workspace: this.policy?.skills?.userSkills === false ? undefined : path.join(this.workspace, ".enclave", "skills"),
       disabled: this.disabledSkills,
     });
   }
@@ -240,7 +250,10 @@ export class Harness {
 
   static async create(template: HarnessTemplate, opts: HarnessOptions = {}): Promise<Harness> {
     const h = new Harness(template, opts);
-    for (const t of await h.mcp.connect(template.mcp)) if (t.policy !== "deny") h.tools.set(t.spec.name, t);
+    for (const t of await h.mcp.connect(h.template.mcp)) {
+      t.policy = toolPolicy(h.policy, t.spec.name, t.policy);
+      if (t.policy !== "deny") h.tools.set(t.spec.name, t);
+    }
     return h;
   }
 
@@ -258,7 +271,11 @@ export class Harness {
     if (m) return m;
     // Allow ad-hoc "provider/model" references not listed in the template.
     const slash = want.indexOf("/");
-    if (slash > 0 && this.providers.has(want.slice(0, slash))) return { id: want.slice(slash + 1), provider: want.slice(0, slash) };
+    if (slash > 0 && this.providers.has(want.slice(0, slash))) {
+      const adhoc = { id: want.slice(slash + 1), provider: want.slice(0, slash) };
+      if (!modelAllowed(this.policy, adhoc, this.template)) throw new Error(`Your organisation's policy does not allow the model ${want}.`);
+      return adhoc;
+    }
     throw new Error(`Unknown model: ${want}`);
   }
 

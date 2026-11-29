@@ -1,0 +1,34 @@
+# Enclave admin policy. Put it where only administrators can write:
+#   Linux    /etc/enclave/policy.yaml
+#   macOS    /Library/Application Support/Enclave/policy.yaml
+#   Windows  %ProgramData%\Enclave\policy.yaml
+# It can only make templates stricter. A policy that cannot be parsed stops the app from starting.
+
+message: Managed by Acme IT. Questions? it@acme.example
+
+template: acme                 # only this template runs (or: templates: [acme, default])
+
+models: ["enclave-os/*", "ollama/*"]   # allowed "provider/model" patterns
+localOnly: true                # only models marked local
+
+tools:
+  "*": ask                     # every tool asks first, MCP tools included
+  read_file: allow             # a looser entry cannot go below the template's own setting
+  run_shell: deny
+  fetch_url: deny
+
+mcp: [crm]                     # allowed MCP servers; `mcp: false` turns them all off
+
+skills:
+  create: false                # nobody (user or assistant) can create, edit or delete skills
+  userSkills: false            # only the template's skills load
+
+workspaceRoots: ["~/Documents/Acme"]   # workspace must be inside one of these
+
+sandbox: required              # run shell commands only inside the OS sandbox
+sandboxNetwork: false          # no network inside sandboxed commands
+
+audit:
+  dir: //fileserver/enclave-audit        # copy of every entry, as <host>-YYYY-MM-DD.jsonl
+  webhook: https://siem.acme.example/enclave   # one POST per entry; failed sends retry later
+  headers: { Authorization: "Bearer <token>" }

@@ -23,6 +23,12 @@ import {
   writeConfig,
   type AgentEvent,
   type Message,
+  loadPolicy,
+  policySummary,
+  systemPolicyPath,
+  templateAllowed,
+  auditRange,
+  auditCsv,
 } from "@enclave/core";
 
 const VERSION = "0.1.0";
@@ -83,6 +89,8 @@ ${ui.label("usage")}
   enclave skills enable|disable <n>   Switch a skill on or off
   enclave skills delete <name>        Delete one of your skills
   enclave log [-n 50] [--json]        Audit log of every tool call
+  enclave log --export <file>         Export it as .jsonl or .csv (--since/--until YYYY-MM-DD)
+  enclave policy                      Show the admin policy on this machine
   enclave read <file>                 Print the text of a PDF, Word, Excel or PowerPoint file
   enclave search "<question>"         Search the workspace's documents by meaning and words
   enclave index                       Build or refresh the workspace search index
@@ -111,7 +119,9 @@ async function main() {
   if (flags.help) return console.log(HELP);
   const cmd = positional[0] ?? "chat";
   const cfg = readConfig();
-  const templateRef = str("template") ?? cfg.defaultTemplate ?? "default";
+  const policy = loadPolicy();
+  const templateRef = policy?.template ?? str("template") ?? cfg.defaultTemplate ?? "default";
+  if (policy?.template && str("template") && str("template") !== policy.template) console.error(amber(`Your organisation's policy locks the template to ${policy.template}.`));
 
   switch (cmd) {
     case "serve": {
@@ -148,10 +158,30 @@ async function main() {
         return console.log(green(`Saved ${positional[2]}`));
       }
       if (positional[1] === "set-template" && positional[2]) {
+        if (!templateAllowed(policy, positional[2])) throw new Error("Your organisation's policy locks the template.");
         writeConfig({ ...cfg, defaultTemplate: positional[2] });
         return console.log(green(`Default template: ${positional[2]}`));
       }
       return console.log(JSON.stringify({ ...cfg, keys: Object.keys(cfg.keys ?? {}) }, null, 2));
+    }
+    case "policy": {
+      if (!policy) return console.log(`${ui.rule(bold("Admin policy"))}\n${mute(" None on this machine. IT can place one at")} ${systemPolicyPath()}`);
+      const sum = policySummary(policy)!;
+      console.log(ui.rule(bold("Admin policy")));
+      const row = (k: string, v?: string | boolean) => v !== undefined && v !== "" && v !== false && console.log(` ${ui.pad(ui.label(k), 18)}${v === true ? "yes" : v}`);
+      row("file", sum.source);
+      row("message", sum.message);
+      row("template", sum.template);
+      row("models", sum.models);
+      row("local only", sum.localOnly);
+      row("tools", sum.tools && Object.entries(sum.tools).map(([k, v]) => `${k}=${v}`).join("  "));
+      row("mcp servers", sum.mcp);
+      row("skills", sum.skillsLocked ? "locked" : undefined);
+      row("user skills", sum.userSkills ? undefined : "off");
+      row("workspaces", sum.workspaceRoots?.join(", "));
+      row("sandbox", sum.sandbox);
+      row("audit export", sum.auditExport);
+      return;
     }
     case "sessions": {
       for (const s of new SessionStore(sessionsDir()).list()) console.log(`${dim(s.id)}  ${s.title}  ${dim(s.model)}`);
@@ -161,6 +191,7 @@ async function main() {
 
   const template = loadTemplate(templateRef, templatePaths());
   const harness = await Harness.create(template, {
+    policy: policy ?? null,
     workspace: str("workspace") ?? cfg.workspace,
     keys: cfg.keys,
     disabledSkills: cfg.disabledSkills,
@@ -386,6 +417,8 @@ function skillsCommand(harness: Harness) {
     if (s.resources.length) console.log(`\n${ui.label("resources")}\n${s.resources.map((r) => "  " + r).join("\n")}`);
     return;
   }
+  const locked = harness.policy?.skills?.create === false;
+  if (locked && (sub === "new" || sub === "delete")) throw new Error("Your organisation's policy does not allow changing skills.");
   if (sub === "new") {
     if (!name) throw new Error('usage: enclave skills new <name> -d "when to use it"');
     const file = createSkill(harness.userSkillsDir, {
@@ -424,6 +457,15 @@ function printSkills(harness: Harness) {
 }
 
 function logCommand(harness: Harness) {
+  const out = str("export");
+  if (out) {
+    const entries = auditRange(harness.audit.dir, str("since"), str("until"));
+    const csv = (str("format") ?? (out.endsWith(".csv") ? "csv" : "jsonl")) === "csv";
+    const text = csv ? auditCsv(entries) : entries.map((e) => JSON.stringify(e)).join("\n") + (entries.length ? "\n" : "");
+    if (out === "-") return void process.stdout.write(text);
+    fs.writeFileSync(out, text);
+    return console.log(`${green("Exported")} ${entries.length} tool calls to ${out}`);
+  }
   const entries = harness.audit.read({ limit: Number(str("limit")) || 30 });
   if (flags.json) return console.log(JSON.stringify(entries, null, 2));
   console.log(ui.rule(bold("Audit log")));

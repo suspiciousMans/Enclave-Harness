@@ -341,6 +341,10 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       if (l.length) l.push("");
       l.push(fit(` ${ui.label(t)}${right ? " ".repeat(Math.max(1, w - t.length - visibleLen(right) - 2)) + right : ""}`, w), ` ${ui.ink("━".repeat(w - 2))}`);
     };
+    if (harness.policy) {
+      section("managed", ui.blue("■"));
+      for (const x of wrap(harness.policy.message ?? "Set by your IT team.", w - 3)) l.push(` ${ui.mute(x)}`);
+    }
     section("plan");
     if (!plan.length) l.push(` ${ui.mute("No plan yet")}`);
     for (const s of plan) {

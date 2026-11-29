@@ -113,6 +113,21 @@ Every tool call is appended to `<data folder>/audit/YYYY-MM-DD.jsonl`: time, cha
 
 Memory is a short list of facts the assistant keeps between chats (`memory` tool, the Memory view, `enclave memory`). An `ENCLAVE.md` in the workspace is read into every chat as project notes.
 
+## Admin policy
+
+IT can manage a machine with a policy file that users cannot change: `/etc/enclave/policy.yaml`, `/Library/Application Support/Enclave/policy.yaml` or `%ProgramData%\Enclave\policy.yaml`. It only tightens. It can:
+
+- lock the template;
+- narrow the models (or allow local models only);
+- raise tool approvals (`"*": ask`, `run_shell: deny`);
+- limit MCP servers, lock skills and restrict the workspace;
+- require the shell sandbox;
+- copy every audit entry to a shared folder or a webhook.
+
+See [docs/policy.example.yaml](docs/policy.example.yaml). `enclave policy` shows what is in force, and the app's Settings shows the locked fields. A policy that can't be parsed stops the app instead of running unmanaged.
+
+Export the audit log with `enclave log --export audit.csv --since 2026-11-01` (`.jsonl` or `.csv`).
+
 ## Engine API
 
 `enclave serve` exposes a local HTTP + SSE API (the desktop app uses it): `GET /api/info`, `GET|POST /api/sessions`, `POST /api/sessions/:id/messages` (streams agent events), `POST /api/approvals/:callId`, `POST /api/sessions/:id/stop`, `GET|PUT /api/config`, `GET|POST /api/templates`, `GET|POST /api/skills`, `GET|PUT|DELETE /api/skills/:name`, `GET|PUT /api/memory`, `GET /api/audit`. Pass `--token` to require a bearer token.

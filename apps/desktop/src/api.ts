@@ -39,6 +39,21 @@ export interface Info {
   mcpErrors: Record<string, string>;
   workspace: string;
   platform: string;
+  /** Set when IT manages this machine with an admin policy file. */
+  policy?: {
+    source: string;
+    message?: string;
+    template?: string;
+    models?: string;
+    localOnly: boolean;
+    tools?: Record<string, string>;
+    mcp?: string;
+    skillsLocked: boolean;
+    userSkills: boolean;
+    workspaceRoots?: string[];
+    sandbox?: string;
+    auditExport?: string;
+  };
 }
 export interface Config {
   defaultTemplate?: string;

@@ -182,3 +182,71 @@ test("search index: words, meaning, pages and incremental updates", async () => 
   assert.equal((await broken.search("invoice overdue"))[0].file, "notes.md");
   assert.match(broken.embedError ?? "", /model not found/);
 });
+
+import { applyPolicy, auditExporter, loadPolicy, stricter, workspaceAllowed } from "./policy.js";
+import { auditCsv, auditRange } from "./audit.js";
+
+test("admin policy only tightens a template", async () => {
+  const dir = tmp();
+  const f = path.join(dir, "policy.yaml");
+  fs.writeFileSync(
+    f,
+    [
+      "templates: [default]",
+      "models: ['ollama/*']",
+      "tools: { '*': ask, run_shell: deny, read_file: allow }",
+      "skills: { create: false }",
+      `workspaceRoots: [${JSON.stringify(dir)}]`,
+      `audit: { dir: ${JSON.stringify(path.join(dir, "central"))} }`,
+    ].join("\n"),
+  );
+  const p = loadPolicy(f)!;
+  assert.equal(p.source, f);
+  assert.equal(stricter("allow", "ask"), "ask");
+  assert.equal(stricter("deny", "allow"), "deny");
+
+  const base = loadTemplate("default", [templates]);
+  const t = applyPolicy(base, p);
+  assert.ok(t.models.every((m) => m.provider === "ollama"));
+  assert.equal(t.tools.run_shell, "deny");
+  // "*" raises allow to ask; a looser per-tool entry cannot lower it below the template.
+  assert.equal(t.tools.list_dir, "ask");
+  assert.throws(() => applyPolicy(loadTemplate("client-example", [templates]), p), /does not allow the "client-example" template/);
+  assert.ok(workspaceAllowed(p, path.join(dir, "sub")));
+  assert.ok(!workspaceAllowed(p, os.tmpdir()));
+
+  const ws = path.join(dir, "ws");
+  fs.mkdirSync(ws);
+  const h = await Harness.create(base, { workspace: ws, dataDir: path.join(dir, "data"), policy: p });
+  assert.ok(!h.tools.has("run_shell"));
+  assert.ok(!h.tools.has("save_skill"));
+  assert.equal(h.tools.get("write_file")?.policy, "ask");
+  assert.throws(() => h.model("anthropic/claude-x"), /policy does not allow the model/);
+  await assert.rejects(Harness.create(base, { workspace: os.tmpdir(), dataDir: path.join(dir, "data"), policy: p }), /does not allow the workspace/);
+
+  // Audit entries are copied to the central folder, and export as CSV.
+  h.audit.append({ ts: "2026-11-29T10:00:00.000Z", template: "default", model: "m", tool: "read_file", input: { path: "a,b" }, decision: "auto", ok: true, ms: 3, summary: 'said "hi"' });
+  const central = fs.readdirSync(path.join(dir, "central"));
+  assert.equal(central.length, 1);
+  assert.match(central[0], /-2026-11-29\.jsonl$/);
+  assert.match(fs.readFileSync(path.join(dir, "central", central[0]), "utf8"), /"host":/);
+  const range = auditRange(h.audit.dir, "2026-11-29", "2026-11-29");
+  assert.equal(range.length, 1);
+  assert.match(auditCsv(range), /^ts,session,template,model,tool,decision,ok,ms,input,summary\n2026-11-29T10:00:00.000Z,,default,m,read_file,auto,true,3,"{""path"":""a,b""}","said ""hi"""\n$/);
+  assert.equal(auditRange(h.audit.dir, "2026-11-30").length, 0);
+  await h.close();
+});
+
+test("a broken policy file fails closed, and failed webhook sends are kept", async () => {
+  const dir = tmp();
+  const f = path.join(dir, "policy.yaml");
+  fs.writeFileSync(f, "tools: { run_shell: maybe }");
+  assert.throws(() => loadPolicy(f), /unknown policy "maybe"/);
+  fs.writeFileSync(f, "tools: [oops");
+  assert.throws(() => loadPolicy(f), /could not be read/);
+
+  const exp = auditExporter({ audit: { webhook: "http://127.0.0.1:9/audit" } }, dir)!;
+  exp({ ts: "2026-11-29T10:00:00.000Z", template: "t", model: "m", tool: "x", input: {}, decision: "auto", ok: true, ms: 1, summary: "" });
+  for (let i = 0; i < 50 && !fs.existsSync(path.join(dir, "audit", "outbox.jsonl")); i++) await new Promise((r) => setTimeout(r, 100));
+  assert.match(fs.readFileSync(path.join(dir, "audit", "outbox.jsonl"), "utf8"), /"tool":"x"/);
+});
