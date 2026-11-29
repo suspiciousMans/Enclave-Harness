@@ -47,9 +47,11 @@ import {
   setAnalysisWorker,
   priceLabel,
   speedLabel,
+  VERSION as ENGINE_VERSION,
+  NoticeCenter,
+  isThinkingLevel,
 } from "@enclave/core";
 
-const VERSION = "0.1.0";
 
 // ---------- tiny arg parser ----------
 const argv = process.argv.slice(2);
@@ -77,6 +79,9 @@ import * as ui from "./ui.js";
 import { runTui } from "./tui.js";
 import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
+import { agentsCommand, workflowsCommand } from "./studio-cli.js";
+import { noticeLines } from "./tui.js";
+const VERSION = ENGINE_VERSION;
 const { bold, dim, red, green, amber, mute } = ui;
 const accent = ui.ink;
 const cyan = ui.blue;
@@ -133,6 +138,11 @@ ${ui.label("usage")}
   enclave read <file>                 Print the text of a PDF, Word, Excel or PowerPoint file
   enclave search "<question>"         Search the workspace's documents by meaning and words
   enclave index                       Build or refresh the workspace search index
+  enclave agents                      Custom agents · starters · new "<name>" [--starter n] · show · edit
+              [--agent <name>]         Chat or run as an agent · export|import|history|add <id> <files…>
+  enclave workflows                   Workflows · starters · new [--starter n] · show · edit · on|off <id>
+              run <id> [k=v …]         Run one here (approvals ask in the terminal) · runs · rerun
+  enclave notices                     Updates and problems worth knowing about · enclave update
   enclave projects                    Projects · new "<name>" · add <id> <files…> · show <id>
               [--project <id>]         Chat or run inside a project (its instructions and files)
   enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
@@ -157,6 +167,8 @@ ${ui.label("options")}
       --resume <id>          Continue a saved chat
       --plain                Line-by-line chat instead of the full-screen UI
       --speak                Read each reply aloud
+      --agent <name>         Talk to (or run as) a custom agent
+      --think <level>        How hard the model thinks: off, low, medium, high, max
   -p, --port <n>             Port for serve (default 4317, 0 = random)
       --token <t>            Bearer token required by serve
 `;
@@ -295,6 +307,23 @@ async function main() {
           console.log(dim(`  ${[priceLabel(m), speedLabel(harness.stats.speed(ref))].filter(Boolean).join(" · ")}`));
         }
       }
+      return;
+    }
+    if (cmd === "agents" || cmd === "agent") return await agentsCommand(harness, positional.slice(1), flags);
+    if (cmd === "workflows" || cmd === "workflow" || cmd === "wf") return await workflowsCommand(harness, positional.slice(1), flags);
+    if (cmd === "notices" || cmd === "update") {
+      const nc = new NoticeCenter(path.join(harness.dataDir, "notices.json"));
+      const off = policy?.updates === false || cfg.updates?.check === false;
+      const r = off ? undefined : await nc.checkForUpdate({ repo: harness.template.updates?.repo, ...(cfg.updates ?? {}) }, cmd === "update");
+      if (cmd === "update") {
+        if (off) return console.log(mute("Update checks are off on this machine."));
+        return console.log(r ? `${ui.blue("■")} ${bold(`Enclave ${r.version}`)} is available (you have ${VERSION}).
+  ${ui.blue(r.url)}` : `${green("■")} You have the newest version (${VERSION}).`);
+      }
+      const list = nc.list(await harness.health(str("model")));
+      console.log(ui.rule(bold("Notices")));
+      if (!list.length) console.log(mute(" Nothing needs your attention."));
+      for (const n of list) console.log(noticeLines(n).map((l) => " " + l).join("\n"));
       return;
     }
     if (cmd === "run") {
@@ -557,6 +586,20 @@ function renderer() {
 const short = ui.short;
 const stamp = (iso: string) => new Date(iso).toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
+function agentFlag(harness: Harness): string | undefined {
+  const ref = str("agent");
+  if (!ref) return undefined;
+  const a = harness.agents.find(ref);
+  if (!a) throw new Error(`No agent named ${ref}. Run: enclave agents`);
+  return a.id;
+}
+
+function thinkFlag() {
+  const t = str("think") ?? readConfig().thinking;
+  if (t !== undefined && !isThinkingLevel(t)) throw new Error("--think is off, low, medium, high or max");
+  return t;
+}
+
 async function runOnce(harness: Harness, prompt: string) {
   const files = str("attach") ? attachFiles(harness, str("attach")!.split(",").map((x) => x.trim()).filter(Boolean)) : [];
   if (files.length) console.log(mute(`attached ${files.join(", ")}`));
@@ -566,6 +609,8 @@ async function runOnce(harness: Harness, prompt: string) {
     await harness.run(messages, {
       project: projectFlag(harness),
       model: str("model"),
+      agent: agentFlag(harness),
+      thinking: thinkFlag(),
       emit: speakReplies(harness, renderer()),
       approve: async (call) => {
         if (flags.yes) return true;
@@ -709,9 +754,30 @@ async function chat(harness: Harness) {
   let session = resume ? store.get(resume) : undefined;
   if (resume && !session) throw new Error(`No saved chat ${resume}`);
   session ??= Object.assign(store.create(harness.template.id, modelRef), projectFlag(harness) ? { project: projectFlag(harness) } : {});
+  const ag = agentFlag(harness);
+  if (ag) {
+    const a = harness.agents.get(ag)!;
+    session.agent = ag;
+    if (a.model && !str("model"))
+      try {
+        model = harness.model(a.model);
+        modelRef = `${model.provider}/${model.id}`;
+        session.model = modelRef;
+      } catch {
+        /* keep the default model */
+      }
+    session.thinking ??= a.thinking;
+  }
+  if (thinkFlag()) session.thinking = thinkFlag();
 
   if (process.stdin.isTTY && process.stdout.isTTY && !flags.plain && !process.env.ENCLAVE_PLAIN) {
-    return runTui({ harness, store, session, modelRef, speak: !!flags.speak });
+    // Updates and problems: what is known now, with a fresh update check in the background for next time.
+    const cfg = readConfig();
+    const nc = new NoticeCenter(path.join(harness.dataDir, "notices.json"));
+    if (loadPolicy()?.updates !== false && cfg.updates?.check !== false) void nc.checkForUpdate({ repo: harness.template.updates?.repo, ...(cfg.updates ?? {}) });
+    const notices = nc.list(await harness.health(modelRef));
+    for (const n of notices) if (n.level === "new" || n.level === "update") nc.dismiss(n.id);
+    return runTui({ harness, store, session, modelRef, speak: !!flags.speak, notices });
   }
 
   const home = process.env.HOME || process.env.USERPROFILE || "";
@@ -817,6 +883,8 @@ async function chat(harness: Harness) {
       await harness.run(session.messages, {
         project: session.project,
         model: modelRef,
+        thinking: session.thinking,
+        agent: session.agent,
         signal: ac.signal,
         sessionId: session.id,
         emit: speakReplies(harness, (e) => {
