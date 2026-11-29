@@ -93,17 +93,31 @@ fn start_engine(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Set by release builds that are signed for auto-update (see SIGNING.md). Unsigned builds leave the
+/// updater out entirely, so they never check for or install updates.
+const UPDATER_ENABLED: Option<&str> = option_env!("ENCLAVE_UPDATER");
+
+#[tauri::command]
+fn updater_enabled() -> bool {
+    UPDATER_ENABLED.is_some()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_process::init());
+    if UPDATER_ENABLED.is_some() {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let app = builder
         .manage(Engine {
             port: Mutex::new(None),
             error: Mutex::new(None),
             token: uuid::Uuid::new_v4().to_string(),
             child: Mutex::new(None),
         })
-        .invoke_handler(tauri::generate_handler![engine_info])
+        .invoke_handler(tauri::generate_handler![engine_info, updater_enabled])
         .setup(|app| {
             if let Err(e) = start_engine(app.handle()) {
                 *app.state::<Engine>().error.lock().unwrap() = Some(e);

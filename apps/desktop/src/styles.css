@@ -1669,3 +1669,23 @@ table.audit .num {
   width: 30px;
   height: 30px;
 }
+
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  text-transform: uppercase;
+  padding: 7px 10px;
+  border: 1px solid var(--ink);
+  border-radius: var(--r);
+  background: var(--ink);
+  color: var(--bg);
+}
+.update-pill .sq {
+  background: var(--inside);
+}
+.update-pill:hover:not(:disabled) {
+  background: var(--bg);
+  color: var(--ink);
+}

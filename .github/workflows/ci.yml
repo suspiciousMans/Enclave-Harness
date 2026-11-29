@@ -49,9 +49,58 @@ jobs:
         run: npm run engine:compile
         env:
           TARGET_TRIPLE: ${{ matrix.target }}
+      # Signing and auto-update turn on once the secrets in SIGNING.md exist; until then the build is unsigned.
+      - name: Signing setup
+        shell: bash
+        env:
+          S_TAURI_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          S_TAURI_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          S_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          S_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          S_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          S_APPLE_ID: ${{ secrets.APPLE_ID }}
+          S_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          S_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          UPDATER_PUBKEY: ${{ secrets.UPDATER_PUBKEY }}
+        run: |
+          # Only export secrets that are set: an empty APPLE_CERTIFICATE makes the Tauri CLI fail.
+          put() { [ -n "$2" ] && { printf '%s<<__EOF__\n%s\n__EOF__\n' "$1" "$2" >> "$GITHUB_ENV"; }; return 0; }
+          put TAURI_SIGNING_PRIVATE_KEY "$S_TAURI_KEY"
+          put TAURI_SIGNING_PRIVATE_KEY_PASSWORD "$S_TAURI_KEY_PASSWORD"
+          if [ "$RUNNER_OS" = macOS ]; then
+            put APPLE_CERTIFICATE "$S_APPLE_CERTIFICATE"; put APPLE_CERTIFICATE_PASSWORD "$S_APPLE_CERTIFICATE_PASSWORD"
+            put APPLE_SIGNING_IDENTITY "$S_APPLE_SIGNING_IDENTITY"
+            put APPLE_ID "$S_APPLE_ID"; put APPLE_PASSWORD "$S_APPLE_PASSWORD"; put APPLE_TEAM_ID "$S_APPLE_TEAM_ID"
+          fi
+      - name: Import Windows signing certificate
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CERT: ${{ secrets.WINDOWS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:CERT) { Write-Host "no WINDOWS_CERTIFICATE secret: unsigned build"; exit 0 }
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT))
+          $pw = ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force
+          $c = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pw
+          Remove-Item $pfx
+          "WINDOWS_CERT_THUMBPRINT=$($c.Thumbprint)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Release config (version, signing, updater)
+        shell: bash
+        env:
+          UPDATER_PUBKEY: ${{ secrets.UPDATER_PUBKEY }}
+          UPDATER_ENDPOINT: ${{ vars.UPDATER_ENDPOINT }}
+        run: node scripts/release-config.mjs
+      - name: Sign the CLI binary (Windows)
+        if: runner.os == 'Windows' && env.WINDOWS_CERT_THUMBPRINT != ''
+        shell: pwsh
+        run: |
+          $st = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          & $st.FullName sign /sha1 $env:WINDOWS_CERT_THUMBPRINT /fd sha256 /tr http://timestamp.digicert.com /td sha256 apps/desktop/src-tauri/binaries/enclave-engine-${{ matrix.target }}.exe
       - name: Build desktop app
         working-directory: apps/desktop
-        run: npx tauri build --target ${{ matrix.target }}
+        run: npx tauri build --target ${{ matrix.target }} --config src-tauri/release.conf.json
       - name: Smoke test CLI binary (agent loop, tools, approvals, templates, engine API)
         if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
@@ -125,6 +174,8 @@ jobs:
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.exe
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.AppImage
             apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.deb
+            apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.app.tar.gz
+            apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**/*.sig
             apps/desktop/src-tauri/binaries/enclave-engine-*
           if-no-files-found: warn
 
@@ -168,6 +219,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -175,10 +227,22 @@ jobs:
         run: |
           mkdir -p dist
           find artifacts -type f \( -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' \) ! -name 'linuxdeploy*' ! -name 'enclave-engine*' -exec cp {} dist/ \;
+          # Updater bundles: both Macs make "Enclave.app.tar.gz", so name them by target.
+          for f in $(find artifacts -type f \( -name '*.app.tar.gz' -o -name '*.app.tar.gz.sig' \)); do
+            t=$(echo "$f" | sed -E 's#^artifacts/enclave-([^/]+)/.*#\1#'); cp "$f" "dist/$(basename "$f" | sed "s/\.app\.tar\.gz/_${t}.app.tar.gz/")"
+          done
+          find artifacts -type f -name '*.sig' ! -name '*.app.tar.gz.sig' -exec cp {} dist/ \;
           for f in $(find artifacts -type f -name 'enclave-engine-*'); do
             b=$(basename "$f"); cp "$f" "dist/${b/enclave-engine/enclave-cli}"
           done
           ls -la dist
+      - name: Updater manifest
+        id: manifest
+        run: |
+          V=0.1.${{ github.run_number }}
+          if node scripts/updater-manifest.mjs dist "$V" "https://github.com/${{ github.repository }}/releases/download/v0.1.0-build.${{ github.run_number }}"; then
+            mkdir -p updates && mv dist/latest.json updates/ && echo "ready=1" >> "$GITHUB_OUTPUT"
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.1.0-build.${{ github.run_number }}
@@ -193,3 +257,14 @@ jobs:
             Local models: install Ollama and run `ollama pull llama3.3` (or pick a cloud model and add a key in Settings).
             `enclave-cli-*` files are the standalone CLI for each platform.
           files: dist/*
+      # The app checks this fixed URL for updates; it only appears once signing is set up.
+      - name: Publish latest.json to the "updates" release
+        if: steps.manifest.outputs.ready == '1'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: updates
+          name: Auto-update feed
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          body: The desktop app reads latest.json from here to find new versions.
+          files: updates/latest.json

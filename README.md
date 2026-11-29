@@ -30,6 +30,8 @@ npm run desktop:dev         # dev window with hot reload
 cd apps/desktop && npx tauri build   # installer (.dmg / .msi / .AppImage / .deb)
 ```
 
+Signed installers and auto-update switch on when the signing secrets are added to the repository; see [SIGNING.md](SIGNING.md).
+
 For UI work in a browser: `enclave serve` in one terminal, `npm run dev -w @enclave/desktop` in another, then open http://localhost:1420.
 
 ## Models

@@ -16,6 +16,7 @@ import {
   type SkillInfo,
 } from "./api";
 import { Icon } from "./icons";
+import { checkForUpdate, type UpdateState } from "./updates";
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean };
@@ -106,6 +107,15 @@ export default function App() {
   });
 
   useEffect(() => applyTheme(theme), [theme]);
+
+  const [update, setUpdate] = useState<UpdateState>();
+  const [installing, setInstalling] = useState(false);
+  useEffect(() => {
+    const run = () => checkForUpdate().then(setUpdate).catch(() => {});
+    run();
+    const t = setInterval(run, 6 * 60 * 60 * 1000);
+    return () => clearInterval(t);
+  }, []);
 
   const refreshSessions = useCallback(() => api.sessions().then(setSessions).catch(() => {}), []);
   const loadInfo = useCallback(async () => {
@@ -322,6 +332,24 @@ export default function App() {
           ))}
         </nav>
         <div className="spacer" />
+        {update && (
+          <button
+            className="update-pill mono"
+            disabled={installing}
+            title={update.notes ?? "A signed update is ready"}
+            onClick={async () => {
+              setInstalling(true);
+              try {
+                await update.install();
+              } catch (e) {
+                setNotice(`Update failed: ${(e as Error).message}`);
+                setInstalling(false);
+              }
+            }}
+          >
+            <span className="sq" /> {installing ? "Installing…" : `Update ${update.version} · restart`}
+          </button>
+        )}
         <div className={`boundary ${local ? "inside" : "outside"}`} title={local ? "This model runs on this machine or your network" : "This model runs at a cloud provider"}>
           <span className="sq" />
           {local ? "Local model" : "Cloud model"}
