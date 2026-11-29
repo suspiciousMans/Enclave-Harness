@@ -269,6 +269,7 @@ async function main() {
     instructions: cfg.instructions,
     mcp: cfg.mcp,
     connectors: cfg.connectors,
+    browser: cfg.browser,
   });
   for (const [name, err] of Object.entries(harness.mcpErrors)) console.error(red(`MCP ${name} failed: ${err}`));
 

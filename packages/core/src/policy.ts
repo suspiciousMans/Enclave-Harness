@@ -25,6 +25,8 @@ export interface AdminPolicy {
   tools?: Record<string, ToolPolicy>;
   /** Allowed MCP server names; `false` turns off every MCP server. */
   mcp?: string[] | false;
+  /** false turns off browser control. */
+  browser?: boolean;
   /** false turns off team sharing on the local network. */
   sharing?: boolean;
   /** Allowed built-in connectors (email, calendar, drive); `false` turns them all off. */
@@ -164,6 +166,7 @@ export function policySummary(p: LoadedPolicy | undefined) {
     tools: p.tools,
     mcp: p.mcp === false ? "off" : p.mcp?.join(", "),
     sharing: p.sharing === false ? "off" : undefined,
+    browser: p.browser === false ? "off" : undefined,
     connectors: p.connectors === false ? "off" : p.connectors?.join(", "),
     skillsLocked: p.skills?.create === false,
     userSkills: p.skills?.userSkills !== false,

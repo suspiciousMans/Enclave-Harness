@@ -312,3 +312,36 @@ test("data analysis runs the model's code over parsed tables, draws charts, and 
   await assert.rejects(tool.run({ files: ["sales.csv"], code: "return rows('nope')" }, ctx), /no table nope/);
   await h.close();
 });
+
+test("browser control opens a page, numbers its controls, types, submits and clicks", { skip: !(await import("./browser.js")).findBrowser() && "no Chrome or Chromium here" }, async () => {
+  const { BrowserController, browserTools } = await import("./browser.js");
+  const http = await import("node:http");
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url!, "http://x");
+    res.writeHead(200, { "content-type": "text/html" });
+    if (u.pathname === "/search") return res.end(`<h1>Results for ${u.searchParams.get("q")}</h1><a href="/item">Blue kettle £20</a>`);
+    if (u.pathname === "/item") return res.end(`<h1>Blue kettle</h1><button onclick="document.body.insertAdjacentHTML('beforeend','<p>Added to basket</p>')">Add to basket</button>`);
+    res.end(`<title>Shop</title><form action="/search"><label>Find <input name="q"></label><button>Go</button></form><select id="s"><option>Small</option><option>Large</option></select>`);
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+  const b = new BrowserController(tmp(), { headless: true });
+  try {
+    const tools = Object.fromEntries(browserTools(b).map((t) => [t.spec.name, t]));
+    assert.equal(tools.browser_click.policy, "ask");
+    const page = await tools.browser_open.run({ url: `${base}/` }, { workspace: "." });
+    assert.match(page, /Page: Shop/);
+    assert.match(page, /\[1\] text "Find"/);
+    assert.match(page, /\[3\] select = "Small" options: Small \| Large/);
+    assert.match(await tools.browser_type.run({ element: 3, text: "large" }, { workspace: "." }), /\[3\] select = "Large"/);
+    const results = await tools.browser_type.run({ element: 1, text: "kettle", submit: true }, { workspace: "." });
+    assert.match(results, /Results for kettle/);
+    const item = await tools.browser_click.run({ element: 1 }, { workspace: "." });
+    assert.match(item, /Address: .*\/item/);
+    assert.match(await tools.browser_click.run({ element: 1 }, { workspace: "." }), /Added to basket/);
+    assert.match(await tools.browser_back.run({}, { workspace: "." }), /Results for kettle/);
+  } finally {
+    await b.close();
+    srv.close();
+  }
+});

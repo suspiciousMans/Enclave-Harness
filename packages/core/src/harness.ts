@@ -10,6 +10,7 @@ import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
 import { ProjectStore, projectTool } from "./projects.js";
+import { BrowserController, browserTools, findBrowser, type BrowserSettings } from "./browser.js";
 import { describeTables, loadTables, runAnalysis, type Table } from "./analysis.js";
 import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
@@ -38,6 +39,8 @@ export interface HarnessOptions {
   mcp?: Record<string, McpServerConfig>;
   /** Built-in connectors (email, calendar, drive) the user set up, over the template's presets. */
   connectors?: ConnectorSettings;
+  /** Browser control settings from the user (program path, headless). */
+  browser?: BrowserSettings;
   /** The admin policy. Left out, the machine's policy file is read; null runs without one (tests). */
   policy?: LoadedPolicy | null;
 }
@@ -72,6 +75,8 @@ export class Harness {
   /** Built-in connectors that are switched on, with how many tools each added. */
   readonly connectors: { name: BuiltinConnector; tools: string[] }[] = [];
   private keys: Record<string, string>;
+  /** The assistant's browser, when one is installed and allowed. */
+  readonly browser?: BrowserController;
 
   private constructor(template: HarnessTemplate, opts: HarnessOptions) {
     this.policy = opts.policy === undefined ? loadPolicy() : (opts.policy ?? undefined);
@@ -116,6 +121,14 @@ export class Harness {
         added.push(t.spec.name);
       }
       this.connectors.push({ name, tools: added });
+    }
+    const bs = { ...(template.browser ?? {}), ...(opts.browser ?? {}) };
+    if (this.policy?.browser !== false && findBrowser(bs)) {
+      this.browser = new BrowserController(path.join(this.dataDir, "browser-profile"), bs);
+      for (const t of browserTools(this.browser)) {
+        const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? t.policy);
+        if (policy !== "deny") this.tools.set(t.spec.name, { ...t, policy });
+      }
     }
     for (const t of this.harnessTools()) {
       const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? (t.spec.name === "save_skill" ? "ask" : "allow"));
@@ -406,6 +419,7 @@ export class Harness {
   }
 
   async close() {
+    await this.browser?.close();
     await this.mcp.close();
   }
 

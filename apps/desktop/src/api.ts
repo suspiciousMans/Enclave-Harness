@@ -58,6 +58,7 @@ export interface Info {
   recentWorkspaces?: string[];
   scheduler?: boolean;
   voice?: VoiceStatus;
+  browser?: { available: boolean; path: string | null; allowed: boolean };
   /** Prefix for workspace files on the preview route, e.g. image thumbnails. */
   rawBase?: string;
   /** Set when IT manages this machine with an admin policy file. */
@@ -89,6 +90,7 @@ export interface Config {
   connectors?: ConnectorSettings;
   voice?: VoiceSettings;
   sharing?: SharingSettings;
+  browser?: BrowserSettings;
   recentWorkspaces?: string[];
 }
 export interface VoiceStatus {
@@ -108,6 +110,10 @@ export interface VoiceSettings {
   language?: string;
   voice?: string;
   rate?: number;
+}
+export interface BrowserSettings {
+  path?: string;
+  headless?: boolean;
 }
 export interface SharingSettings {
   enabled?: boolean;

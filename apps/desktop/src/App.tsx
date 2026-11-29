@@ -11,6 +11,7 @@ import {
   type ConnectorSettings,
   type DriveRoot,
   type SharingSettings,
+  type BrowserSettings,
   type SharingState,
   type ShelfItem,
   type Project,
@@ -1183,8 +1184,14 @@ function Working() {
 
 /** Where a tool's data goes. Only traffic that leaves the machine is called out in colour. */
 const custody = (name: string): { label: string; out: boolean } =>
-  name === "fetch_url"
-    ? { label: "outbound", out: true }
+  name === "fetch_url" || name.startsWith("browser_")
+    ? { label: name.startsWith("browser_") ? "browser" : "outbound", out: true }
+    : name === "email_send"
+      ? { label: "sends mail", out: true }
+    : /^(email|calendar|drive)_/.test(name)
+      ? { label: "connector", out: false }
+    : name === "analyze_data"
+      ? { label: "sandbox", out: false }
     : name.includes("__")
       ? { label: "connector", out: false }
       : name === "run_shell"
@@ -2694,6 +2701,31 @@ function VoiceSettingsPanel(props: { value: VoiceSettings; setValue: (v: VoiceSe
   );
 }
 
+/** Browser control: which browser, and whether its window shows. */
+function BrowserSettingsPanel(props: { info: Info; value: BrowserSettings; setValue: (v: BrowserSettings) => void }) {
+  const b = props.info.browser;
+  const v = props.value;
+  return (
+    <section>
+      <h3>Browser{b && !b.allowed && <span className="lock-tag">Off by policy</span>}</h3>
+      <p className="muted small">For web tasks the assistant uses its own window of a browser on this computer, with a separate profile: your own browser, logins and history are not touched. Clicking and typing ask first.</p>
+      <div className="ruled tool-list">
+        <div className="tool-row">
+          <span className="grow small">{b?.path ? <span className="mono">{b.path}</span> : "No Chrome, Edge, Brave or Chromium found. Install one, or give its path below."}</span>
+          <span className={`tag ${b?.available ? "allow" : "ask"}`}>{b?.available ? "ready" : "not found"}</span>
+        </div>
+      </div>
+      <label className="field">
+        <span>Browser program</span>
+        <input className="input mono" placeholder="found automatically" value={v.path ?? ""} onChange={(e) => props.setValue({ ...v, path: e.target.value || undefined })} />
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={!!v.headless} onChange={(e) => props.setValue({ ...v, headless: e.target.checked })} /> Work without showing the browser window
+      </label>
+    </section>
+  );
+}
+
 function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => void; onClose: () => void; onChanged: () => Promise<void> }) {
   const [cfg, setCfg] = useState<Config>();
   const [templates, setTemplates] = useState<{ id: string; name: string; description?: string }[]>([]);
@@ -2704,6 +2736,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [connectors, setConnectors] = useState<ConnectorSettings>({});
   const [voice, setVoice] = useState<VoiceSettings>({});
   const [sharing, setSharing] = useState<SharingSettings>({});
+  const [browser, setBrowser] = useState<BrowserSettings>({});
   const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -2718,6 +2751,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setConnectors(c.connectors ?? {});
       setVoice(c.voice ?? {});
       setSharing(c.sharing ?? {});
+      setBrowser(c.browser ?? {});
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -2726,7 +2760,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -2824,6 +2858,8 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
         <VoiceSettingsPanel value={voice} setValue={setVoice} />
 
         <SharingSettingsPanel value={sharing} setValue={setSharing} locked={props.info.policy?.sharing === "off"} />
+
+        <BrowserSettingsPanel info={props.info} value={browser} setValue={setBrowser} />
 
         <BuiltinConnectors info={props.info} value={connectors} setValue={setConnectors} keys={keys} setKeys={setKeys} />
 

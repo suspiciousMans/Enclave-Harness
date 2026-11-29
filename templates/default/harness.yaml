@@ -78,6 +78,15 @@ tools:
   edit_file: ask
   run_shell: ask
   analyze_data: allow
+  # Browser control (when Chrome, Edge, Brave or Chromium is installed): reading allows, acting asks.
+  browser_open: allow
+  browser_read: allow
+  browser_click: ask
+  browser_type: ask
+  # Built-in connectors, once set up in Settings: reading allows, sending and adding ask.
+  email_send: ask
+  email_draft: ask
+  calendar_add_event: ask
   save_skill: ask
   artifact: allow
 

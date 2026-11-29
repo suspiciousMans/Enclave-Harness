@@ -80,6 +80,8 @@ export interface HarnessTemplate {
   sandboxNetwork?: boolean;
   /** Presets for the built-in connectors, e.g. the client's mail server. Passwords never go here. */
   connectors?: import("./connectors/index.js").ConnectorSettings;
+  /** Browser control: program path and whether it runs without a window. */
+  browser?: import("./browser.js").BrowserSettings;
   /** Voice input and read-aloud settings, e.g. a Whisper server on the client's network. */
   voice?: import("./voice.js").VoiceSettings;
   /** Absolute folder the template was loaded from (set by the loader). */
@@ -149,6 +151,7 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     sandboxNetwork: raw.sandboxNetwork,
     connectors: raw.connectors,
     voice: raw.voice,
+    browser: raw.browser,
     dir,
   };
   if (t.system.endsWith(".md") && fs.existsSync(t.system)) t.system = fs.readFileSync(t.system, "utf8");

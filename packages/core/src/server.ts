@@ -22,6 +22,7 @@ import { downloadWhisperModel, speak, stopSpeaking, transcribe, voiceStatus, WHI
 import { newTeamCode, readFolder, Shelf, TeamSharing, writeFolder, type ShareKind, type SharePayload } from "./sharing.js";
 import { parseSkill, skillSlug } from "./skills.js";
 import YAML from "yaml";
+import { findBrowser } from "./browser.js";
 import type { AgentEvent } from "./types.js";
 
 export interface ServerOptions {
@@ -66,6 +67,7 @@ export async function startServer(opts: ServerOptions) {
       instructions: cfg.instructions,
       mcp: cfg.mcp,
       connectors: cfg.connectors,
+      browser: cfg.browser,
     });
     const old = harness;
     harness = next;
@@ -237,6 +239,7 @@ export async function startServer(opts: ServerOptions) {
       rawBase: `/raw/${previewToken}`,
       scheduler: !opts.noScheduler,
       voice: voiceStatus(base, voice()),
+      browser: { available: !!harness!.browser, path: findBrowser({ ...(t.browser ?? {}), ...(cfg.browser ?? {}) }) ?? null, allowed: policy?.browser !== false },
       sandbox: { ...h.sandbox, kind: sandboxKind() ?? null },
     };
   };
