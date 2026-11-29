@@ -250,3 +250,33 @@ test("a broken policy file fails closed, and failed webhook sends are kept", asy
   for (let i = 0; i < 50 && !fs.existsSync(path.join(dir, "audit", "outbox.jsonl")); i++) await new Promise((r) => setTimeout(r, 100));
   assert.match(fs.readFileSync(path.join(dir, "audit", "outbox.jsonl"), "utf8"), /"tool":"x"/);
 });
+
+import { sandboxCommand, sandboxKind } from "./sandbox.js";
+import { BUILTIN_TOOLS } from "./tools/builtin.js";
+
+test("sandboxed shell: writes only in the workspace, home hidden, no network", async (t) => {
+  const run = (command: string, mode: "auto" | "required" = "required", network = false) =>
+    BUILTIN_TOOLS.run_shell.run({ command }, { workspace: ws, sandbox: { mode, network } });
+  const ws = tmp();
+  if (!sandboxKind()) {
+    // Windows, or Linux without bubblewrap: required refuses, auto runs and says so.
+    assert.throws(() => sandboxCommand("sh", [], { workspace: ws, settings: { mode: "required", network: false } }), /must run in a sandbox/);
+    assert.match(await run(process.platform === "win32" ? "Write-Output hi" : "echo hi", "auto"), /sandbox: none available/);
+    return t.skip(`no sandbox on ${process.platform}`);
+  }
+  const secret = path.join(os.homedir(), `.enclave-sandbox-test-${process.pid}`);
+  fs.writeFileSync(secret, "top secret");
+  const outside = path.join(os.homedir(), `.enclave-sandbox-out-${process.pid}`);
+  try {
+    const ok = await run("echo inside > made.txt && cat made.txt");
+    assert.match(ok, new RegExp(`sandbox: ${sandboxKind()}, no network`));
+    assert.match(ok, /exit code: 0[\s\S]*inside/);
+    await run(`echo x > ${JSON.stringify(outside)}`);
+    assert.ok(!fs.existsSync(outside), "wrote outside the workspace");
+    assert.doesNotMatch(await run(`cat ${JSON.stringify(secret)}`), /top secret/);
+    assert.doesNotMatch(await run("curl -sS -m 5 -o /dev/null -w 'HTTP %{http_code}' https://example.com"), /HTTP [1-5]\d\d/);
+  } finally {
+    fs.rmSync(secret, { force: true });
+    fs.rmSync(outside, { force: true });
+  }
+});

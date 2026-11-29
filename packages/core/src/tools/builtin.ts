@@ -1,3 +1,4 @@
+import { sandboxCommand, type SandboxSettings } from "../sandbox.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -6,6 +7,10 @@ import { extractText, isDocument } from "../documents.js";
 
 export interface ToolContext {
   workspace: string;
+  /** How run_shell is sandboxed. Left out, commands run unsandboxed. */
+  sandbox?: SandboxSettings;
+  /** The app's data folder, hidden from sandboxed commands. */
+  dataDir?: string;
   signal?: AbortSignal;
   emit?: (e: AgentEvent) => void;
 }
@@ -91,18 +96,23 @@ export const runShell: Tool = {
   run(input, ctx) {
     const command = String(input.command ?? "");
     const timeout = Math.min(Number(input.timeoutSeconds) || 120, 600) * 1000;
+    const sandboxed = ctx.sandbox && ctx.sandbox.mode !== "off";
     const [shell, args] =
       process.platform === "win32"
         ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command]]
-        : [process.env.SHELL || "/bin/bash", ["-lc", command]];
+        : // A login shell reads ~/.profile, which the sandbox hides, so sandboxed commands use a plain one.
+          [process.env.SHELL || "/bin/bash", [sandboxed ? "-c" : "-lc", command]];
+    // Throws when the sandbox is required and missing: the call fails instead of running unconfined.
+    const sb = ctx.sandbox ? sandboxCommand(shell, args, { workspace: ctx.workspace, settings: ctx.sandbox, dataDir: ctx.dataDir }) : undefined;
+    const note = sb ? `sandbox: ${sb.label}\n` : sandboxed ? "sandbox: none available on this machine, ran unsandboxed\n" : "";
     return new Promise((resolve) => {
-      const child = spawn(shell, args, { cwd: ctx.workspace, signal: ctx.signal, timeout, windowsHide: true });
+      const child = spawn(sb?.file ?? shell, sb?.args ?? args, { cwd: ctx.workspace, signal: ctx.signal, timeout, windowsHide: true });
       let out = "";
       let err = "";
       child.stdout.on("data", (d) => (out += d));
       child.stderr.on("data", (d) => (err += d));
-      child.on("error", (e) => resolve(`error: ${e.message}`));
-      child.on("close", (code) => resolve(clip(`exit code: ${code}\n--- stdout ---\n${out}\n--- stderr ---\n${err}`)));
+      child.on("error", (e) => (sb?.cleanup?.(), resolve(`error: ${e.message}`)));
+      child.on("close", (code) => (sb?.cleanup?.(), resolve(clip(`${note}exit code: ${code}\n--- stdout ---\n${out}\n--- stderr ---\n${err}`))));
     });
   },
 };

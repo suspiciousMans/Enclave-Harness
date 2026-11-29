@@ -72,6 +72,10 @@ export interface HarnessTemplate {
   maxTurns?: number;
   /** Embedding model for search by meaning, e.g. { provider: ollama, model: nomic-embed-text }. Optional. */
   embeddings?: { provider: string; model: string };
+  /** Shell sandbox: auto (default) uses the OS sandbox when there is one, required refuses without one, off runs commands as is. */
+  sandbox?: "auto" | "required" | "off";
+  /** Network inside sandboxed shell commands (default off). */
+  sandboxNetwork?: boolean;
   /** Absolute folder the template was loaded from (set by the loader). */
   dir: string;
 }
@@ -135,6 +139,8 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     workspace: raw.workspace,
     maxTurns: raw.maxTurns ?? 50,
     embeddings: raw.embeddings,
+    sandbox: raw.sandbox,
+    sandboxNetwork: raw.sandboxNetwork,
     dir,
   };
   if (t.system.endsWith(".md") && fs.existsSync(t.system)) t.system = fs.readFileSync(t.system, "utf8");

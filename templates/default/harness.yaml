@@ -79,6 +79,11 @@ tools:
   run_shell: ask
   save_skill: ask
 
+# Shell commands run in the OS sandbox (bubblewrap on Linux, sandbox-exec on macOS): they can change
+# only the workspace, cannot read the home folder, and have no network. auto | required | off.
+sandbox: auto
+sandboxNetwork: false
+
 # MCP connectors (stdio `command` or HTTP `url`). Example, disabled:
 mcp: {}
 #  files:

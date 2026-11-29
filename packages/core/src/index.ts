@@ -15,3 +15,4 @@ export { OpenAICompatProvider } from "./providers/openai-compat.js";
 export { BUILTIN_TOOLS, confine, globToRegExp, type Tool } from "./tools/builtin.js";
 export { McpManager } from "./tools/mcp.js";
 export * from "./policy.js";
+export * from "./sandbox.js";

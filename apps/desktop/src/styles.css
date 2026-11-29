@@ -1740,3 +1740,12 @@ table.audit .num {
   color: var(--mute);
   vertical-align: middle;
 }
+
+.sandbox-note {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--mute);
+}
+.sandbox-note.inside {
+  color: var(--inside);
+}

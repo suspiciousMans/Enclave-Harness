@@ -7,6 +7,7 @@ import { appDataDir, sessionsDir, userTemplatesDir } from "./paths.js";
 import { SessionStore, titleFrom } from "./sessions.js";
 import { createSkill, deleteSkill } from "./skills.js";
 import { listTemplates, loadTemplate } from "./template.js";
+import { sandboxKind } from "./sandbox.js";
 import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
 import type { AgentEvent } from "./types.js";
 
@@ -64,6 +65,7 @@ export async function startServer(opts: ServerOptions) {
       workspace: h.workspace,
       platform: process.platform,
       policy: policySummary(policy),
+      sandbox: { ...h.sandbox, kind: sandboxKind() ?? null },
     };
   };
 

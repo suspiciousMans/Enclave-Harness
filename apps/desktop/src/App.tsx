@@ -120,6 +120,7 @@ export default function App() {
   const refreshSessions = useCallback(() => api.sessions().then(setSessions).catch(() => {}), []);
   const loadInfo = useCallback(async () => {
     const i = await api.info();
+    shellSandbox = i.sandbox;
     setInfo(i);
     setModel((m) => (m && i.models.some((x) => x.ref === m) ? m : i.defaultModel));
     document.title = i.template.brand.productName;
@@ -711,6 +712,15 @@ const custody = (name: string): { label: string; out: boolean } =>
           ? { label: "harness", out: false }
           : { label: "workspace", out: false };
 
+/** Set from /api/info; the run_shell permit says how the command will be confined. */
+let shellSandbox: Info["sandbox"];
+const sandboxNote = (s: Info["sandbox"]) =>
+  !s || s.mode === "off"
+    ? "Runs without a sandbox, with your permissions."
+    : s.kind
+      ? `Runs in the ${s.kind} sandbox: it can change only the workspace, cannot read your home folder${s.network ? "" : ", and has no network"}.`
+      : "No sandbox on this computer: runs with your permissions.";
+
 function ToolCall(props: {
   call: Extract<Part, { type: "tool_call" }>;
   result?: Extract<Part, { type: "tool_result" }>;
@@ -761,6 +771,7 @@ function ToolCall(props: {
               ) : null}
               ?
             </strong>
+            {call.name === "run_shell" && <span className={`small sandbox-note${shellSandbox?.kind && shellSandbox.mode !== "off" ? " inside" : ""}`}>{sandboxNote(shellSandbox)}</span>}
             <span className="muted small">Nothing runs until you decide. Every decision goes in the activity log.</span>
           </div>
           <div className="permit-actions">

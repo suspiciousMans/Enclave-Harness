@@ -39,6 +39,8 @@ export interface Info {
   mcpErrors: Record<string, string>;
   workspace: string;
   platform: string;
+  /** How shell commands are confined; kind is null when this machine has no sandbox. */
+  sandbox?: { mode: "auto" | "required" | "off"; network: boolean; kind: string | null };
   /** Set when IT manages this machine with an admin policy file. */
   policy?: {
     source: string;

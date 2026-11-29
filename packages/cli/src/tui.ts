@@ -1,5 +1,5 @@
 import { emitKeypressEvents } from "node:readline";
-import { titleFrom, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
+import { sandboxKind, titleFrom, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
 import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 
@@ -280,6 +280,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
             bar + ui.amber("PERMIT · HELD FOR YOU"),
             bar + ui.bold(`Allow ${b.name}${arg ? ` on ${arg}` : ""}?`),
             ...body.map((x) => bar + ui.mute("  " + x)),
+            ...(b.name === "run_shell" ? [bar + shellNote()] : []),
             bar + ui.mute("Nothing runs until you decide. Every decision goes in the log."),
             bar,
             bar + `${ui.inv(ui.bold(" y "))} allow    ${ui.bold("a")} always in this chat    ${ui.bold(ui.red("n"))} decline`,
@@ -333,6 +334,13 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       push([ui.amber(SPIN[tick % SPIN.length]) + ui.mute(" working")], true);
     }
     return out;
+  }
+
+  function shellNote() {
+    const sb = harness.sandbox;
+    const kind = sandboxKind();
+    if (sb.mode === "off" || !kind) return ui.amber(sb.mode === "off" ? "Runs without a sandbox, with your permissions." : "No sandbox on this machine: runs with your permissions.");
+    return ui.blue(`Sandboxed (${kind}): workspace only, home hidden${sb.network ? "" : ", no network"}.`);
   }
 
   function sidePanel(w: number, h: number): string[] {

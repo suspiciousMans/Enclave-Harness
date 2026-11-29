@@ -9,6 +9,7 @@ import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skill
 import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
+import { stricterMode, type SandboxSettings } from "./sandbox.js";
 import { applyPolicy, auditExporter, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
 import type { HarnessTemplate, ModelConfig, ToolPolicy } from "./template.js";
 import type { AgentEvent, Message, Part, Provider, StopReason } from "./types.js";
@@ -78,6 +79,14 @@ export class Harness {
       const policy = toolPolicy(this.policy, t.spec.name, template.tools[t.spec.name] ?? (t.spec.name === "save_skill" ? "ask" : "allow"));
       if (policy !== "deny") this.tools.set(t.spec.name, { ...t, policy });
     }
+  }
+
+  /** How run_shell is sandboxed: the template's choice, raised by the admin policy. */
+  get sandbox(): SandboxSettings {
+    return {
+      mode: stricterMode(this.template.sandbox ?? "auto", this.policy?.sandbox),
+      network: !!this.template.sandboxNetwork && this.policy?.sandboxNetwork !== false,
+    };
   }
 
   /** Folder where skills the user (or the agent, via save_skill) creates are stored. */
@@ -349,7 +358,7 @@ export class Harness {
           } else {
             if (tool.policy === "ask") decision = "approved";
             try {
-              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit });
+              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir });
             } catch (e) {
               content = `Error: ${(e as Error).message}`;
               isError = true;

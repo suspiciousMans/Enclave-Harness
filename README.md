@@ -83,6 +83,19 @@ A skill is a markdown file of steps the assistant follows for a recurring task: 
 
 Built-ins: `read_file`, `write_file`, `edit_file`, `list_dir`, `search_files` (glob + regex), `run_shell` (bash or PowerShell), `fetch_url`, `update_plan` (a checklist shown beside the chat), `memory`, `load_skill`, `save_skill`, plus every tool from configured MCP servers (stdio or HTTP). File and shell tools are confined to the workspace folder. Each tool is `allow`, `ask` or `deny` in the template; `ask` pauses for approval (a modal in the TUI, an Allow card in the app, with "always allow in this chat").
 
+### Sandboxed shell commands
+
+`run_shell` runs inside the operating system's sandbox: bubblewrap on Linux (`apt install bubblewrap`) and the built-in sandbox-exec on macOS. A command can write only to the workspace and temp, cannot read the home folder or the app's data folder, and has no network. Set it per template:
+
+```yaml
+sandbox: auto          # auto (default): sandbox when available · required: refuse without one · off
+sandboxNetwork: false  # true lets sandboxed commands reach the network
+```
+
+Tools installed inside the home folder (nvm, pyenv, ~/.local/bin) are hidden too; install them system-wide or set `sandbox: off` for that template.
+
+Windows has no sandbox that works without admin rights, so there `auto` runs the command normally and the result says so, and `required` refuses. The approval prompt shows how a command will run, and an admin policy can raise `sandbox` to `required`.
+
 ## Documents and attachments
 
 `read_file` turns PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and OpenDocument files into text, on the machine, with no extra installs. Scanned PDFs without a text layer are reported as such (no OCR yet).
