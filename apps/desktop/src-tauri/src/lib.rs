@@ -152,7 +152,11 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
                 show_main(tray.app_handle(), false);
             }
         });
-    if let Some(icon) = app.default_window_icon() {
+    // macOS: the plain Enclave mark as a template image, so the menu bar tints it for light and dark.
+    // Elsewhere: the app icon (white mark on an ink tile), which reads on light and dark taskbars.
+    if cfg!(target_os = "macos") {
+        tray = tray.icon_templated(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?);
+    } else if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
