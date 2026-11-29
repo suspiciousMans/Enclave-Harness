@@ -1,7 +1,7 @@
 // Client for the local Enclave engine (packages/core/src/server.ts).
 
 export type Part =
-  | { type: "text"; text: string; hidden?: boolean; skill?: string }
+  | { type: "text"; text: string; hidden?: boolean; skill?: string; files?: string[] }
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "tool_result"; id: string; content: string; isError?: boolean };
 export interface Message {
@@ -135,14 +135,21 @@ export const api = {
   memory: () => req<{ text: string; items: string[] }>("GET", "/api/memory"),
   saveMemory: (text: string) => req<{ text: string; items: string[] }>("PUT", "/api/memory", { text }),
   audit: (session?: string, limit = 300) => req<AuditEntry[]>("GET", `/api/audit?limit=${limit}${session ? `&session=${session}` : ""}`),
+  /** Upload a file into the workspace's attachments/ folder; returns its workspace path. */
+  async upload(file: File): Promise<string> {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    return (await req<{ path: string }>("POST", "/api/files", { name: file.name, data: btoa(bin) })).path;
+  },
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */
-  async send(id: string, text: string, model: string, onEvent: (e: AgentEvent) => void): Promise<void> {
+  async send(id: string, text: string, model: string, onEvent: (e: AgentEvent) => void, files: string[] = []): Promise<void> {
     const res = await fetch(`${base}/api/sessions/${id}/messages`, {
       method: "POST",
       headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ text, model }),
+      body: JSON.stringify({ text, model, files }),
     });
     if (!res.ok || !res.body) {
       const data = await res.json().catch(() => ({}));

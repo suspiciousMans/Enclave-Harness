@@ -1604,3 +1604,68 @@ table.audit .num {
   min-width: 190px;
   white-space: nowrap;
 }
+
+/* ---------- attachments ---------- */
+.file-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 2px;
+}
+.composer .file-chips {
+  margin: 0 0 8px;
+}
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--tint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-chip svg {
+  flex: none;
+  color: var(--mute);
+}
+.file-chip button {
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--mute);
+}
+.file-chip button svg {
+  width: 12px;
+  height: 12px;
+}
+.file-chip button:hover {
+  color: var(--danger);
+}
+.file-chip.loading {
+  color: var(--mute);
+}
+.file-chip.err {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+.composer.drag {
+  --corner: var(--inside);
+  border-color: var(--inside);
+  border-style: dashed;
+}
+.drop-hint {
+  font-size: 12px;
+  color: var(--inside);
+  margin-bottom: 6px;
+}
+.icon-btn.attach {
+  width: 30px;
+  height: 30px;
+}

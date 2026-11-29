@@ -7,6 +7,7 @@ export * from "./paths.js";
 export * from "./skills.js";
 export * from "./audit.js";
 export * from "./memory.js";
+export * from "./documents.js";
 export * from "./server.js";
 export { AnthropicProvider } from "./providers/anthropic.js";
 export { OpenAICompatProvider } from "./providers/openai-compat.js";

@@ -1,6 +1,7 @@
 import { emitKeypressEvents } from "node:readline";
 import { titleFrom, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
 import * as ui from "./ui.js";
+import { attachFiles } from "./attach.js";
 
 /**
  * Full-screen terminal UI. Hand-rolled on ANSI escape codes (no TUI framework) so it compiles into
@@ -33,7 +34,7 @@ type ToolBlock = {
   ms?: number;
 };
 type Block =
-  | { kind: "user"; text: string; skill?: string }
+  | { kind: "user"; text: string; skill?: string; files?: string[] }
   | { kind: "assistant"; text: string }
   | { kind: "thinking"; text: string }
   | ToolBlock
@@ -76,6 +77,7 @@ const COMMANDS: [string, string][] = [
   ["/tools", "tools and approval policy"],
   ["/memory", "show memory · add <fact> · clear"],
   ["/log", "tool calls in this chat"],
+  ["/attach", "attach a file: /attach <path> (or drop a file on the terminal)"],
   ["/new", "new chat"],
   ["/clear", "clear the screen"],
   ["/exit", "quit"],
@@ -93,6 +95,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   let plan: { step: string; status: string }[] = [];
   const activity: { name: string; at: string; ok?: boolean; decision?: string }[] = [];
   let input = "";
+  let pendingFiles: string[] = [];
   let cursor = 0;
   const history: string[] = [];
   let histIdx = -1;
@@ -112,7 +115,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     if (m.role === "user") {
       const shown = m.content.filter((p) => p.type === "text" && !p.hidden).map((p) => (p as { text: string }).text);
       const skill = m.content.find((p) => p.type === "text" && p.skill);
-      if (shown.length) blocks.push({ kind: "user", text: shown.join("\n"), skill: skill && skill.type === "text" ? skill.skill : undefined });
+      const files = m.content.flatMap((p) => (p.type === "text" && p.files ? p.files : []));
+      if (shown.length) blocks.push({ kind: "user", text: shown.join("\n"), skill: skill && skill.type === "text" ? skill.skill : undefined, files: files.length ? files : undefined });
       for (const p of m.content)
         if (p.type === "tool_result") {
           const t = blocks.find((b): b is ToolBlock => b.kind === "tool" && b.id === p.id);
@@ -220,6 +224,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         if (b.skill) l.push(ui.inv(ui.bold(` /${b.skill} `)));
         const text = b.skill && b.text.startsWith(`/${b.skill}`) ? b.text.slice(b.skill.length + 1).trim() : b.text;
         for (const x of wrap(text, w)) if (x || text) l.push(ui.bold(ui.ink(x)));
+        if (b.files) l.push(ui.mute(b.files.map((f) => `▤ ${f.replace(/^attachments\//, "")}`).join("   ")));
         return l;
       }
       case "assistant": {
@@ -367,9 +372,10 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const pw = w - 6;
     const text = input;
     const prompt = ui.bold(ui.ink("›"));
+    const att = pendingFiles.length ? [`  ${ui.blue("▤")} ${ui.mute(pendingFiles.map((f) => f.replace(/^attachments\//, "")).join("   "))}`] : [];
     if (!text) {
       const ph = running ? (approval ? "Answer the permit: y, a or n" : "Working… esc to stop") : `Message ${product}…  / for commands and skills`;
-      return { lines: [`  ${prompt} ${ui.mute(ph)}`], row: 0, col: 4 };
+      return { lines: [...att, `  ${prompt} ${ui.mute(ph)}`], row: att.length, col: 4 };
     }
     // Hard wrap so the cursor maps cleanly to a row and column.
     const rows: string[] = [];
@@ -398,8 +404,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const maxRows = 6;
     const start = Math.max(0, Math.min(rows.length - maxRows, row - maxRows + 1));
     return {
-      lines: rows.slice(start, start + maxRows).map((r, i) => `  ${i + start === 0 ? prompt : " "} ${r}`),
-      row: row - start,
+      lines: [...att, ...rows.slice(start, start + maxRows).map((r, i) => `  ${i + start === 0 ? prompt : " "} ${r}`)],
+      row: row - start + att.length,
       col: col + 4,
     };
   }
@@ -553,6 +559,20 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         );
         return true;
       }
+      case "attach": {
+        const p = rest.join(" ").trim().replace(/^["']|["']$/g, "");
+        if (!p) {
+          notice("Attach", [ui.mute("Usage: /attach <path>. You can also drop a file on the terminal window.")]);
+          return true;
+        }
+        try {
+          pendingFiles.push(...attachFiles(harness, [p]));
+          notice("Attached", [`${ui.blue("▤")} ${pendingFiles.at(-1)} ${ui.mute("· goes with your next message")}`]);
+        } catch (e) {
+          notice("Attach", [ui.red((e as Error).message)]);
+        }
+        return true;
+      }
       case "new":
         session = store.create(harness.template.id, modelRef);
         blocks.length = 0;
@@ -578,8 +598,21 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       if (!command(text)) notice("Command", [ui.red(`Unknown command ${text.split(" ")[0]}. Try /help`)]);
       return draw();
     }
+    // A file dropped on the terminal arrives as its path; attach any that exist instead of sending the path.
+    for (const m of text.match(/(?:'[^']+'|"[^"]+"|(?:~|\/|[A-Za-z]:\\)(?:\\ |\S)+)/g) ?? []) {
+      const p = m.replace(/^['"]|['"]$/g, "").replace(/\\ /g, " ");
+      if (!/^(~|\/|[A-Za-z]:\\)/.test(p)) continue;
+      try {
+        pendingFiles.push(...attachFiles(harness, [p]));
+        text = text.replace(m, "").trim();
+      } catch {
+        /* not a file: leave the text alone */
+      }
+    }
+    if (!text) text = pendingFiles.length === 1 ? "Summarize this file." : "Summarize these files.";
     if (!session.messages.length) session.title = titleFrom(text);
-    const msg = harness.userMessage(text);
+    const msg = harness.userMessage(text, pendingFiles);
+    pendingFiles = [];
     blocksFromMessage(msg);
     session.messages.push(msg);
     session.model = modelRef;

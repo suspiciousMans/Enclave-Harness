@@ -100,3 +100,46 @@ test("memory and audit log", () => {
   assert.deepEqual(log.read().map((e) => e.tool), ["b", "a"]);
   assert.equal(log.read({ session: "s1" })[0].input.apiKey, "[redacted]");
 });
+
+import { extractText } from "./documents.js";
+import { readFile } from "./tools/builtin.js";
+import { Harness } from "./harness.js";
+
+const fixtures = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../fixtures");
+
+test("documents: PDF, Word, Excel, PowerPoint and OpenDocument become text", async () => {
+  const pdf = await extractText(path.join(fixtures, "sample.pdf"));
+  assert.match(pdf, /page 1 of 2[\s\S]*net 30[\s\S]*page 2 of 2[\s\S]*90 days/);
+  const docx = await extractText(path.join(fixtures, "sample.docx"));
+  assert.match(docx, /^# Q4 Board Pack/);
+  assert.match(docx, /12% & margins/);
+  assert.match(docx, /\| Dana \| Budget \| Dec 5 \|/);
+  const xlsx = await extractText(path.join(fixtures, "sample.xlsx"));
+  assert.match(xlsx, /## Sheet: Budget\n\| Item \| Cost \|\n\| Laptops \| 4200 \|/);
+  assert.match(xlsx, /## Sheet: Notes\n\| Approved by Dana \|/);
+  const pptx = await extractText(path.join(fixtures, "sample.pptx"));
+  assert.match(pptx, /slide 1 ---\nRoadmap 2027\nShip the offline scanner fix\nNotes: Mention the Northwind delay/);
+  assert.match(await extractText(path.join(fixtures, "sample.odt")), /\| Dana \| Budget \| Dec 5 \|/);
+});
+
+test("read_file extracts documents and refuses other binaries", async () => {
+  const ws = tmp();
+  fs.copyFileSync(path.join(fixtures, "sample.xlsx"), path.join(ws, "b.xlsx"));
+  fs.writeFileSync(path.join(ws, "img.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 1]));
+  assert.match(await readFile.run({ path: "b.xlsx" }, { workspace: ws }), /Laptops \| 4200/);
+  await assert.rejects(readFile.run({ path: "img.png" }, { workspace: ws }), /binary file/);
+});
+
+test("attachments land in the workspace and are announced to the model", async () => {
+  const ws = tmp();
+  const h = await Harness.create(loadTemplate("default", [templates]), { workspace: ws, dataDir: tmp() });
+  const a = h.attach("Q4 report.pdf", new Uint8Array([1, 2]));
+  const b = h.attach("Q4 report.pdf", new Uint8Array([3]));
+  assert.equal(a, "attachments/Q4 report.pdf");
+  assert.equal(b, "attachments/Q4 report (2).pdf");
+  assert.ok(fs.existsSync(path.join(ws, b)));
+  const m = h.userMessage("summarize this", [a]);
+  const hidden = m.content.find((p) => p.type === "text" && p.hidden);
+  assert.ok(hidden && hidden.type === "text" && hidden.files?.[0] === a && hidden.text.includes(a));
+  assert.equal(m.content.at(-1)?.type === "text" && m.content.at(-1)?.type === "text" ? (m.content.at(-1) as { text: string }).text : "", "summarize this");
+});

@@ -5,6 +5,8 @@ import readline from "node:readline/promises";
 import { emitKeypressEvents } from "node:readline";
 import { fileURLToPath } from "node:url";
 import {
+  extractText,
+  isDocument,
   Harness,
   SessionStore,
   appDataDir,
@@ -49,6 +51,7 @@ const str = (k: string) => (typeof flags[k] === "string" ? (flags[k] as string) 
 
 import * as ui from "./ui.js";
 import { runTui } from "./tui.js";
+import { attachFiles } from "./attach.js";
 const { bold, dim, red, green, amber, mute } = ui;
 const accent = ui.ink;
 const cyan = ui.blue;
@@ -73,12 +76,14 @@ const HELP = `${bold("enclave")} ${dim(VERSION)}  agent harness for local models
 ${ui.label("usage")}
   enclave [chat]                      Interactive chat (default)
   enclave run "<prompt>"              Run one task and exit (/skill-name works here too)
+              [--attach a.pdf,b.docx]  Attach files to the task
   enclave skills                      List skills (template, yours, workspace)
   enclave skills show <name>          Print a skill
   enclave skills new <name> -d "…"    Create a skill in your skills folder
   enclave skills enable|disable <n>   Switch a skill on or off
   enclave skills delete <name>        Delete one of your skills
   enclave log [-n 50] [--json]        Audit log of every tool call
+  enclave read <file>                 Print the text of a PDF, Word, Excel or PowerPoint file
   enclave memory [add <text>|clear]   What the assistant remembers
   enclave serve                       Local engine API (used by the desktop app)
   enclave templates                   List templates
@@ -118,6 +123,11 @@ async function main() {
       // The desktop app reads this line to find the port.
       console.log(`ENCLAVE_ENGINE_READY port=${port}`);
       return;
+    }
+    case "read": {
+      const file = positional[1];
+      if (!file) throw new Error("usage: enclave read <file>");
+      return console.log(isDocument(file) ? await extractText(file) : fs.readFileSync(file, "utf8"));
     }
     case "templates": {
       if (positional[1] === "new") {
@@ -312,7 +322,9 @@ function renderer() {
 const short = ui.short;
 
 async function runOnce(harness: Harness, prompt: string) {
-  const messages: Message[] = [harness.userMessage(prompt)];
+  const files = str("attach") ? attachFiles(harness, str("attach")!.split(",").map((x) => x.trim()).filter(Boolean)) : [];
+  if (files.length) console.log(mute(`attached ${files.join(", ")}`));
+  const messages: Message[] = [harness.userMessage(prompt, files)];
   const rl = flags.yes ? undefined : readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     await harness.run(messages, {

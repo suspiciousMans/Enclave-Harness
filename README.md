@@ -81,6 +81,18 @@ A skill is a markdown file of steps the assistant follows for a recurring task: 
 
 Built-ins: `read_file`, `write_file`, `edit_file`, `list_dir`, `search_files` (glob + regex), `run_shell` (bash or PowerShell), `fetch_url`, `update_plan` (a checklist shown beside the chat), `memory`, `load_skill`, `save_skill`, plus every tool from configured MCP servers (stdio or HTTP). File and shell tools are confined to the workspace folder. Each tool is `allow`, `ask` or `deny` in the template; `ask` pauses for approval (a modal in the TUI, an Allow card in the app, with "always allow in this chat").
 
+## Documents and attachments
+
+`read_file` turns PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and OpenDocument files into text, on the machine, with no extra installs. Scanned PDFs without a text layer are reported as such (no OCR yet).
+
+Attach files to a message:
+
+- **App:** the paperclip, drag and drop onto the composer, or paste.
+- **Full-screen CLI:** `/attach <path>`, or drop a file onto the terminal window.
+- **Scripts:** `enclave run --attach report.pdf,budget.xlsx "summarize these"`.
+
+Attachments are copied into `attachments/` in the workspace; nothing is uploaded anywhere. `enclave read <file>` prints a document's text.
+
 ## Audit log and memory
 
 Every tool call is appended to `<data folder>/audit/YYYY-MM-DD.jsonl`: time, chat, template, model, tool, input (secrets redacted), who allowed it (`auto`, `approved`, `declined`, `denied`), result and duration. See it in the app's Activity view, with `/log` in the TUI, or `enclave log [--json]`.

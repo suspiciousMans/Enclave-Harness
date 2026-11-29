@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { AnthropicProvider } from "./providers/anthropic.js";
 import { OpenAICompatProvider } from "./providers/openai-compat.js";
@@ -154,22 +155,44 @@ export class Harness {
    * Turn what the user typed into a user message. `/skill-name request` attaches the
    * skill's instructions as hidden text, so the transcript shows only what was typed.
    */
-  userMessage(text: string): Message {
+  /**
+   * The user turn for `text`. A /skill command adds the skill's instructions as a hidden part;
+   * attached files (workspace-relative paths) add a hidden note so the model knows to read them.
+   */
+  userMessage(text: string, files: string[] = []): Message {
     const cmd = matchSkillCommand(text, this.skills);
-    if (!cmd) return { role: "user", content: [{ type: "text", text }] };
-    return {
-      role: "user",
-      content: [
-        {
-          type: "text",
-          hidden: true,
-          skill: cmd.skill.name,
-          text: `The user ran the /${cmd.skill.name} skill. Follow these instructions:\n\n${skillInstructions(cmd.skill)}`,
-        },
-        { type: "text", text: cmd.request ? text : `${text}\n\n(No extra details given. Use sensible defaults and ask only if blocked.)` },
-      ],
-    };
+    const content: Message["content"] = [];
+    if (cmd)
+      content.push({
+        type: "text",
+        hidden: true,
+        skill: cmd.skill.name,
+        text: `The user ran the /${cmd.skill.name} skill. Follow these instructions:\n\n${skillInstructions(cmd.skill)}`,
+      });
+    if (files.length)
+      content.push({
+        type: "text",
+        hidden: true,
+        files,
+        text: `The user attached ${files.length === 1 ? "this file" : "these files"} to the message. Read ${files.length === 1 ? "it" : "them"} with read_file before answering:\n${files.map((f) => `- ${f}`).join("\n")}`,
+      });
+    content.push({ type: "text", text: cmd && !cmd.request ? `${text}\n\n(No extra details given. Use sensible defaults and ask only if blocked.)` : text });
+    return { role: "user", content };
   }
+
+  /** Copy a file into the workspace's attachments/ folder (renaming on clash) and return its workspace path. */
+  attach(name: string, data: Uint8Array): string {
+    const dir = path.join(this.workspace, "attachments");
+    fs.mkdirSync(dir, { recursive: true });
+    const base = path.basename(name).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_") || "file";
+    const ext = path.extname(base);
+    const stem = base.slice(0, base.length - ext.length);
+    let file = base;
+    for (let i = 2; fs.existsSync(path.join(dir, file)); i++) file = `${stem} (${i})${ext}`;
+    fs.writeFileSync(path.join(dir, file), data);
+    return `attachments/${file}`;
+  }
+
 
   static async create(template: HarnessTemplate, opts: HarnessOptions = {}): Promise<Harness> {
     const h = new Harness(template, opts);

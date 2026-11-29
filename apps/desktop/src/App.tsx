@@ -170,8 +170,9 @@ export default function App() {
     resetRun();
   };
 
-  const send = async (text: string) => {
-    if (!text.trim() || busy) return;
+  const send = async (text: string, files: string[] = []) => {
+    if ((!text.trim() && !files.length) || busy) return;
+    if (!text.trim()) text = files.length === 1 ? "Summarize this file." : "Summarize these files.";
     setView("chat");
     setBusy(true);
     setNotice("");
@@ -182,8 +183,8 @@ export default function App() {
         id = s.id;
         setCurrent(id);
       }
-      setMessages((m) => [...m, { role: "user", content: [{ type: "text", text }] }]);
-      await api.send(id, text, model, (e) => handleEvent(e));
+      setMessages((m) => [...m, { role: "user", content: [...(files.length ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text }] }]);
+      await api.send(id, text, model, (e) => handleEvent(e), files);
     } catch (e) {
       setNotice((e as Error).message);
     } finally {
@@ -593,6 +594,7 @@ const Entry = memo(
         (m.content.find((p) => p.type === "text" && p.skill) as { skill?: string } | undefined)?.skill ??
         skills.find((s) => typed === `/${s}` || typed.startsWith(`/${s} `));
       const rest = skill && typed.startsWith(`/${skill}`) ? typed.slice(skill.length + 1).trim() : typed;
+      const files = m.content.flatMap((p) => (p.type === "text" && p.files ? p.files : []));
       return (
         <article className="entry user">
           <div className="gutter mono">
@@ -602,6 +604,15 @@ const Entry = memo(
           <div className="body">
             {skill && <span className="skill-tag mono">/{skill}</span>}
             {rest && <div className="user-text">{rest}</div>}
+            {!!files.length && (
+              <div className="file-chips">
+                {files.map((f) => (
+                  <span key={f} className="file-chip mono" title={f}>
+                    <Icon.File /> {f.replace(/^attachments\//, "")}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </article>
       );
@@ -750,12 +761,29 @@ function Composer(props: {
   model: string;
   setModel: (m: string) => void;
   busy: boolean;
-  onSend: (t: string) => void;
+  onSend: (t: string, files: string[]) => void;
   onStop: () => void;
   draft: string;
   clearDraft: () => void;
 }) {
   const [text, setText] = useState("");
+  const [files, setFiles] = useState<{ name: string; path?: string; error?: string }[]>([]);
+  const [drag, setDrag] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  const uploading = files.some((f) => !f.path && !f.error);
+  const addFiles = (list: FileList | File[]) => {
+    for (const f of Array.from(list)) {
+      if (f.size > 100 * 1024 * 1024) {
+        setFiles((x) => [...x, { name: f.name, error: "over 100 MB" }]);
+        continue;
+      }
+      setFiles((x) => [...x, { name: f.name }]);
+      api
+        .upload(f)
+        .then((p) => setFiles((x) => x.map((y) => (y.name === f.name && !y.path && !y.error ? { ...y, path: p } : y))))
+        .catch((e) => setFiles((x) => x.map((y) => (y.name === f.name && !y.path ? { ...y, error: (e as Error).message } : y))));
+    }
+  };
   const [menuIdx, setMenuIdx] = useState(0);
   const ta = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -781,10 +809,12 @@ function Composer(props: {
     return all.filter((c) => c.cmd.startsWith(text)).slice(0, 8);
   }, [text, props.info.skills]);
 
+  const ready = files.filter((f) => f.path).map((f) => f.path!);
   const submit = () => {
-    if (!text.trim() || props.busy) return;
-    props.onSend(text);
+    if ((!text.trim() && !ready.length) || props.busy || uploading) return;
+    props.onSend(text, ready);
     setText("");
+    setFiles([]);
   };
   const pick = (cmd: string) => {
     setText(cmd + " ");
@@ -793,7 +823,32 @@ function Composer(props: {
   };
 
   return (
-    <div className={`composer corners ${props.busy ? "busy" : ""}`}>
+    <div
+      className={`composer corners ${props.busy ? "busy" : ""} ${drag ? "drag" : ""}`}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) (e.preventDefault(), setDrag(true));
+      }}
+      onDragLeave={() => setDrag(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDrag(false);
+        if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
+      }}
+    >
+      {drag && <div className="drop-hint mono">Drop to attach. Files are copied into the workspace, nothing is uploaded.</div>}
+      {!!files.length && (
+        <div className="file-chips">
+          {files.map((f, i) => (
+            <span key={i} className={`file-chip mono ${f.error ? "err" : !f.path ? "loading" : ""}`} title={f.error ?? f.path}>
+              <Icon.File /> {f.name}
+              {f.error ? ` · ${f.error}` : !f.path ? " · copying" : ""}
+              <button title="Remove" onClick={() => setFiles((x) => x.filter((_, j) => j !== i))}>
+                <Icon.X />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {!!items.length && (
         <div className="slash-menu" role="listbox">
           {items.map((c, i) => (
@@ -812,6 +867,9 @@ function Composer(props: {
         onChange={(e) => {
           setText(e.target.value);
           setMenuIdx(0);
+        }}
+        onPaste={(e) => {
+          if (e.clipboardData.files.length) (e.preventDefault(), addFiles(e.clipboardData.files));
         }}
         onKeyDown={(e) => {
           if (items.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
@@ -832,6 +890,19 @@ function Composer(props: {
         }}
       />
       <div className="composer-row">
+        <button className="icon-btn attach" title="Attach files (PDF, Word, Excel, PowerPoint, text)" onClick={() => picker.current?.click()}>
+          <Icon.Clip />
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files) addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
         <label className="model-picker">
           <span className={`sq ${props.info.models.find((m) => m.ref === props.model)?.local ? "inside" : "outside"}`} />
           <span className="mono">{props.info.models.find((m) => m.ref === props.model)?.label ?? props.model}</span>
@@ -846,13 +917,13 @@ function Composer(props: {
           </select>
         </label>
         <div className="spacer" />
-        <span className="hints mono">{props.busy ? "esc stop" : "/ skills · ⇧↵ new line · ↵ send"}</span>
+        <span className="hints mono">{props.busy ? "esc stop" : "drop files · / skills · ↵ send"}</span>
         {props.busy ? (
           <button className="send stop" onClick={props.onStop} title="Stop (Esc)">
             <Icon.Stop />
           </button>
         ) : (
-          <button className="send" onClick={submit} disabled={!text.trim()} title="Send (Enter)">
+          <button className="send" onClick={submit} disabled={(!text.trim() && !ready.length) || uploading} title="Send (Enter)">
             <Icon.ArrowUp />
           </button>
         )}

@@ -72,6 +72,17 @@ export const Icon = {
       <path d="M15 4v16" />
     </svg>
   ),
+  Clip: () => (
+    <svg {...s}>
+      <path d="M8 12V6a4 4 0 0 1 8 0v10a2.5 2.5 0 0 1-5 0V7" />
+    </svg>
+  ),
+  File: () => (
+    <svg {...s} width={14} height={14}>
+      <path d="M6 3h8l4 4v14H6z" />
+      <path d="M14 3v4h4" />
+    </svg>
+  ),
   Copy: () => (
     <svg {...s} width={14} height={14}>
       <rect x="8" y="8" width="12" height="12" />

@@ -156,6 +156,12 @@ export async function startServer(opts: ServerOptions) {
         }
       }
 
+      if (a === "files" && req.method === "POST") {
+        // An attachment from the app: saved into the workspace's attachments/ folder.
+        const { name, data } = await body(req);
+        if (typeof name !== "string" || typeof data !== "string") return send(res, 400, { error: "name and base64 data are required" });
+        return send(res, 200, { path: harness!.attach(name, Buffer.from(data, "base64")) });
+      }
       if (a === "memory" && req.method === "GET") return send(res, 200, { text: harness!.memory.read(), items: harness!.memory.items() });
       if (a === "memory" && req.method === "PUT") {
         const { text } = await body(req);
@@ -198,11 +204,11 @@ export async function startServer(opts: ServerOptions) {
           return send(res, 200, { ok: true });
         }
         if (c === "messages" && req.method === "POST") {
-          const { text, model } = await body(req);
+          const { text, model, files } = await body(req);
           if (running.has(s.id)) return send(res, 409, { error: "already running" });
           if (model) s.model = model;
           if (!s.messages.length) s.title = titleFrom(text);
-          s.messages.push(harness!.userMessage(text));
+          s.messages.push(harness!.userMessage(text, Array.isArray(files) ? files.map(String) : []));
           store.save(s);
 
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
@@ -266,5 +272,6 @@ async function body(req: http.IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
   for await (const c of req) chunks.push(c as Buffer);
   const raw = Buffer.concat(chunks).toString("utf8");
+  if (raw.length > 150_000_000) throw new Error("request too large");
   return raw ? JSON.parse(raw) : {};
 }

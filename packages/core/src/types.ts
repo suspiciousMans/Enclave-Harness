@@ -1,7 +1,7 @@
 /** Provider-neutral conversation model shared by every provider, the CLI and the GUI. */
 
 /** `hidden` text goes to the model but not the transcript view (e.g. the instructions of a /skill command). */
-export type TextPart = { type: "text"; text: string; hidden?: boolean; skill?: string };
+export type TextPart = { type: "text"; text: string; hidden?: boolean; skill?: string; files?: string[] };
 export type ToolCallPart = { type: "tool_call"; id: string; name: string; input: Record<string, unknown> };
 export type ToolResultPart = { type: "tool_result"; id: string; content: string; isError?: boolean };
 export type Part = TextPart | ToolCallPart | ToolResultPart;

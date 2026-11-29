@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import type { AgentEvent, ToolSpec } from "../types.js";
+import { extractText, isDocument } from "../documents.js";
 
 export interface ToolContext {
   workspace: string;
@@ -30,11 +31,16 @@ const clip = (s: string) => (s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) + `\
 export const readFile: Tool = {
   spec: {
     name: "read_file",
-    description: "Read a UTF-8 text file from the workspace.",
+    description:
+      "Read a file from the workspace. Text files are returned as-is; PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and OpenDocument files are converted to plain text.",
     inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false },
   },
   async run(input, ctx) {
-    return clip(await fs.readFile(confine(ctx.workspace, input.path), "utf8"));
+    const full = confine(ctx.workspace, input.path);
+    if (isDocument(full)) return clip(await extractText(full));
+    const buf = await fs.readFile(full);
+    if (buf.subarray(0, 8000).includes(0)) throw new Error(`${input.path} is a binary file and cannot be read as text`);
+    return clip(buf.toString("utf8"));
   },
 };
 

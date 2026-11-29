@@ -75,6 +75,16 @@ const run = (args, opts = {}) =>
   check("cli --version", r.code === 0 && /\d+\.\d+\.\d+/.test(r.out), r.out);
 }
 {
+  // Document extraction must work inside the compiled single-file binary too.
+  const fx = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../packages/core/fixtures");
+  const outs = await Promise.all(["pdf", "docx", "xlsx", "pptx"].map((e) => run(["read", path.join(fx, `sample.${e}`)])));
+  check(
+    "cli read extracts PDF, Word, Excel and PowerPoint",
+    outs.every((r) => r.code === 0) && outs[0].out.includes("net 30") && outs[1].out.includes("Q4 Board Pack") && outs[2].out.includes("Laptops | 4200") && outs[3].out.includes("Roadmap 2027"),
+    outs.map((r) => r.out).join("\n---\n"),
+  );
+}
+{
   const r = await run(["templates"]);
   check("cli templates lists default + client-example", r.code === 0 && r.out.includes("default") && r.out.includes("client-example"), r.out);
 }
@@ -209,6 +219,8 @@ pump(4); os.write(fd, b"/exit"); pump(0.4); os.write(fd, b"\\r"); pump(4)
     const saved = await (await fetch(`${base}/sessions/${s.id}`, { headers: h })).json();
     check("engine saves the session", saved.messages.length >= 8, String(saved.messages?.length));
     const skills = await (await fetch(`${base}/skills`, { headers: h })).json();
+    const up = await (await fetch(`${base}/files`, { method: "POST", headers: h, body: JSON.stringify({ name: "notes.txt", data: Buffer.from("attached text").toString("base64") }) })).json();
+    check("engine saves an attachment into the workspace", up.path === "attachments/notes.txt" && fs.readFileSync(path.join(ws, up.path), "utf8") === "attached text", JSON.stringify(up));
     check("engine lists skills with sources", skills.some((x) => x.name === "create-skill" && x.source === "template") && skills.some((x) => x.name === "weekly-close" && !x.enabled), JSON.stringify(skills).slice(0, 500));
     await fetch(`${base}/skills/weekly-close`, { method: "PUT", headers: h, body: JSON.stringify({ enabled: true }) });
     const one = await (await fetch(`${base}/skills/weekly-close`, { headers: h })).json();
