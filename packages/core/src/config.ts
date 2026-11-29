@@ -20,6 +20,8 @@ export interface UserConfig {
   connectors?: import("./connectors/index.js").ConnectorSettings;
   /** Voice input (local Whisper) and read-aloud. */
   voice?: import("./voice.js").VoiceSettings;
+  /** Team sharing on the local network. */
+  sharing?: import("./sharing.js").SharingSettings;
   /** Workspaces opened recently, newest first. */
   recentWorkspaces?: string[];
 }
@@ -47,6 +49,7 @@ export function cleanConfig(raw: unknown): UserConfig {
   if (raw.theme === "system" || raw.theme === "light" || raw.theme === "dark") c.theme = raw.theme;
   if (isObject(raw.keys)) c.keys = Object.fromEntries(Object.entries(raw.keys).filter(([, v]) => isText(v))) as Record<string, string>;
   if (isObject(raw.connectors)) c.connectors = Object.fromEntries(Object.entries(raw.connectors).filter(([k, v]) => ["email", "calendar", "drive"].includes(k) && isObject(v))) as UserConfig["connectors"];
+  if (isObject(raw.sharing)) c.sharing = raw.sharing as UserConfig["sharing"];
   if (isObject(raw.voice)) c.voice = raw.voice as UserConfig["voice"];
   if (isObject(raw.mcp)) c.mcp = Object.fromEntries(Object.entries(raw.mcp).filter(([, v]) => isObject(v))) as UserConfig["mcp"];
   return c;

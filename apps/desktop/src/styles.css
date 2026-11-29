@@ -2795,3 +2795,45 @@ section.drop-on {
   outline: 1px dashed var(--inside);
   outline-offset: 4px;
 }
+
+/* Team sharing */
+.team-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--inside);
+  background: var(--tint);
+  margin-bottom: 18px;
+}
+.team-status .sq {
+  width: 8px;
+  height: 8px;
+  background: var(--inside);
+}
+.page h3.label {
+  margin: 22px 0 8px;
+}
+.peer {
+  margin-bottom: 14px;
+}
+.peer-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding-bottom: 4px;
+}
+.peer-head .link-btn {
+  margin-left: auto;
+}
+.add-row select.input {
+  min-width: 0;
+}
+.add-row:has(select) {
+  grid-template-columns: 120px 1fr auto;
+}
+.field-row > .btn {
+  align-self: end;
+  margin-bottom: 1px;
+}

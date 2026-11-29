@@ -74,6 +74,8 @@ export interface Info {
     workspaceRoots?: string[];
     sandbox?: string;
     auditExport?: string;
+    sharing?: string;
+    connectors?: string;
   };
 }
 export interface Config {
@@ -86,6 +88,7 @@ export interface Config {
   mcp?: Record<string, McpServer>;
   connectors?: ConnectorSettings;
   voice?: VoiceSettings;
+  sharing?: SharingSettings;
   recentWorkspaces?: string[];
 }
 export interface VoiceStatus {
@@ -105,6 +108,31 @@ export interface VoiceSettings {
   language?: string;
   voice?: string;
   rate?: number;
+}
+export interface SharingSettings {
+  enabled?: boolean;
+  name?: string;
+  teamCode?: string;
+  peers?: string[];
+}
+export interface ShelfItem {
+  id: string;
+  kind: "skill" | "template" | "chat";
+  title: string;
+  description?: string;
+  by: string;
+  at: string;
+  size: number;
+}
+export interface SharingState {
+  enabled: boolean;
+  settings: SharingSettings;
+  name?: string;
+  port?: number;
+  addresses: string[];
+  error?: string;
+  peers: { id: string; name: string; address: string; port: number; manual?: boolean }[];
+  shelf: ShelfItem[];
 }
 export interface ConnectorSettings {
   email?: { enabled?: boolean; user?: string; imapHost?: string; imapPort?: number; smtpHost?: string; smtpPort?: number; from?: string };
@@ -349,6 +377,12 @@ export const api = {
   stopSpeaking: () => req<{ ok: true }>("POST", "/api/voice/stop"),
   transcribe: (data: string) => req<{ text: string }>("POST", "/api/voice/transcribe", { data }),
   downloadVoiceModel: (name: string) => req<{ download: VoiceStatus["download"] }>("POST", "/api/voice/model", { name }),
+  sharing: () => req<SharingState>("GET", "/api/sharing"),
+  teamCode: () => req<{ code: string }>("POST", "/api/sharing/code"),
+  share: (kind: ShelfItem["kind"], ref: string) => req<ShelfItem>("POST", "/api/sharing/share", { kind, ref }),
+  unshare: (id: string) => req<ShelfItem[]>("DELETE", `/api/sharing/shelf/${id}`),
+  peerShelf: (peer: string) => req<{ name: string; items: ShelfItem[] }>("GET", `/api/sharing/peers/${encodeURIComponent(peer)}`),
+  importShared: (peer: string, id: string) => req<{ kind: string; name: string; session?: string }>("POST", "/api/sharing/import", { peer, id }),
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */

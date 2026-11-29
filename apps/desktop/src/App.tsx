@@ -10,6 +10,9 @@ import {
   type Config,
   type ConnectorSettings,
   type DriveRoot,
+  type SharingSettings,
+  type SharingState,
+  type ShelfItem,
   type Project,
   type VoiceSettings,
   type VoiceStatus,
@@ -56,7 +59,7 @@ const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean };
-type View = "chat" | "skills" | "scheduled" | "activity" | "memory";
+type View = "chat" | "skills" | "scheduled" | "activity" | "memory" | "team";
 type Theme = "system" | "light" | "dark";
 
 const VIEWS: { id: View; label: string }[] = [
@@ -65,6 +68,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "scheduled", label: "Scheduled" },
   { id: "activity", label: "Activity" },
   { id: "memory", label: "Memory" },
+  { id: "team", label: "Team" },
 ];
 
 // Horizontal offset per slice, in em: the same strip-cut shred as the Enclave site's hero.
@@ -761,6 +765,18 @@ export default function App() {
       {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
       {view === "activity" && <ActivityView currentSession={current} />}
       {view === "memory" && <MemoryView />}
+      {view === "team" && (
+        <TeamView
+          sessions={sessions}
+          info={info}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onImported={async (r) => {
+            await loadInfo();
+            await refreshSessions();
+            if (r.session) openSession(r.session);
+          }}
+        />
+      )}
       {view === "scheduled" && <ScheduleView info={info} refreshKey={schedKey} onOpenChat={openSession} />}
 
       {projectOpen && (
@@ -1950,6 +1966,195 @@ function MemoryView() {
   );
 }
 
+const KIND_LABEL: Record<ShelfItem["kind"], string> = { skill: "Skill", template: "Template", chat: "Chat" };
+const ago = (iso: string) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(iso).toLocaleDateString([], { month: "short", day: "numeric" });
+};
+
+/** Team: teammates on this network and what they share; your own shelf and what to put on it. */
+function TeamView(props: { sessions: SessionSummary[]; info: Info; onOpenSettings: () => void; onImported: (r: { kind: string; name: string; session?: string }) => void }) {
+  const [st, setSt] = useState<SharingState>();
+  const [err, setErr] = useState("");
+  const [shelves, setShelves] = useState<Record<string, { name: string; items: ShelfItem[] } | { error: string }>>({});
+  const [done, setDone] = useState<Record<string, string>>({});
+  const [kind, setKind] = useState<ShelfItem["kind"]>("skill");
+  const [ref, setRef] = useState("");
+  const [templates, setTemplates] = useState<{ id: string; name: string }[]>([]);
+  const load = useCallback(() => api.sharing().then(setSt, (e) => setErr((e as Error).message)), []);
+  useEffect(() => {
+    load();
+    api.templates().then(setTemplates).catch(() => {});
+    const t = setInterval(load, 8000);
+    return () => clearInterval(t);
+  }, [load]);
+  useEffect(() => {
+    for (const p of st?.peers ?? [])
+      if (!shelves[p.id]) api.peerShelf(p.id).then((x) => setShelves((s) => ({ ...s, [p.id]: x })), (e) => setShelves((s) => ({ ...s, [p.id]: { error: (e as Error).message } })));
+  }, [st?.peers]); // eslint-disable-line react-hooks/exhaustive-deps
+  const options =
+    kind === "skill"
+      ? props.info.skills.map((x) => ({ id: x.name, label: x.name }))
+      : kind === "template"
+        ? templates.map((t) => ({ id: t.id, label: t.name }))
+        : props.sessions.slice(0, 40).map((x) => ({ id: x.id, label: x.title }));
+  return (
+    <div className="page narrow">
+      <div className="page-title">
+        <h2>Team</h2>
+        <p className="muted small">Share skills, templates and chats with colleagues on the same network. Apps with the same team code find each other; nothing goes through a server, and everything sent is encrypted with the code.</p>
+      </div>
+      {err && <div className="notice">{err}</div>}
+      {st && !st.enabled ? (
+        <div className="empty-state">
+          <p>{st.error ? <span className="err-text">{st.error}</span> : "Team sharing is off."}</p>
+          <button className="btn primary" onClick={props.onOpenSettings}>
+            Turn it on in Settings
+          </button>
+        </div>
+      ) : st ? (
+        <>
+          <div className="team-status mono small">
+            <span className="sq inside" /> Sharing as <strong>{st.name}</strong> · {st.addresses.join(", ") || `port ${st.port}`}
+            {st.error && <div className="err-text">{st.error}</div>}
+          </div>
+          <h3 className="label">Teammates</h3>
+          {!st.peers.length && <p className="muted small">Looking for teammates on this network… Anyone with the same team code shows up here.</p>}
+          {st.peers.map((p) => {
+            const sh = shelves[p.id];
+            return (
+              <section key={p.id} className="peer">
+                <div className="peer-head">
+                  <strong>{sh && "name" in sh ? sh.name : p.name}</strong> <span className="mono small muted">{p.address}</span>
+                  <button className="link-btn mono small" onClick={() => setShelves((s) => ({ ...s, [p.id]: undefined as never }))}>
+                    Refresh
+                  </button>
+                </div>
+                {!sh ? (
+                  <p className="muted small">Loading…</p>
+                ) : "error" in sh ? (
+                  <p className="err-text small">{sh.error}</p>
+                ) : (
+                  <div className="ruled tool-list">
+                    {sh.items.map((it) => (
+                      <div key={it.id} className="tool-row">
+                        <span className="tag">{KIND_LABEL[it.kind]}</span>
+                        <span className="grow">
+                          <strong>{it.title}</strong>
+                          <br />
+                          <span className="small muted">
+                            {it.description ? `${it.description} · ` : ""}
+                            {ago(it.at)}
+                          </span>
+                        </span>
+                        {done[it.id] ? (
+                          <span className="small muted">{done[it.id]}</span>
+                        ) : (
+                          <button
+                            className="btn ghost"
+                            onClick={() =>
+                              api.importShared(p.id, it.id).then(
+                                (r) => (setDone((d) => ({ ...d, [it.id]: `Added as ${r.name}` })), props.onImported(r)),
+                                (e) => setDone((d) => ({ ...d, [it.id]: (e as Error).message })),
+                              )
+                            }
+                          >
+                            Add to mine
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                    {!sh.items.length && <div className="muted small pad">Nothing shared yet.</div>}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </>
+      ) : (
+        <p className="muted">Loading…</p>
+      )}
+      {st && (
+        <>
+          <h3 className="label">Your shelf</h3>
+          <p className="muted small">Teammates can copy these. Each is a snapshot from when you shared it; share again to update it.</p>
+          <div className="add-row">
+            <select className="input" value={kind} onChange={(e) => (setKind(e.target.value as ShelfItem["kind"]), setRef(""))}>
+              <option value="skill">Skill</option>
+              <option value="template">Template</option>
+              <option value="chat">Chat</option>
+            </select>
+            <select className="input" value={ref} onChange={(e) => setRef(e.target.value)}>
+              <option value="">Choose…</option>
+              {options.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+            <button className="btn primary" disabled={!ref} onClick={() => api.share(kind, ref).then(() => (setRef(""), load()), (e) => setErr((e as Error).message))}>
+              Share
+            </button>
+          </div>
+          <div className="ruled tool-list">
+            {st.shelf.map((it) => (
+              <div key={it.id} className="tool-row">
+                <span className="tag">{KIND_LABEL[it.kind]}</span>
+                <span className="grow">
+                  <strong>{it.title}</strong> <span className="small muted">{ago(it.at)}</span>
+                </span>
+                <button className="icon-btn" title="Stop sharing" onClick={() => api.unshare(it.id).then(load)}>
+                  <Icon.Trash />
+                </button>
+              </div>
+            ))}
+            {!st.shelf.length && <div className="muted small pad">You are not sharing anything.</div>}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Settings for team sharing: on or off, your name, and the team code. */
+function SharingSettingsPanel(props: { value: SharingSettings; setValue: (v: SharingSettings) => void; locked: boolean }) {
+  const v = props.value;
+  if (props.locked)
+    return (
+      <section>
+        <h3>
+          Team sharing<span className="lock-tag">Off by policy</span>
+        </h3>
+      </section>
+    );
+  return (
+    <section>
+      <h3>Team sharing</h3>
+      <p className="muted small">Swap skills, templates and chats with colleagues on this network. Everyone uses the same team code; give it out in person or by message.</p>
+      <label className="check">
+        <input type="checkbox" checked={!!v.enabled} onChange={(e) => props.setValue({ ...v, enabled: e.target.checked })} /> Share on this network
+      </label>
+      <label className="field">
+        <span>Your name</span>
+        <input className="input" placeholder="How teammates see you" value={v.name ?? ""} onChange={(e) => props.setValue({ ...v, name: e.target.value })} />
+      </label>
+      <div className="field-row">
+        <label className="field">
+          <span>Team code</span>
+          <input className="input mono" placeholder="abcd-efgh-jkmn-pqrs" value={v.teamCode ?? ""} onChange={(e) => props.setValue({ ...v, teamCode: e.target.value })} />
+        </label>
+        <button className="btn ghost" onClick={() => api.teamCode().then((r) => props.setValue({ ...v, teamCode: r.code }))}>
+          New code
+        </button>
+      </div>
+      <label className="field">
+        <span>Other addresses</span>
+        <input className="input mono" placeholder="optional, e.g. 10.0.4.21:47821 (when the network blocks discovery)" value={(v.peers ?? []).join(", ")} onChange={(e) => props.setValue({ ...v, peers: e.target.value.split(/[\s,]+/).filter(Boolean) })} />
+      </label>
+    </section>
+  );
+}
+
 const KEY_FIELDS = [
   { key: "ANTHROPIC_API_KEY", label: "Anthropic" },
   { key: "OPENAI_API_KEY", label: "OpenAI" },
@@ -2498,6 +2703,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [mcp, setMcp] = useState<Record<string, McpServer>>({});
   const [connectors, setConnectors] = useState<ConnectorSettings>({});
   const [voice, setVoice] = useState<VoiceSettings>({});
+  const [sharing, setSharing] = useState<SharingSettings>({});
   const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -2511,6 +2717,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setMcp(c.mcp ?? {});
       setConnectors(c.connectors ?? {});
       setVoice(c.voice ?? {});
+      setSharing(c.sharing ?? {});
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -2519,7 +2726,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -2615,6 +2822,8 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
         </section>
 
         <VoiceSettingsPanel value={voice} setValue={setVoice} />
+
+        <SharingSettingsPanel value={sharing} setValue={setSharing} locked={props.info.policy?.sharing === "off"} />
 
         <BuiltinConnectors info={props.info} value={connectors} setValue={setConnectors} keys={keys} setKeys={setKeys} />
 

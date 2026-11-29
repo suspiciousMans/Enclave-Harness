@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { Harness } from "./harness.js";
@@ -18,6 +19,9 @@ import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
 import { BUILTIN_CONNECTORS, detectDriveFolders, emailPreset, testConnector, type BuiltinConnector } from "./connectors/index.js";
 import { connectorAllowed } from "./policy.js";
 import { downloadWhisperModel, speak, stopSpeaking, transcribe, voiceStatus, WHISPER_MODELS, type VoiceSettings } from "./voice.js";
+import { newTeamCode, readFolder, Shelf, TeamSharing, writeFolder, type ShareKind, type SharePayload } from "./sharing.js";
+import { parseSkill, skillSlug } from "./skills.js";
+import YAML from "yaml";
 import type { AgentEvent } from "./types.js";
 
 export interface ServerOptions {
@@ -29,6 +33,8 @@ export interface ServerOptions {
   template?: string;
   workspace?: string;
   dataDir?: string;
+  /** Address team sharing listens on (default all networks; tests use 127.0.0.1). */
+  shareHost?: string;
   /** Leave scheduled tasks off (tests, or a second engine on the same data folder). */
   noScheduler?: boolean;
 }
@@ -116,6 +122,86 @@ export async function startServer(opts: ServerOptions) {
 
   const voice = (): VoiceSettings => ({ ...(harness!.template.voice ?? {}), ...(cfg.voice ?? {}) });
   let modelDownload: { name: string; progress: number; error?: string } | undefined;
+
+  // Team sharing on the local network: runs only while switched on (and not off by policy).
+  const shelf = new Shelf(path.join(base, "shared"));
+  let team: TeamSharing | undefined;
+  let teamError = "";
+  const sharingAllowed = policy?.sharing !== false;
+  const startSharing = async () => {
+    await team?.stop();
+    team = undefined;
+    teamError = "";
+    const s = cfg.sharing;
+    if (!sharingAllowed || !s?.enabled || !s.teamCode) return;
+    try {
+      const t = new TeamSharing(shelf, s);
+      await t.start(opts.shareHost);
+      team = t;
+    } catch (e) {
+      teamError = (e as Error).message;
+    }
+  };
+  await startSharing();
+
+  /** A snapshot of a skill, template or chat for the shelf. */
+  const snapshot = (kind: ShareKind, ref: string): Omit<SharePayload, "item"> & { title: string; description?: string } => {
+    const h = harness!;
+    if (kind === "skill") {
+      const sk = h.skills.find((x) => x.name === ref);
+      if (!sk) throw new HttpError(404, "skill not found");
+      return { title: sk.name, description: sk.description, files: sk.dir ? readFolder(sk.dir) : { "SKILL.md": fs.readFileSync(sk.file).toString("base64") } };
+    }
+    if (kind === "template") {
+      const t = listTemplates(searchPaths()).find((x) => x.id === ref);
+      if (!t) throw new HttpError(404, "template not found");
+      return { title: t.name, description: t.description ?? `Template ${t.id}`, files: readFolder(t.dir) };
+    }
+    const sess = store.get(ref);
+    if (!sess) throw new HttpError(404, "chat not found");
+    // Images stay behind as paths; their data lives in the sender's workspace.
+    const messages = sess.messages.map((m) => ({ ...m, native: undefined, content: m.content.map((p) => (p.type === "image" ? { ...p, data: undefined } : p)) }));
+    return { title: sess.title, description: `${messages.filter((m) => m.role === "user").length} messages · ${sess.model}`, chat: { title: sess.title, model: sess.model, messages } };
+  };
+
+  /** Puts a teammate's item into this person's skills, templates or chats. */
+  const install = (p: SharePayload): { kind: ShareKind; name: string; session?: string } => {
+    const h = harness!;
+    const free = (dir: string, want: string) => {
+      let n = want;
+      for (let i = 2; fs.existsSync(path.join(dir, n)); i++) n = `${want}-${i}`;
+      return n;
+    };
+    if (p.item.kind === "skill" && p.files) {
+      const main = p.files["SKILL.md"] ?? Object.entries(p.files).find(([k]) => k.endsWith(".md"))?.[1];
+      if (!main) throw new HttpError(400, "the shared skill has no instructions");
+      const meta = parseSkill(Buffer.from(main, "base64").toString("utf8"), p.item.title);
+      const dir = h.userSkillsDir;
+      const name = free(dir, skillSlug(meta.name) || "shared-skill");
+      writeFolder(path.join(dir, name), p.files["SKILL.md"] ? p.files : { "SKILL.md": main });
+      h.reloadSkills();
+      return { kind: "skill", name };
+    }
+    if (p.item.kind === "template" && p.files?.["harness.yaml"]) {
+      const raw = YAML.parse(Buffer.from(p.files["harness.yaml"], "base64").toString("utf8")) ?? {};
+      const dir = userTemplatesDir(base);
+      fs.mkdirSync(dir, { recursive: true });
+      const id = free(dir, String(raw.id ?? "shared-template").replace(/[^\w-]/g, "-"));
+      raw.id = id;
+      // A folder path to its base template only made sense on the sender's machine; keep the id.
+      if (typeof raw.extends === "string" && /[\\/]/.test(raw.extends)) raw.extends = raw.extends.split(/[\\/]/).filter(Boolean).pop();
+      writeFolder(path.join(dir, id), { ...p.files, "harness.yaml": Buffer.from(YAML.stringify(raw)).toString("base64") });
+      return { kind: "template", name: id };
+    }
+    if (p.item.kind === "chat" && p.chat) {
+      const sess = store.create(h.template.id, p.chat.model, `${p.chat.title} (from ${p.item.by})`.slice(0, 120));
+      sess.messages = p.chat.messages;
+      sess.source = `shared:${p.item.by}`;
+      store.save(sess);
+      return { kind: "chat", name: sess.title, session: sess.id };
+    }
+    throw new HttpError(400, "the shared item is incomplete");
+  };
 
   const pendingApprovals = new Map<string, (ok: boolean) => void>();
   const running = new Map<string, AbortController>();
@@ -249,7 +335,8 @@ export async function startServer(opts: ServerOptions) {
           throw new HttpError(400, (e as Error).message);
         }
         writeConfig(cfg, base);
-        return send(res, 200, { ok: true });
+        if (JSON.stringify(prev.sharing ?? {}) !== JSON.stringify(cfg.sharing ?? {})) await startSharing();
+        return send(res, 200, { ok: true, sharingError: teamError || undefined });
       }
 
       if (a === "skills") {
@@ -470,6 +557,47 @@ export async function startServer(opts: ServerOptions) {
           return send(res, 200, { name, files: ps.files(p.id) });
         }
       }
+      if (a === "sharing") {
+        if (!sharingAllowed) return send(res, 403, { error: "Your organisation's policy turns team sharing off." });
+        if (!b && req.method === "GET")
+          return send(res, 200, {
+            enabled: !!team,
+            settings: cfg.sharing ?? {},
+            name: team?.name,
+            port: team?.port,
+            addresses: team ? Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === "IPv4" && !i.internal).map((i) => `${i!.address}:${team!.port}`) : [],
+            error: teamError || team?.error,
+            peers: team?.peerList() ?? [],
+            shelf: shelf.list(),
+          });
+        if (b === "code" && req.method === "POST") return send(res, 200, { code: newTeamCode() });
+        if (b === "share" && req.method === "POST") {
+          const { kind, ref } = await body(req);
+          if (!["skill", "template", "chat"].includes(kind) || typeof ref !== "string") throw new HttpError(400, "kind (skill, template or chat) and ref are required");
+          const snap = snapshot(kind, ref);
+          const item = shelf.add({ item: { kind, title: snap.title, description: snap.description, by: team?.name ?? cfg.sharing?.name ?? os.userInfo().username }, files: snap.files, chat: snap.chat });
+          return send(res, 200, item);
+        }
+        if (b === "shelf" && c && req.method === "DELETE") return shelf.remove(c), send(res, 200, shelf.list());
+        if (!team) return send(res, 409, { error: "Team sharing is off. Turn it on in Settings." });
+        if (b === "peers" && c && req.method === "GET") {
+          try {
+            return send(res, 200, await team.shelfOf(decodeURIComponent(c)));
+          } catch (e) {
+            throw new HttpError(502, (e as Error).message);
+          }
+        }
+        if (b === "import" && req.method === "POST") {
+          const { peer, id } = await body(req);
+          let p: SharePayload;
+          try {
+            p = await team.fetchItem(String(peer), String(id));
+          } catch (e) {
+            throw new HttpError(502, (e as Error).message);
+          }
+          return send(res, 200, install(p));
+        }
+      }
       if (a === "search" && req.method === "GET") return send(res, 200, store.search(url.searchParams.get("q") ?? ""));
 
       if (a === "files" && req.method === "POST") {
@@ -632,6 +760,7 @@ export async function startServer(opts: ServerOptions) {
     port,
     close: async () => {
       scheduler.stop();
+      await team?.stop();
       for (const r of listeners) r.end();
       await harness?.close();
       await new Promise((r) => server.close(r));

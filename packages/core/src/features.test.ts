@@ -227,3 +227,55 @@ test("projects: instructions and small files go into the prompt, project_files r
   assert.match(await h.searchDocuments("synergy", 3, h.projectIndex(p.id)), /style\.md/);
   await h.close();
 });
+
+test("team sharing: a teammate with the code imports a shared skill and chat; a wrong code gets nothing", async () => {
+  const { startServer } = await import("./server.js");
+  const { seal, open, teamKey, newTeamCode } = await import("./sharing.js");
+  const code = newTeamCode();
+  assert.match(code, /^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/);
+  assert.throws(() => open(teamKey("other-code-123"), seal(teamKey(code), { a: 1 })), /team codes do not match/);
+  const templates = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../templates");
+  const mk = async (name: string, port: number, peerPort: number, teamCode = code) => {
+    const dir = tmp();
+    fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ workspace: dir, sharing: { enabled: true, name, teamCode, port, peers: [`127.0.0.1:${peerPort}`] } }));
+    const srv = await startServer({ port: 0, templatePaths: [templates], dataDir: dir, noScheduler: true, shareHost: "127.0.0.1" });
+    const call = async (method: string, p: string, b?: unknown) => {
+      const r = await fetch(`http://127.0.0.1:${srv.port}${p}`, { method, headers: { "content-type": "application/json" }, body: b ? JSON.stringify(b) : undefined });
+      return { status: r.status, data: (await r.json()) as any };
+    };
+    return { srv, call, dir };
+  };
+  const [pa, pb, pc] = [47931, 47932, 47933];
+  const ann = await mk("Ann", pa, pb);
+  const bob = await mk("Bob", pb, pa);
+  const eve = await mk("Eve", pc, pa, "a-different-team-code");
+  try {
+    await ann.call("POST", "/api/skills", { name: "month-end-close", description: "Close the books", body: "1. Reconcile\n2. Accrue" });
+    const shared = await ann.call("POST", "/api/sharing/share", { kind: "skill", ref: "month-end-close" });
+    assert.equal(shared.status, 200);
+    const s = await ann.call("POST", "/api/sessions", {});
+    const sharedChat = await ann.call("POST", "/api/sharing/share", { kind: "chat", ref: s.data.id });
+    assert.equal(sharedChat.status, 200);
+    const st = await bob.call("GET", "/api/sharing");
+    assert.equal(st.data.enabled, true);
+    const peer = st.data.peers[0];
+    const shelf = await bob.call("GET", `/api/sharing/peers/${encodeURIComponent(peer.id)}`);
+    assert.equal(shelf.data.name, "Ann");
+    assert.deepEqual(shelf.data.items.map((i: any) => i.kind).sort(), ["chat", "skill"]);
+    const skillItem = shelf.data.items.find((i: any) => i.kind === "skill");
+    const imp = await bob.call("POST", "/api/sharing/import", { peer: peer.id, id: skillItem.id });
+    assert.deepEqual(imp.data, { kind: "skill", name: "month-end-close" });
+    const skills = await bob.call("GET", "/api/skills");
+    assert.ok(skills.data.some((x: any) => x.name === "month-end-close" && /Reconcile/.test(fs.readFileSync(x.file, "utf8"))));
+    const imp2 = await bob.call("POST", "/api/sharing/import", { peer: peer.id, id: shelf.data.items.find((i: any) => i.kind === "chat").id });
+    assert.match(imp2.data.name, /\(from Ann\)$/);
+    const evePeer = (await eve.call("GET", "/api/sharing")).data.peers[0];
+    const denied = await eve.call("GET", `/api/sharing/peers/${encodeURIComponent(evePeer.id)}`);
+    assert.equal(denied.status, 502);
+    assert.match(denied.data.error, /different team code/);
+    // Raw requests without the proof are refused.
+    assert.equal((await fetch(`http://127.0.0.1:${pa}/enclave-share/v1/shelf`)).status, 403);
+  } finally {
+    await Promise.all([ann.srv.close(), bob.srv.close(), eve.srv.close()]);
+  }
+});
