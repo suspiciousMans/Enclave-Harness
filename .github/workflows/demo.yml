@@ -52,6 +52,7 @@ jobs:
           mkdir -p demo-out
           asciinema rec -q --cols 120 --rows 36 -c "bash demo/cli-demo.sh" demo-out/cli-demo.cast
           # Waits for the CPU model are capped at 2s in the recording so the video stays watchable.
+          python3 demo/tighten-cast.py demo-out/cli-demo.cast demo-out/cli-demo.cast
           /tmp/agg --font-size 15 --idle-time-limit 2 --theme 0b0f14,e6ebf2,0b0f14,dd6b5f,8fb08a,d7af5f,87afff,af87af,5fafaf,e6ebf2 demo-out/cli-demo.cast demo-out/cli-demo.gif
           ffmpeg -y -loglevel error -i demo-out/cli-demo.gif -movflags +faststart -pix_fmt yuv420p -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -crf 20 demo-out/cli-demo.mp4
       - name: Record desktop UI

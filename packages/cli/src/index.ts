@@ -214,6 +214,7 @@ function renderer() {
   /** Print complete lines (or everything, at the end of a turn) with light markdown styling. */
   let tableBuf: string[] = [];
   let afterTool = false;
+  let inCode = false;
   const isRow = (l: string) => /^\s*\|.*\|\s*$/.test(l);
   const flushTable = () => {
     if (tableBuf.length) process.stdout.write((tableBuf.length > 1 && /^[\s|:-]+$/.test(tableBuf[1]) ? ui.table(tableBuf, ui.width() - 2) : tableBuf).join("\n") + "\n");
@@ -224,6 +225,14 @@ function renderer() {
     lineBuf = all ? "" : parts.pop()!;
     // Markdown tables are held until complete, then drawn as aligned, ruled columns.
     for (const p of parts) {
+      if (/^\s*```/.test(p)) {
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode) {
+        process.stdout.write(mute("▏ ") + ui.blue(p) + "\n");
+        continue;
+      }
       if (isRow(p)) {
         tableBuf.push(p);
         continue;

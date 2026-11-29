@@ -226,7 +226,17 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         // Markdown tables become ruled, aligned columns; everything else wraps as text.
         const l: string[] = [];
         const src = b.text.split("\n");
+        let code = false;
         for (let i = 0; i < src.length; i++) {
+          // Code fences: drop the ``` lines and set the code apart with a rule in the margin.
+          if (/^\s*```/.test(src[i])) {
+            code = !code;
+            continue;
+          }
+          if (code) {
+            l.push(...wrap(src[i], w - 2).map((x) => ui.mute("▏ ") + ui.blue(x)));
+            continue;
+          }
           if (/^\s*\|.*\|\s*$/.test(src[i]) && /^\s*\|[\s:|-]+\|\s*$/.test(src[i + 1] ?? "")) {
             const rowsT: string[] = [];
             while (i < src.length && /^\s*\|.*\|\s*$/.test(src[i])) rowsT.push(src[i++]);
