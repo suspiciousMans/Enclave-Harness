@@ -165,3 +165,34 @@ test("guard: can be turned off", async () => {
   assert.equal(events.filter((e) => e.type === "guard").length, 0);
   assert.ok(events.some((e) => e.type === "tool_result" && /Unknown tool/.test(e.content)));
 });
+
+test("a model that cannot reason is asked again without the thinking setting, and remembered", async () => {
+  const { OpenAICompatProvider } = await import("./providers/openai-compat.js");
+  const bodies: Record<string, unknown>[] = [];
+  const srv = (await import("node:http")).createServer(async (req, res) => {
+    let raw = "";
+    for await (const c of req) raw += c;
+    const body = JSON.parse(raw);
+    bodies.push(body);
+    if (body.reasoning_effort) {
+      res.writeHead(400, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: '"qwen2.5:1.5b" does not support thinking' } }));
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "<think>hmm</think>Hi" }, finish_reason: null }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+    res.end();
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const port = (srv.address() as { port: number }).port;
+  const p = new OpenAICompatProvider("ollama", { baseURL: `http://127.0.0.1:${port}/v1`, apiKey: "x" } as never);
+  const thinking: string[] = [];
+  const req = { model: "qwen2.5:1.5b", system: "", messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "hi" }] }], tools: [], thinking: "low" as const, onEvent: (e: { type: string; text?: string }) => e.type === "thinking_delta" && thinking.push(e.text!) };
+  const r1 = await p.generate(req as never);
+  const r2 = await p.generate(req as never);
+  srv.close();
+  assert.deepEqual(r1.message.content, [{ type: "text", text: "Hi" }]);
+  assert.deepEqual(r2.message.content, [{ type: "text", text: "Hi" }]);
+  assert.deepEqual(thinking, ["hmm", "hmm"]);
+  assert.equal(bodies.length, 3, "one refused try, then remembered");
+});

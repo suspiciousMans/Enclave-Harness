@@ -40,7 +40,24 @@ export class OpenAICompatProvider implements Provider {
     return out;
   }
 
+  /** Models whose server said they cannot take a reasoning setting; asked without it from then on. */
+  private noThinking = new Set<string>();
+
   async generate(req: GenerateRequest): Promise<ModelTurn> {
+    try {
+      return await this.generateOnce(req, !this.noThinking.has(req.model));
+    } catch (e) {
+      // Ollama answers 400 '"qwen2.5" does not support thinking' for a model that cannot reason.
+      // Remember that and ask again without the setting, rather than failing the chat.
+      if (req.thinking && !this.noThinking.has(req.model) && /does not support thinking|reasoning_effort|unsupported.*reasoning|reasoning.*not supported/i.test(String((e as Error).message))) {
+        this.noThinking.add(req.model);
+        return this.generateOnce(req, false);
+      }
+      throw e;
+    }
+  }
+
+  private async generateOnce(req: GenerateRequest, withThinking: boolean): Promise<ModelTurn> {
     const stream = await this.client.chat.completions.create(
       {
         model: req.model,
@@ -48,7 +65,7 @@ export class OpenAICompatProvider implements Provider {
         stream: true,
         messages: toOpenAI(req.system, req.messages) as never,
         // Only sent when the template says the model can reason; servers differ on the lowest step.
-        ...(req.thinking ? { reasoning_effort: req.thinking === "off" ? (this.local ? "none" : "minimal") : req.thinking === "max" ? "high" : req.thinking } : {}),
+        ...(req.thinking && withThinking ? { reasoning_effort: req.thinking === "off" ? (this.local ? "none" : "minimal") : req.thinking === "max" ? "high" : req.thinking } : {}),
         ...(req.tools.length
           ? {
               tools: req.tools.map((t) => ({
