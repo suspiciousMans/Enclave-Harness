@@ -258,27 +258,52 @@ test("sandboxed shell: writes only in the workspace, home hidden, no network", a
   const run = (command: string, mode: "auto" | "required" = "required", network = false) =>
     BUILTIN_TOOLS.run_shell.run({ command }, { workspace: ws, sandbox: { mode, network } });
   const ws = tmp();
+  const win = process.platform === "win32";
   if (!sandboxKind()) {
-    // Windows, or Linux without bubblewrap: required refuses, auto runs and says so.
+    // Linux without bubblewrap: required refuses, auto runs and says so.
     assert.throws(() => sandboxCommand("sh", [], { workspace: ws, settings: { mode: "required", network: false } }), /must run in a sandbox/);
-    assert.match(await run(process.platform === "win32" ? "Write-Output hi" : "echo hi", "auto"), /sandbox: none available/);
+    assert.match(await run(win ? "Write-Output hi" : "echo hi", "auto"), /sandbox: none available/);
     return t.skip(`no sandbox on ${process.platform}`);
   }
+  if (win) assert.equal(sandboxKind(), "appcontainer");
   const secret = path.join(os.homedir(), `.enclave-sandbox-test-${process.pid}`);
   fs.writeFileSync(secret, "top secret");
   const outside = path.join(os.homedir(), `.enclave-sandbox-out-${process.pid}`);
+  const q = JSON.stringify;
   try {
-    const ok = await run("echo inside > made.txt && cat made.txt");
+    const ok = await run(win ? "Set-Content -Path made.txt -Value inside; Get-Content made.txt" : "echo inside > made.txt && cat made.txt");
     assert.match(ok, new RegExp(`sandbox: ${sandboxKind()}, no network`));
     assert.match(ok, /exit code: 0[\s\S]*inside/);
-    await run(`echo x > ${JSON.stringify(outside)}`);
+    assert.equal(fs.readFileSync(path.join(ws, "made.txt"), "utf8").trim(), "inside");
+    await run(win ? `Set-Content -Path ${q(outside)} -Value x` : `echo x > ${q(outside)}`);
     assert.ok(!fs.existsSync(outside), "wrote outside the workspace");
-    assert.doesNotMatch(await run(`cat ${JSON.stringify(secret)}`), /top secret/);
-    assert.doesNotMatch(await run("curl -sS -m 5 -o /dev/null -w 'HTTP %{http_code}' https://example.com"), /HTTP [1-5]\d\d/);
+    assert.doesNotMatch(await run(win ? `Get-Content ${q(secret)}` : `cat ${q(secret)}`), /top secret/);
+    const net = win
+      ? "try { $r = Invoke-WebRequest -Uri https://example.com -UseBasicParsing -TimeoutSec 8; 'HTTP ' + $r.StatusCode } catch { 'blocked: ' + $_.Exception.Message }"
+      : "curl -sS -m 5 -o /dev/null -w 'HTTP %{http_code}' https://example.com";
+    assert.doesNotMatch(await run(net), /HTTP [1-5]\d\d/);
+    if (win) {
+      // Every process a command starts ends with it: a background child cannot outlive the call.
+      const marker = path.join(ws, "late.txt");
+      await run(`Start-Process -WindowStyle Hidden powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep 4; Set-Content -Path ${marker.replace(/'/g, "''")} -Value late'; Start-Sleep 1`);
+      await new Promise((r) => setTimeout(r, 6000));
+      assert.ok(!fs.existsSync(marker), "a child process outlived the sandboxed command");
+      // The network can be turned on.
+      assert.match(await run(net, "required", true), /sandbox: appcontainer, network on/);
+    }
   } finally {
     fs.rmSync(secret, { force: true });
     fs.rmSync(outside, { force: true });
   }
+});
+
+test("analysis runs in the OS sandbox where there is one", { skip: process.platform !== "win32" && "covered on Windows; Linux and macOS run it above" }, async () => {
+  const { runAnalysis } = await import("./analysis.js");
+  const ws = tmp();
+  const r = await runAnalysis("return sum(rows(), 'n')", { t: [{ n: 2 }, { n: 3 }] }, { workspace: ws, sandbox: { mode: "required", network: false } });
+  assert.equal(r.sandbox, "appcontainer, no network");
+  assert.equal(r.error, undefined);
+  assert.match(String(r.result), /^5$/);
 });
 
 import { Checkpoints, lineDiff, proposedChange } from "./changes.js";

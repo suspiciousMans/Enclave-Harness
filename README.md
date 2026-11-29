@@ -95,7 +95,7 @@ sandboxNetwork: false  # true lets sandboxed commands reach the network
 
 Tools installed inside the home folder (nvm, pyenv, ~/.local/bin) are hidden too; install them system-wide or set `sandbox: off` for that template.
 
-Windows has no sandbox that works without admin rights, so there `auto` runs the command normally and the result says so, and `required` refuses. The approval prompt shows how a command will run, and an admin policy can raise `sandbox` to `required`.
+On Windows, commands run in an AppContainer, the isolation Windows uses for Store apps and browser tabs, and it needs no admin rights. Each workspace gets its own container, which can change only that workspace and cannot read the rest of your files. It has no network unless `sandboxNetwork` is on. A job object ends every process the command started when it finishes, is stopped or times out. The small launcher that sets this up is built on first use with the C# compiler that ships with Windows. Where no sandbox is available (Linux without bubblewrap, or a Windows without the .NET Framework compiler), `auto` runs the command normally and the result says so, and `required` refuses. The approval prompt shows how a command will run, and an admin policy can raise `sandbox` to `required`.
 
 ## Documents and attachments
 

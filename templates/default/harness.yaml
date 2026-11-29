@@ -99,7 +99,8 @@ tools:
   save_skill: ask
   artifact: allow
 
-# Shell commands run in the OS sandbox (bubblewrap on Linux, sandbox-exec on macOS): they can change
+# Shell commands run in the OS sandbox (bubblewrap on Linux, sandbox-exec on macOS, an AppContainer
+# on Windows): they can change
 # only the workspace, cannot read the home folder, and have no network. auto | required | off.
 sandbox: auto
 sandboxNetwork: false
