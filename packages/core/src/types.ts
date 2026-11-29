@@ -66,6 +66,8 @@ export type AgentEvent =
   | { type: "thinking_delta"; text: string }
   /** Something the person should know mid-run (a fallback model took over). */
   | { type: "notice"; text: string }
+  /** The guard caught a loop or a made-up tool, file or claim, and corrected the model. */
+  | { type: "guard"; kind: import("./guard.js").GuardKind; text: string }
   /** A custom agent handed work to another agent. */
   | { type: "agent_call"; agent: string; name: string; phase: "start" | "end" }
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }

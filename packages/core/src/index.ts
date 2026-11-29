@@ -31,3 +31,4 @@ export * from "./notices.js";
 export * from "./version.js";
 export * from "./agents.js";
 export * from "./workflows.js";
+export * from "./guard.js";

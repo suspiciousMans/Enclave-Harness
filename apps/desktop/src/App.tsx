@@ -69,7 +69,7 @@ const store = {
 const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
-type ViewMessage = Message & { thinking?: string; streaming?: boolean };
+type ViewMessage = Message & { thinking?: string; streaming?: boolean; guards?: string[]; thinkStart?: number; thinkEnd?: number };
 type View = "chat" | "agents" | "workflows" | "skills" | "scheduled" | "activity" | "memory" | "team";
 type Theme = "system" | "light" | "dark";
 
@@ -438,6 +438,8 @@ export default function App() {
       if (!last?.streaming) return m;
       const next = { ...last };
       if (thinking) next.thinking = (next.thinking ?? "") + thinking;
+      if (thinking && !next.thinkStart) next.thinkStart = Date.now();
+      if (text && next.thinkStart && !next.thinkEnd) next.thinkEnd = Date.now();
       if (text) {
         const parts = [...next.content];
         const tail = parts[parts.length - 1];
@@ -462,6 +464,16 @@ export default function App() {
       case "notice":
         setNotice(e.text);
         break;
+      case "guard":
+        // The engine caught a loop or a made-up tool, file or claim: note it on the reply.
+        activity.set("Getting back on track");
+        setMessages((m) => {
+          const i = m.map((x) => x.role).lastIndexOf("assistant");
+          if (i < 0) return m;
+          const x = m[i];
+          return [...m.slice(0, i), { ...x, guards: [...(x.guards ?? []), e.text] }, ...m.slice(i + 1)];
+        });
+        break;
       case "agent_call":
         activity.set(e.phase === "start" ? `${e.name} is working on it` : "Thinking");
         break;
@@ -479,7 +491,7 @@ export default function App() {
         }
         setMessages((m) => {
           const last = m[m.length - 1];
-          if (e.message.role === "assistant" && last?.streaming) return [...m.slice(0, -1), { ...e.message, thinking: last.thinking, streaming: false }];
+          if (e.message.role === "assistant" && last?.streaming) return [...m.slice(0, -1), { ...e.message, thinking: last.thinking, guards: last.guards, thinkStart: last.thinkStart, thinkEnd: last.thinkEnd ?? (last.thinkStart ? Date.now() : undefined), streaming: false }];
           // The server's copy of the user turn carries the hidden skill text; swap it in for the optimistic one.
           if (e.message.role === "user" && last?.role === "user" && !last.content.some((p) => p.type === "tool_result")) return [...m.slice(0, -1), e.message];
           return [...m, e.message];
@@ -977,12 +989,13 @@ function Welcome({ info, model, local, onPick, onSkill, agent }: { info: Info; m
           <dl className="plate corners">
             <div>
               <dt className="label">Model</dt>
-              <dd className="mono">{model}</dd>
+              <dd className="mono clip" title={model}>{model}</dd>
             </div>
             <div>
               <dt className="label">Data</dt>
               <dd className={`mono ${local ? "inside-text" : "warn-text"}`}>
-                <span className={`sq ${local ? "inside" : "outside"}`} /> {local ? "stays on this machine" : "goes to a cloud provider"}
+                <span className={`sq ${local ? "inside" : "outside"}`} />
+                <span className="clip-text">{local ? "stays on this machine" : "goes to a cloud provider"}</span>
               </dd>
             </div>
             <div>
@@ -1031,12 +1044,13 @@ function Welcome({ info, model, local, onPick, onSkill, agent }: { info: Info; m
         <dl className="plate corners">
           <div>
             <dt className="label">Model</dt>
-            <dd className="mono">{model}</dd>
+            <dd className="mono clip" title={model}>{model}</dd>
           </div>
           <div>
             <dt className="label">Data</dt>
             <dd className={`mono ${local ? "inside-text" : "warn-text"}`}>
-              <span className={`sq ${local ? "inside" : "outside"}`} /> {local ? "stays on this machine" : "goes to a cloud provider"}
+              <span className={`sq ${local ? "inside" : "outside"}`} />
+              <span className="clip-text">{local ? "stays on this machine" : "goes to a cloud provider"}</span>
             </dd>
           </div>
           <div>
@@ -1078,6 +1092,50 @@ function Welcome({ info, model, local, onPick, onSkill, agent }: { info: Info; m
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * The model's reasoning: streams live beside the working animation, folds away when the answer starts.
+ * Open or closed is remembered, so people who never want to see it can keep it shut.
+ */
+function Thinking(props: { text: string; live: boolean; start?: number; end?: number }) {
+  const [pref, setPref] = useState(() => store.get("enclave-think-open") !== "0");
+  const [open, setOpen] = useState(props.live && pref);
+  const body = useRef<HTMLDivElement>(null);
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!props.live) return setOpen(false);
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [props.live]);
+  useEffect(() => {
+    const el = body.current;
+    if (el && props.live) el.scrollTop = el.scrollHeight;
+  }, [props.text, props.live]);
+  const secs = props.start ? Math.max(1, Math.round(((props.end ?? Date.now()) - props.start) / 1000)) : undefined;
+  const lastLine = props.text.trim().split("\n").filter(Boolean).pop() ?? "";
+  return (
+    <details
+      className={`thinking ${props.live ? "live" : ""}`}
+      open={open}
+      onToggle={(e) => {
+        const o = (e.currentTarget as HTMLDetailsElement).open;
+        setOpen(o);
+        if (props.live) (setPref(o), store.set("enclave-think-open", o ? "1" : "0"));
+      }}
+    >
+      <summary>
+        {props.live ? <Anim /> : <span className="think-sq" aria-hidden="true" />}
+        <span className="label">{props.live ? "Thinking" : "Reasoning"}</span>
+        {secs !== undefined && <span className="mono think-time">{secs}s</span>}
+        {!open && props.live && <span className="think-peek">{lastLine}</span>}
+        <span className="think-toggle mono">{open ? "hide" : "show"}</span>
+      </summary>
+      <div className="thinking-body" ref={body}>
+        {props.text}
+      </div>
+    </details>
   );
 }
 
@@ -1212,12 +1270,7 @@ const Entry = memo(
         <div className="body">
           {ms.map((m, k) => (
             <div key={k} className="turn">
-              {m.thinking ? (
-                <details className="thinking" open={m.streaming && !m.content.length}>
-                  <summary className="label">{m.streaming && !m.content.length ? "Reasoning…" : "Reasoning"}</summary>
-                  <div className="thinking-body">{m.thinking}</div>
-                </details>
-              ) : null}
+              {m.thinking ? <Thinking text={m.thinking} live={!!m.streaming && !m.content.length} start={m.thinkStart} end={m.thinkEnd} /> : null}
               {m.content.map((p, j) =>
                 p.type === "text" ? (
                   <div key={j} className="md">
@@ -1231,6 +1284,13 @@ const Entry = memo(
                   <ToolCall key={j} call={p} result={results[p.id]} approval={approvals[p.id]} decide={decide} />
                 ) : null,
               )}
+              {m.guards?.map((g, j) => (
+                <div key={`g${j}`} className="guard-note" role="note" title="The guard caught this and put the assistant back on track">
+                  <span className="guard-mark" aria-hidden="true">↺</span>
+                  <span className="label">Back on track</span>
+                  <span>{g}</span>
+                </div>
+              ))}
             </div>
           ))}
           {!streaming && last && !busy && prev && (
@@ -1240,7 +1300,7 @@ const Entry = memo(
           )}
           {!streaming && <CopyButton text={() => replyText(ms)} label="Copy reply" />}
           {!streaming && <ReadAloudButton id={`reply-${no}`} text={() => replyText(ms)} />}
-          {busy && !(tail.streaming && tail.content.some((p) => p.type === "text")) && !Object.values(approvals).includes("pending") && <LiveWorking />}
+          {busy && !(tail.streaming && (tail.content.some((p) => p.type === "text") || (tail.thinking && !tail.content.length))) && !Object.values(approvals).includes("pending") && <LiveWorking />}
         </div>
       </article>
     );
@@ -2929,6 +2989,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [anim, setAnim] = useState<AnimationStyle>("shred");
   const [think, setThink] = useState<ThinkingLevel>("medium");
   const [updateCheck, setUpdateCheck] = useState(true);
+  const [guardOn, setGuardOn] = useState(true);
   const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -2947,6 +3008,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setAnim(c.animation ?? "shred");
       setThink(c.thinking ?? "medium");
       setUpdateCheck(c.updates?.check !== false);
+      setGuardOn(c.guard?.enabled !== false);
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -2955,7 +3017,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser, animation: anim, thinking: think, updates: { ...cfg?.updates, check: updateCheck } });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser, animation: anim, thinking: think, updates: { ...cfg?.updates, check: updateCheck }, guard: { ...cfg?.guard, enabled: guardOn } });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -3051,6 +3113,14 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
               </button>
             ))}
           </div>
+        </section>
+
+        <section>
+          <h3>Keep the assistant on track</h3>
+          <p className="muted small">Catches the model when it repeats the same step, calls a tool that does not exist, guesses a file path, says it saved a file it never wrote, or gets stuck repeating text, and steers it back. Runs on this computer with no extra model calls.</p>
+          <label className="check">
+            <input type="checkbox" checked={guardOn} onChange={(e) => setGuardOn(e.target.checked)} /> Watch for loops and made-up answers
+          </label>
         </section>
 
         <section>

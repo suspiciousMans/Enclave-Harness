@@ -66,6 +66,7 @@ export class OpenAICompatProvider implements Provider {
     const calls = new Map<number, { id: string; name: string; args: string }>();
     let usage: ModelTurn["usage"];
 
+    const think = new ThinkSplitter();
     for await (const chunk of stream as AsyncIterable<any>) {
       if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
       const choice = chunk.choices?.[0];
@@ -75,8 +76,14 @@ export class OpenAICompatProvider implements Provider {
       const reasoning = d.reasoning_content ?? d.reasoning;
       if (reasoning) req.onEvent?.({ type: "thinking_delta", text: reasoning });
       if (d.content) {
-        text += d.content;
-        req.onEvent?.({ type: "text_delta", text: d.content });
+        // Ollama, LM Studio and others put a reasoning model's thinking inline as <think>…</think>.
+        for (const piece of think.push(d.content)) {
+          if (piece.thinking) req.onEvent?.({ type: "thinking_delta", text: piece.text });
+          else {
+            text += piece.text;
+            req.onEvent?.({ type: "text_delta", text: piece.text });
+          }
+        }
       }
       for (const tc of d.tool_calls ?? []) {
         const idx = tc.index ?? 0;
@@ -89,8 +96,15 @@ export class OpenAICompatProvider implements Provider {
       if (choice.finish_reason) finish = choice.finish_reason;
     }
 
+    for (const piece of think.flush()) {
+      if (piece.thinking) req.onEvent?.({ type: "thinking_delta", text: piece.text });
+      else {
+        text += piece.text;
+        req.onEvent?.({ type: "text_delta", text: piece.text });
+      }
+    }
     const parts: Part[] = [];
-    if (text) parts.push({ type: "text", text });
+    if (text.trim()) parts.push({ type: "text", text: text.replace(/^\s+/, "") });
     let i = 0;
     for (const c of calls.values()) {
       let input: Record<string, unknown> = {};
@@ -134,4 +148,38 @@ function toOpenAI(system: string, messages: Message[]): unknown[] {
     }
   }
   return out;
+}
+
+/**
+ * Splits streamed text into thinking and answer at <think>…</think> (also <thinking>), even when a
+ * tag is cut across chunks. Text before any tag is the answer.
+ */
+export class ThinkSplitter {
+  private inThink = false;
+  private buf = "";
+  push(chunk: string): { thinking: boolean; text: string }[] {
+    this.buf += chunk;
+    const out: { thinking: boolean; text: string }[] = [];
+    for (;;) {
+      const re = this.inThink ? /<\/think(?:ing)?>/i : /<think(?:ing)?>/i;
+      const m = re.exec(this.buf);
+      if (m) {
+        if (m.index) out.push({ thinking: this.inThink, text: this.buf.slice(0, m.index) });
+        this.buf = this.buf.slice(m.index + m[0].length);
+        this.inThink = !this.inThink;
+        continue;
+      }
+      // Keep back a possible half tag ("<thi") until the next chunk shows what it is.
+      const lt = this.buf.lastIndexOf("<");
+      const hold = lt >= 0 && this.buf.length - lt < 12 && /^<\/?t?h?i?n?k?i?n?g?$/i.test(this.buf.slice(lt)) ? lt : this.buf.length;
+      if (hold) out.push({ thinking: this.inThink, text: this.buf.slice(0, hold) });
+      this.buf = this.buf.slice(hold);
+      return out.filter((p) => p.text);
+    }
+  }
+  flush(): { thinking: boolean; text: string }[] {
+    const rest = this.buf;
+    this.buf = "";
+    return rest ? [{ thinking: this.inThink, text: rest }] : [];
+  }
 }

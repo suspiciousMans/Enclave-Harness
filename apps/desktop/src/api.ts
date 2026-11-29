@@ -90,6 +90,7 @@ export interface Config {
   thinking?: ThinkingLevel;
   animation?: AnimationStyle;
   updates?: { check?: boolean; repo?: string };
+  guard?: { enabled?: boolean; maxNudges?: number };
   defaultTemplate?: string;
   workspace?: string;
   keys?: Record<string, string>;
@@ -260,6 +261,7 @@ export type AgentEvent =
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: string }
   | { type: "notice"; text: string }
+  | { type: "guard"; kind: string; text: string }
   | { type: "agent_call"; agent: string; name: string; phase: "start" | "end" }
   | { type: "error"; error: string };
 

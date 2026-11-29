@@ -284,6 +284,7 @@ async function main() {
     mcp: cfg.mcp,
     connectors: cfg.connectors,
     browser: cfg.browser,
+    guard: cfg.guard,
   });
   for (const [name, err] of Object.entries(harness.mcpErrors)) console.error(red(`MCP ${name} failed: ${err}`));
 
@@ -520,6 +521,12 @@ function renderer() {
     switch (e.type) {
       case "turn_start":
         if (!spin) spin = ui.spinner("thinking");
+        break;
+      case "guard":
+        stopSpin();
+        if (lineBuf) flushText(true);
+        inThinking = false;
+        process.stdout.write("\n" + ui.amber("↺ back on track") + " " + mute(e.text) + "\n");
         break;
       case "thinking_delta":
         stopSpin();

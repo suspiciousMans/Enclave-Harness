@@ -1,3 +1,4 @@
+import { Guard, type GuardNote, type GuardSettings } from "./guard.js";
 import fs from "node:fs";
 import path from "node:path";
 import { AnthropicProvider } from "./providers/anthropic.js";
@@ -46,6 +47,8 @@ export interface HarnessOptions {
   browser?: BrowserSettings;
   /** The admin policy. Left out, the machine's policy file is read; null runs without one (tests). */
   policy?: LoadedPolicy | null;
+  /** The loop and hallucination guard (on by default). */
+  guard?: GuardSettings;
 }
 
 interface RegisteredTool extends Tool {
@@ -58,6 +61,8 @@ export class Harness {
   readonly tools = new Map<string, RegisteredTool>();
   skills: Skill[] = [];
   readonly workspace: string;
+  /** Loop and hallucination guard settings; can be changed between runs. */
+  guardSettings: GuardSettings = {};
   readonly dataDir: string;
   readonly memory: MemoryStore;
   readonly audit: AuditLog;
@@ -95,6 +100,7 @@ export class Harness {
     this.dataDir = opts.dataDir ?? appDataDir();
     this.disabledSkills = opts.disabledSkills ?? [];
     this.instructions = opts.instructions?.trim() || undefined;
+    this.guardSettings = opts.guard ?? {};
     this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
     this.artifacts = new ArtifactStore(path.join(this.dataDir, "artifacts"));
     this.agents = new AgentStore(path.join(this.dataDir, "agents"));
@@ -595,6 +601,14 @@ export class Harness {
       tools = new Map([...tools].filter(([k]) => ceiling.has(k) || k === "agent_knowledge" || k === "call_agent").map(([k, t]) => [k, { ...t, policy: stricterPolicy(t.policy, ceiling.get(k)) }]));
     }
     const specs = [...tools.values()].filter((t) => t.policy !== "deny").map((t) => t.spec);
+    const guard = new Guard(this.workspace, specs, this.guardSettings);
+    const caught = (n: GuardNote | undefined) => n && opts.emit({ type: "guard", kind: n.kind, text: n.text });
+    /** Corrections go to the model as a note it can see but the chat does not show. */
+    const tell = (hint: string) => {
+      const m: Message = { role: "user", content: [{ type: "text", text: `[guard] ${hint}`, hidden: true }] };
+      messages.push(m);
+      opts.emit({ type: "message", message: m });
+    };
     const system = this.systemPrompt(project, { agent, memory, callable, hasSkills: tools.has("load_skill") });
 
     const maxTurns = Math.min(this.template.maxTurns ?? 50, agent?.limits?.maxTurns ?? Infinity);
@@ -607,6 +621,13 @@ export class Harness {
         return "max_tokens";
       }
       opts.emit({ type: "turn_start" });
+      guard.resetTurn();
+      // A turn of its own, so the guard can cut off a reply that is stuck repeating itself.
+      const turnCtl = new AbortController();
+      const onAbort = () => turnCtl.abort();
+      opts.signal?.addEventListener("abort", onAbort);
+      let runaway: GuardNote | undefined;
+      const wrapUp = guard.wrapUp;
       const t0 = Date.now();
       let first = -1;
       let result!: ModelTurn;
@@ -616,17 +637,31 @@ export class Harness {
             model: mc.id,
             system,
             messages: this.withImages(messages, mc),
-            tools: specs,
+            tools: wrapUp ? [] : specs,
             maxTokens: mc.maxTokens,
             thinking: thinking && (mc.thinking ?? this.template.providers[mc.provider]?.type === "anthropic") ? thinking : undefined,
-            signal: opts.signal,
+            signal: turnCtl.signal,
             onEvent: (e) => {
               if (first < 0) first = Date.now();
+              if (runaway) return;
               opts.emit(e);
+              if (e.type === "text_delta" || e.type === "thinking_delta") {
+                const n = guard.feed(e.text);
+                if (n) {
+                  runaway = n;
+                  turnCtl.abort();
+                }
+              }
             },
           });
           break;
         } catch (e) {
+          if (runaway && !opts.signal?.aborted) {
+            // Keep what was useful before the loop, and carry on with a correction.
+            const kept = guard.takeText().trim();
+            result = { message: { role: "assistant", content: [{ type: "text", text: kept || "…" }] }, stopReason: "end_turn" };
+            break;
+          }
           // Before anything streamed, an unreachable model falls back to the agent's next one.
           if (opts.signal?.aborted || first >= 0 || ci + 1 >= candidates.length) throw e;
           let nmc: ModelConfig;
@@ -642,14 +677,28 @@ export class Harness {
           provider = np;
         }
       }
-      if (first >= 0) this.stats.record(`${mc.provider}/${mc.id}`, first - t0, result.usage?.outputTokens, Date.now() - first);
+      opts.signal?.removeEventListener("abort", onAbort);
+      if (first >= 0 && !runaway) this.stats.record(`${mc.provider}/${mc.id}`, first - t0, result.usage?.outputTokens, Date.now() - first);
       messages.push(result.message);
       if (result.usage) opts.emit({ type: "usage", ...result.usage });
       opts.emit({ type: "message", message: result.message });
       spent += tokenCost(mc, result.usage?.inputTokens, result.usage?.outputTokens) ?? 0;
 
+      if (runaway) {
+        caught(runaway);
+        tell(runaway.hint);
+        continue;
+      }
       const calls = result.message.content.filter((p): p is Extract<Part, { type: "tool_call" }> => p.type === "tool_call");
       if (result.stopReason !== "tool_use" || !calls.length) {
+        // Before accepting the answer: does it claim files were saved that never were?
+        const answer = result.message.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+        const claim = result.stopReason === "end_turn" && turn + 1 < maxTurns ? guard.checkAnswer(answer) : undefined;
+        if (claim) {
+          caught(claim);
+          tell(claim.hint);
+          continue;
+        }
         opts.emit({ type: "done", stopReason: result.stopReason });
         return result.stopReason;
       }
@@ -669,7 +718,13 @@ export class Harness {
           let content: string;
           let isError = false;
           let decision: AuditDecision = "auto";
-          if (!tool) {
+          const blocked: GuardNote | undefined = wrapUp ? { kind: "wrap_up", text: `Skipped ${c.name}: asked for a final answer.`, hint: Guard.wrapUpHint } : guard.beforeCall(c.name, c.input);
+          if (blocked) {
+            caught(blocked);
+            content = blocked.hint;
+            isError = true;
+            decision = "denied";
+          } else if (!tool) {
             content = `Unknown tool: ${c.name}`;
             isError = true;
             decision = "denied";
@@ -705,11 +760,22 @@ export class Harness {
             ms: Date.now() - started,
             summary: content.slice(0, 300),
           });
+          if (!blocked) {
+            const checked = guard.afterResult(c.name, c.input, content, isError);
+            caught(checked.note);
+            content = checked.content;
+          }
           opts.emit({ type: "tool_result", id: c.id, name: c.name, content, isError });
           return { type: "tool_result", id: c.id, content, isError };
         }),
       );
-      const userMsg: Message = { role: "user", content: results };
+      const stalled = guard.afterTurn();
+      caught(stalled);
+      if (guard.wrapUp && !wrapUp) {
+        opts.emit({ type: "guard", kind: "wrap_up", text: "Too many corrections; asking for a final answer without tools." });
+      }
+      const extra = [stalled?.hint, guard.wrapUp && !wrapUp ? Guard.wrapUpHint : undefined].filter(Boolean).join("\n\n");
+      const userMsg: Message = { role: "user", content: extra ? [...results, { type: "text", text: `[guard] ${extra}`, hidden: true }] : results };
       messages.push(userMsg);
       opts.emit({ type: "message", message: userMsg });
     }
