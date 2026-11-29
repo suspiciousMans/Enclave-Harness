@@ -1,0 +1,51 @@
+name: Live models
+
+# Runs the guard (loops, made-up tools/files/claims) and streamed thinking against real models:
+# small Ollama models on the runner's CPU, and NVIDIA-hosted models when the NVIDIA_API_KEY
+# secret is set. The report is in the job summary and the live-guard artifact.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "packages/core/src/guard.ts"
+      - "packages/core/src/harness.ts"
+      - "packages/core/src/providers/**"
+      - "scripts/live-guard.mjs"
+      - ".github/workflows/live.yml"
+
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      OLLAMA_MODELS_TO_TEST: "qwen3:1.7b qwen2.5:1.5b"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Ollama and pull small models
+        run: |
+          curl -fsSL https://ollama.com/install.sh | sh
+          (ollama serve > /tmp/ollama.log 2>&1 &)
+          sleep 5
+          for m in $OLLAMA_MODELS_TO_TEST; do ollama pull "$m"; done
+          ollama list
+      - name: Build
+        run: |
+          npm ci
+          npm run build -w @enclave/core
+      - name: Run against Ollama
+        run: node scripts/live-guard.mjs $(for m in $OLLAMA_MODELS_TO_TEST; do printf 'ollama/%s ' "$m"; done)
+      - name: Run against NVIDIA
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          if [ -z "$NVIDIA_API_KEY" ]; then echo "No NVIDIA_API_KEY secret; skipping." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          node scripts/live-guard.mjs nvidia/nvidia/nemotron-3.5-lightning-30b-a3b nvidia/moonshotai/kimi-k3.1-pro
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-guard
+          path: live-out

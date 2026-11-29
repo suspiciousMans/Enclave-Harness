@@ -73,6 +73,7 @@ export async function startServer(opts: ServerOptions) {
       mcp: cfg.mcp,
       connectors: cfg.connectors,
       browser: cfg.browser,
+      guard: cfg.guard,
     });
     const old = harness;
     harness = next;

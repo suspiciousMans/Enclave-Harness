@@ -26,6 +26,8 @@ export interface UserConfig {
   sharing?: import("./sharing.js").SharingSettings;
   /** Update checks (on by default; only the public release list is fetched). */
   updates?: import("./notices.js").UpdateSettings;
+  /** The guard that catches loops and made-up tools, files and claims (on by default). */
+  guard?: import("./guard.js").GuardSettings;
   /** Thinking level for new chats, and the loading animation style. */
   thinking?: import("./types.js").ThinkingLevel;
   animation?: "shred" | "ledger" | "seal" | "minimal";
@@ -61,6 +63,7 @@ export function cleanConfig(raw: unknown): UserConfig {
   if (isObject(raw.updates)) c.updates = { ...(typeof raw.updates.check === "boolean" ? { check: raw.updates.check } : {}), ...(isText(raw.updates.repo) && /^[\w.-]+\/[\w.-]+$/.test(raw.updates.repo) ? { repo: raw.updates.repo } : {}) };
   if (["off", "low", "medium", "high", "max"].includes(raw.thinking as string)) c.thinking = raw.thinking as UserConfig["thinking"];
   if (["shred", "ledger", "seal", "minimal"].includes(raw.animation as string)) c.animation = raw.animation as UserConfig["animation"];
+  if (isObject(raw.guard)) c.guard = { ...(typeof raw.guard.enabled === "boolean" ? { enabled: raw.guard.enabled } : {}), ...(typeof raw.guard.maxNudges === "number" && raw.guard.maxNudges >= 1 && raw.guard.maxNudges <= 20 ? { maxNudges: Math.round(raw.guard.maxNudges) } : {}) };
   if (isObject(raw.voice)) c.voice = raw.voice as UserConfig["voice"];
   if (isObject(raw.mcp)) c.mcp = Object.fromEntries(Object.entries(raw.mcp).filter(([, v]) => isObject(v))) as UserConfig["mcp"];
   return c;

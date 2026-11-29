@@ -38,7 +38,8 @@ type ToolBlock = {
 type Block =
   | { kind: "user"; text: string; skill?: string; files?: string[] }
   | { kind: "assistant"; text: string }
-  | { kind: "thinking"; text: string }
+  | { kind: "thinking"; text: string; start?: number; end?: number }
+  | { kind: "guard"; text: string }
   | ToolBlock
   | { kind: "notice"; title: string; lines: string[] }
   | { kind: "error"; text: string };
@@ -120,6 +121,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   let scroll = 0; // lines scrolled up from the bottom
   let running: AbortController | undefined;
   let tick = 0;
+  /** Ctrl+T: show every line of the model's reasoning instead of the folded view. */
+  let showThinking = false;
   let tokens = { in: 0, out: 0 };
   let menuIdx = 0;
   /** What a held write or edit would change, by call id, for the permit. */
@@ -272,8 +275,18 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         }
         return l;
       }
-      case "thinking":
-        return [ui.label("reasoning"), ...wrap(b.text, w - 2).slice(-4).map((x) => ui.dim(ui.mute(x)))];
+      case "thinking": {
+        // Live: the spinner and the last few lines as they stream. Done: one folded line (ctrl+t opens it).
+        if (!running && b.start && !b.end) b.end = Date.now();
+        const live = !b.end && !!running;
+        const secs = b.start ? Math.max(1, Math.round(((b.end ?? Date.now()) - b.start) / 1000)) : 0;
+        const lines = wrap(b.text.trim(), w - 2);
+        const head = `${live ? ui.amber(SPIN[tick % SPIN.length]) : ui.mute("■")} ${ui.label(live ? "thinking" : "reasoning")} ${ui.mute(`${secs}s · ${lines.length} lines · ctrl+t ${showThinking ? "fold" : "show"}`)}`;
+        if (showThinking) return [head, ...lines.map((x) => ui.dim(ui.mute(x)))];
+        return live ? [head, ...lines.slice(-4).map((x) => ui.dim(ui.mute(x)))] : [head];
+      }
+      case "guard":
+        return [`${ui.amber("↺ back on track")}  ${ui.mute(b.text)}`];
       case "tool": {
         if (b.name === "update_plan" && !b.isError) return [];
         const done = b.result !== undefined;
@@ -608,7 +621,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
           ...COMMANDS.map(([c, d]) => `${ui.pad(ui.bold(c), 12)} ${ui.mute(d)}`),
           `${ui.pad(ui.bold("/<skill>"), 12)} ${ui.mute("run a skill, e.g. /meeting-actions notes/ops.md")}`,
           "",
-          ui.mute("enter send · ctrl+j newline · ↑↓ history · pgup/pgdn scroll · tab complete · esc stop · ctrl+c quit"),
+          ui.mute("enter send · ctrl+j newline · ↑↓ history · pgup/pgdn scroll · tab complete · ctrl+t reasoning · esc stop · ctrl+c quit"),
         ]);
         return true;
       case "skills":
@@ -772,13 +785,21 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         case "thinking_delta": {
           const kind = e.type === "text_delta" ? "assistant" : "thinking";
           if (!current || current.kind !== kind) {
-            current = { kind, text: "" };
+            if (current?.kind === "thinking") (current as { end?: number }).end = Date.now();
+            current = kind === "thinking" ? ({ kind, text: "", start: Date.now() } as typeof current) : { kind, text: "" };
             blocks.push(current as Block);
           }
-          current.text += e.text;
+          current!.text += e.text;
+          break;
+        }
+        case "guard": {
+          if (current?.kind === "thinking") (current as { end?: number }).end = Date.now();
+          current = undefined;
+          blocks.push({ kind: "guard", text: e.text });
           break;
         }
         case "tool_call":
+          if (current?.kind === "thinking") (current as { end?: number }).end = Date.now();
           current = undefined;
           blocks.push({ kind: "tool", id: e.id, name: e.name, input: e.input, started: Date.now() });
           activity.push({ name: e.name, at: new Date().toTimeString().slice(0, 8) });
@@ -949,6 +970,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       return draw();
     }
     if (key?.ctrl && name === "l") return (prev = []), draw();
+    if (key?.ctrl && name === "t") return (showThinking = !showThinking), (prev = []), draw();
     if (str && !key?.ctrl && !key?.meta && str >= " ") {
       insert(str.replace(/\r\n?/g, "\n"));
       return draw();

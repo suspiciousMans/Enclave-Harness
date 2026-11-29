@@ -3279,3 +3279,26 @@ section.drop-on {
 .ae-section > .link-btn, .ae-section > .btn { justify-self: start; }
 .ae-section .seg { width: fit-content; max-width: 100%; flex-wrap: wrap; }
 .model-picker .mono { white-space: nowrap; }
+/* Long model names and values never run into the next column. */
+.plate { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.plate dd { overflow: hidden; min-width: 0; }
+.plate dd .sq { flex: none; }
+.plate .clip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 760px) {
+  .plate { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px; }
+  .plate > div:nth-child(3) { border-left: 0; padding-left: 0; }
+}
+/* Live reasoning, next to the working animation */
+.thinking summary { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.thinking summary::-webkit-details-marker { display: none; }
+.thinking .think-sq { width: 7px; height: 7px; background: var(--mute); flex: none; }
+.thinking .think-time { color: var(--mute); font-size: 11px; }
+.thinking .think-peek { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); font-size: 13px; font-style: italic; }
+.thinking .think-toggle { margin-left: auto; color: var(--mute); font-size: 11px; }
+.thinking summary:hover .think-toggle { color: var(--ink); text-decoration: underline; }
+.thinking.live { border-left-style: solid; border-left-color: var(--rule); }
+.thinking.live .thinking-body { max-height: 200px; }
+/* Guard corrections */
+.guard-note { display: flex; align-items: baseline; gap: 8px; margin: 8px 0; padding: 6px 10px; border: 1px dashed var(--warn); background: var(--warn-bg); font-size: 13px; }
+.guard-note .guard-mark { color: var(--warn); font-weight: 700; }
+.guard-note .label { color: var(--warn); flex: none; }
