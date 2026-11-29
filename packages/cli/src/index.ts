@@ -129,6 +129,8 @@ ${ui.label("usage")}
   enclave read <file>                 Print the text of a PDF, Word, Excel or PowerPoint file
   enclave search "<question>"         Search the workspace's documents by meaning and words
   enclave index                       Build or refresh the workspace search index
+  enclave projects                    Projects · new "<name>" · add <id> <files…> · show <id>
+              [--project <id>]         Chat or run inside a project (its instructions and files)
   enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
   enclave mcp serve <name>            Serve a built-in connector over MCP (stdio) to other apps
   enclave voice [download <model>]    Voice input and read-aloud on this machine
@@ -291,6 +293,7 @@ async function main() {
     }
     if (cmd === "skills") return skillsCommand(harness);
     if (cmd === "connectors") return await connectorsCommand(harness);
+    if (cmd === "projects" || cmd === "project") return await projectsCommand(harness);
     if (cmd === "say" || cmd === "transcribe" || cmd === "voice") {
       const vs = { ...(harness.template.voice ?? {}), ...(cfg.voice ?? {}) };
       if (cmd === "say") return await speak(positional.slice(1).join(" ") || (await readStdin()), vs);
@@ -349,6 +352,50 @@ async function main() {
   } finally {
     await harness.close();
   }
+}
+
+/** --project <id or name>: the project a new chat or run belongs to. */
+function projectFlag(harness: Harness): string | undefined {
+  const want = str("project");
+  if (!want) return undefined;
+  const p = harness.projects.list().find((x) => x.id === want || x.name.toLowerCase() === want.toLowerCase());
+  if (!p) throw new Error(`No project "${want}". See: enclave projects`);
+  return p.id;
+}
+
+async function projectsCommand(harness: Harness) {
+  const [, sub, ...rest] = positional;
+  const ps = harness.projects;
+  const find = (ref?: string) => {
+    const p = ps.list().find((x) => x.id === ref || x.name.toLowerCase() === (ref ?? "").toLowerCase());
+    if (!p) throw new Error(`No project "${ref ?? ""}". See: enclave projects`);
+    return p;
+  };
+  if (sub === "new") {
+    const p = ps.create({ name: rest.join(" ") || str("name") || "", instructions: str("instructions") });
+    return console.log(`${green("Created")} ${bold(p.name)} ${mute(`(${p.id})`)}\n${mute(`Add files: enclave projects add ${p.id} brief.pdf · chat in it: enclave --project ${p.id}`)}`);
+  }
+  if (sub === "add") {
+    const p = find(rest[0]);
+    for (const f of rest.slice(1)) console.log(`${green("Added")} ${ps.addFile(p.id, path.basename(f), fs.readFileSync(f))}`);
+    return;
+  }
+  if (sub === "instructions") {
+    const p = find(rest[0]);
+    ps.update(p.id, { instructions: rest.slice(1).join(" ") || (await readStdin()) });
+    return console.log(green("Saved instructions"));
+  }
+  if (sub === "remove" || sub === "rm") return find(rest[0]), ps.remove(find(rest[0]).id), console.log(`Removed ${rest[0]}`);
+  if (sub === "show") {
+    const p = find(rest[0]);
+    console.log(`${ui.rule(bold(p.name))}\n${mute(p.id)}\n\n${p.instructions || mute("No instructions.")}\n`);
+    for (const f of ps.files(p.id)) console.log(` ${ui.ink("■")} ${f.name} ${mute(`${Math.max(1, Math.round(f.size / 1024))} KB`)}`);
+    return;
+  }
+  console.log(ui.rule(bold("Projects")));
+  const list = ps.list();
+  if (!list.length) console.log(mute(' None yet. enclave projects new "Acme rebrand" --instructions "Use the Acme style guide."'));
+  for (const p of list) console.log(` ${ui.pad(bold(p.name), 30)} ${ui.pad(mute(`${p.files} files`), 12)} ${mute(p.id)}`);
 }
 
 async function connectorsCommand(harness: Harness) {
@@ -505,6 +552,7 @@ async function runOnce(harness: Harness, prompt: string) {
   const rl = flags.yes ? undefined : readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     await harness.run(messages, {
+      project: projectFlag(harness),
       model: str("model"),
       emit: speakReplies(harness, renderer()),
       approve: async (call) => {
@@ -648,7 +696,7 @@ async function chat(harness: Harness) {
   const resume = str("resume");
   let session = resume ? store.get(resume) : undefined;
   if (resume && !session) throw new Error(`No saved chat ${resume}`);
-  session ??= store.create(harness.template.id, modelRef);
+  session ??= Object.assign(store.create(harness.template.id, modelRef), projectFlag(harness) ? { project: projectFlag(harness) } : {});
 
   if (process.stdin.isTTY && process.stdout.isTTY && !flags.plain && !process.env.ENCLAVE_PLAIN) {
     return runTui({ harness, store, session, modelRef, speak: !!flags.speak });
@@ -755,6 +803,7 @@ async function chat(harness: Harness) {
     process.stdout.write("\n");
     try {
       await harness.run(session.messages, {
+        project: session.project,
         model: modelRef,
         signal: ac.signal,
         sessionId: session.id,

@@ -17,6 +17,15 @@ export interface SessionSummary {
   updatedAt: string;
   pinned?: boolean;
   source?: string;
+  project?: string;
+}
+export interface Project {
+  id: string;
+  name: string;
+  instructions: string;
+  updatedAt: string;
+  files: number | { name: string; size: number; updatedAt: string }[];
+  chats?: number;
 }
 export interface Session extends SessionSummary {
   messages: Message[];
@@ -244,7 +253,20 @@ export const api = {
   saveConfig: (c: Config) => req<{ ok: true }>("PUT", "/api/config", c),
   sessions: () => req<SessionSummary[]>("GET", "/api/sessions"),
   session: (id: string) => req<Session>("GET", `/api/sessions/${id}`),
-  createSession: (model: string) => req<Session>("POST", "/api/sessions", { model }),
+  createSession: (model: string, project?: string) => req<Session>("POST", "/api/sessions", { model, project: project || undefined }),
+  moveSession: (id: string, project: string | null) => req<Session>("PUT", `/api/sessions/${id}`, { project }),
+  projects: () => req<Project[]>("GET", "/api/projects"),
+  project: (id: string) => req<Project & { files: { name: string; size: number; updatedAt: string }[] }>("GET", `/api/projects/${id}`),
+  createProject: (name: string, instructions = "") => req<Project>("POST", "/api/projects", { name, instructions }),
+  updateProject: (id: string, patch: { name?: string; instructions?: string }) => req<Project>("PUT", `/api/projects/${id}`, patch),
+  deleteProject: (id: string) => req<{ ok: true }>("DELETE", `/api/projects/${id}`),
+  async addProjectFile(id: string, file: File) {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+    return req<{ name: string; size: number; updatedAt: string }[]>("POST", `/api/projects/${id}/files`, { name: file.name, data: btoa(bin) });
+  },
+  removeProjectFile: (id: string, name: string) => req<{ name: string; size: number; updatedAt: string }[]>("DELETE", `/api/projects/${id}/files/${encodeURIComponent(name)}`),
   deleteSession: (id: string) => req<{ ok: true }>("DELETE", `/api/sessions/${id}`),
   renameSession: (id: string, title: string) => req<Session>("PUT", `/api/sessions/${id}`, { title }),
   pinSession: (id: string, pinned: boolean) => req<Session>("PUT", `/api/sessions/${id}`, { pinned }),

@@ -10,6 +10,7 @@ import {
   type Config,
   type ConnectorSettings,
   type DriveRoot,
+  type Project,
   type VoiceSettings,
   type VoiceStatus,
   type ArtifactSummary,
@@ -153,6 +154,12 @@ export default function App() {
   const [editing, setEditing] = useState<{ keep: number; no: number }>();
   const [renaming, setRenaming] = useState<string>();
   const [schedKey, setSchedKey] = useState(0);
+  // The project the sidebar shows; new chats start in it. "" is all chats.
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [project, setProjectState] = useState(() => store.get("enclave-project") ?? "");
+  const setProject = (id: string) => (setProjectState(id), store.set("enclave-project", id));
+  const [projectOpen, setProjectOpen] = useState<string>();
+  const refreshProjects = useCallback(() => api.projects().then(setProjects).catch(() => {}), []);
   const messagesRef = useRef<ViewMessage[]>([]);
   const [found, setFound] = useState<(SessionSummary & { snippet?: string })[]>();
   const searchBox = useRef<HTMLInputElement>(null);
@@ -196,6 +203,7 @@ export default function App() {
           await connect();
           await loadInfo();
           await refreshSessions();
+          await refreshProjects();
           setStatus("ready");
           return;
         } catch (e) {
@@ -205,7 +213,7 @@ export default function App() {
       }
       setStatus("error");
     })();
-  }, [loadInfo, refreshSessions]);
+  }, [loadInfo, refreshSessions, refreshProjects]);
 
   const refreshChanges = useCallback((id: string | undefined = currentRef.current) => {
     if (!id) return setChanges([]);
@@ -287,6 +295,7 @@ export default function App() {
     setView("chat");
     setCurrent(s.id);
     setMessages(s.messages);
+    if (project && s.project !== project) setProject(s.project ?? "");
     refreshChanges(s.id);
     setArtifactId(undefined);
     api.artifacts(s.id).then(setArtifacts).catch(() => setArtifacts([]));
@@ -332,7 +341,7 @@ export default function App() {
         resetRun();
       }
       if (!id) {
-        const s = await api.createSession(model);
+        const s = await api.createSession(model, project);
         id = s.id;
         setCurrent(id);
       }
@@ -574,9 +583,23 @@ export default function App() {
               <input ref={searchBox} placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
               <kbd className="mono">{navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl K"}</kbd>
             </label>
-            <div className="label">{found ? `${found.length} found` : "Recent chats"}</div>
+            <ProjectPicker
+              projects={projects}
+              current={project}
+              onPick={(id) => (setProject(id), newChat())}
+              onOpen={(id) => setProjectOpen(id)}
+              onCreate={async (name) => {
+                const p = await api.createProject(name).catch((e) => (setNotice((e as Error).message), undefined));
+                if (!p) return;
+                await refreshProjects();
+                setProject(p.id);
+                newChat();
+                setProjectOpen(p.id);
+              }}
+            />
+            <div className="label">{found ? `${found.length} found` : project ? "Chats in this project" : "Recent chats"}</div>
             <nav className="recents ruled">
-              {(found ?? sessions).map((s) => (
+              {(found ?? sessions.filter((s) => !project || s.project === project)).map((s) => (
                 <div key={s.id} className={`recent ${s.id === current ? "active" : ""} ${s.pinned ? "pinned" : ""}`} onClick={() => renaming !== s.id && openSession(s.id)}>
                   {s.pinned && <span className="pin-mark" title="Pinned">■</span>}
                   <span className="title" onDoubleClick={(ev) => (ev.stopPropagation(), setRenaming(s.id))} title="Double-click to rename">
@@ -632,7 +655,7 @@ export default function App() {
                   </button>
                 </div>
               ))}
-              {!(found ?? sessions).length && <div className="muted small pad">{found ? "No chats match" : "No chats yet"}</div>}
+              {!(found ?? sessions.filter((s) => !project || s.project === project)).length && <div className="muted small pad">{found ? "No chats match" : project ? "No chats in this project yet. New chats start here." : "No chats yet"}</div>}
             </nav>
             <WorkspaceSwitcher
               info={info}
@@ -682,7 +705,10 @@ export default function App() {
                 cancelEdit={() => (setEditing(undefined), setDraft(""))}
               />
               <div className="dock-foot mono">
-                <span>{info.workspace}</span>
+                <span>
+                  {project && projects.find((p) => p.id === project) ? <>project <strong>{projects.find((p) => p.id === project)!.name}</strong> · </> : null}
+                  {info.workspace}
+                </span>
                 <span className="nowrap">
                   {tokens.in ? `${fmt(tokens.in)} in · ${fmt(tokens.out)} out · ` : ""}
                   {local ? "stays on this machine" : "goes to a cloud provider"}
@@ -737,6 +763,18 @@ export default function App() {
       {view === "memory" && <MemoryView />}
       {view === "scheduled" && <ScheduleView info={info} refreshKey={schedKey} onOpenChat={openSession} />}
 
+      {projectOpen && (
+        <ProjectPanel
+          id={projectOpen}
+          onClose={() => (setProjectOpen(undefined), refreshProjects())}
+          onDeleted={() => {
+            setProjectOpen(undefined);
+            setProject("");
+            refreshProjects();
+            refreshSessions();
+          }}
+        />
+      )}
       {settingsOpen && (
         <Settings
           info={info}
@@ -1917,6 +1955,141 @@ const KEY_FIELDS = [
   { key: "OPENAI_API_KEY", label: "OpenAI" },
   { key: "OPENROUTER_API_KEY", label: "OpenRouter" },
 ];
+
+/** Projects in the sidebar: pick one to see its chats, open it to edit its instructions and files. */
+function ProjectPicker(props: { projects: Project[]; current: string; onPick: (id: string) => void; onOpen: (id: string) => void; onCreate: (name: string) => void }) {
+  const [adding, setAdding] = useState(false);
+  const cur = props.projects.find((p) => p.id === props.current);
+  return (
+    <div className="project-picker">
+      <div className="label">Projects</div>
+      <div className="ruled">
+        <button className={`proj-row ${!props.current ? "on" : ""}`} onClick={() => props.onPick("")}>
+          <span className="grow">All chats</span>
+        </button>
+        {props.projects.map((p) => (
+          <button key={p.id} className={`proj-row ${p.id === props.current ? "on" : ""}`} onClick={() => props.onPick(p.id)} onDoubleClick={() => props.onOpen(p.id)} title={p.instructions || p.name}>
+            <span className="sq" />
+            <span className="grow">{p.name}</span>
+            <span className="mono small muted">{typeof p.files === "number" ? p.files : p.files.length}f · {p.chats ?? 0}c</span>
+          </button>
+        ))}
+        {adding ? (
+          <input
+            className="input rename"
+            autoFocus
+            placeholder="Project name"
+            onBlur={() => setAdding(false)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setAdding(false);
+              if (e.key === "Enter" && e.currentTarget.value.trim()) (props.onCreate(e.currentTarget.value.trim()), setAdding(false));
+            }}
+          />
+        ) : (
+          <button className="proj-row add mono small" onClick={() => setAdding(true)}>
+            <Icon.Plus /> New project
+          </button>
+        )}
+      </div>
+      {cur && (
+        <button className="link-btn mono small proj-edit" onClick={() => props.onOpen(cur.id)}>
+          Instructions and files for {cur.name} →
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** A project's name, standing instructions and shared files. */
+function ProjectPanel(props: { id: string; onClose: () => void; onDeleted: () => void }) {
+  const [p, setP] = useState<Project & { files: { name: string; size: number; updatedAt: string }[] }>();
+  const [name, setName] = useState("");
+  const [instructions, setInstructions] = useState("");
+  const [msg, setMsg] = useState("");
+  const [drag, setDrag] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    api.project(props.id).then((x) => (setP(x), setName(x.name), setInstructions(x.instructions))).catch((e) => setMsg((e as Error).message));
+  }, [props.id]);
+  const add = async (list: FileList | File[]) => {
+    for (const f of Array.from(list)) {
+      setMsg(`Adding ${f.name}…`);
+      const files = await api.addProjectFile(props.id, f).catch((e) => (setMsg((e as Error).message), undefined));
+      if (files) setP((x) => x && { ...x, files }), setMsg("");
+    }
+  };
+  const save = async () => {
+    await api.updateProject(props.id, { name, instructions }).then(
+      () => props.onClose(),
+      (e) => setMsg((e as Error).message),
+    );
+  };
+  return (
+    <div className="modal-backdrop" onClick={props.onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2>Project</h2>
+          <button className="icon-btn" onClick={props.onClose}>
+            <Icon.X />
+          </button>
+        </div>
+        {!p ? (
+          <p className="muted">{msg || "Loading…"}</p>
+        ) : (
+          <>
+            <section>
+              <label className="field">
+                <span>Name</span>
+                <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+              </label>
+            </section>
+            <section>
+              <h3>Instructions</h3>
+              <p className="muted small">Every chat in this project follows these: who it is for, tone, what to always or never do.</p>
+              <textarea className="input" rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="For the Acme rebrand. Write in Acme's voice: plain, warm, no jargon. Prices are in the price list file." />
+            </section>
+            <section
+              className={drag ? "drop-on" : ""}
+              onDragOver={(e) => e.dataTransfer.types.includes("Files") && (e.preventDefault(), setDrag(true))}
+              onDragLeave={() => setDrag(false)}
+              onDrop={(e) => (e.preventDefault(), setDrag(false), add(e.dataTransfer.files))}
+            >
+              <h3>Files</h3>
+              <p className="muted small">Shared by every chat in the project. Small text files are given to the assistant whole; PDFs, Word, Excel and slides it reads or searches when needed. Kept on this computer.</p>
+              <div className="ruled tool-list">
+                {p.files.map((f) => (
+                  <div key={f.name} className="tool-row">
+                    <span className="grow">
+                      <Icon.File /> <span className="mono">{f.name}</span> <span className="muted small mono">{Math.max(1, Math.round(f.size / 1024))} KB</span>
+                    </span>
+                    <button className="icon-btn" title="Remove from the project" onClick={() => api.removeProjectFile(p.id, f.name).then((files) => setP({ ...p, files }))}>
+                      <Icon.Trash />
+                    </button>
+                  </div>
+                ))}
+                {!p.files.length && <div className="muted small pad">No files yet. Drop files here.</div>}
+              </div>
+              <button className="btn ghost" onClick={() => picker.current?.click()}>
+                <Icon.Clip /> Add files
+              </button>
+              <input ref={picker} type="file" multiple hidden onChange={(e) => (e.target.files && add(e.target.files), (e.target.value = ""))} />
+            </section>
+            <div className="modal-foot">
+              <button className="link-btn mono small danger" onClick={() => api.deleteProject(p.id).then(props.onDeleted)} title="The chats stay, outside any project">
+                Delete project
+              </button>
+              <span className="spacer" />
+              <span className="muted small">{msg}</span>
+              <button className="btn primary" onClick={save}>
+                Save
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
 
 /** Folder name and a quick switch between recent workspaces: each folder is its own project. */
 function WorkspaceSwitcher({ info, onSwitch, onMore }: { info: Info; onSwitch: (w: string) => void; onMore: () => void }) {

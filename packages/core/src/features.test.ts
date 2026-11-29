@@ -195,3 +195,35 @@ test("voice: speech text drops markdown, WAV is well formed, a local Whisper ser
   srv.close();
   assert.equal(voiceStatus(dir, { transcribeUrl: url }).transcribe?.kind, "server");
 });
+
+test("projects: instructions and small files go into the prompt, project_files reads and searches the rest", async () => {
+  const dir = tmp();
+  let seen: any;
+  const h = await Harness.create(fakeTemplate(), { policy: null, dataDir: dir, workspace: dir });
+  const p = h.projects.create({ name: "Acme Rebrand", instructions: "Always use the Acme tone: plain and warm." });
+  assert.equal(p.id, "acme-rebrand");
+  h.projects.addFile(p.id, "style.md", Buffer.from("# Style\nNever say 'synergy'."));
+  h.projects.addFile(p.id, "../evil.txt", Buffer.from("x"));
+  assert.deepEqual(h.projects.files(p.id).map((f) => f.name), ["evil.txt", "style.md"], "names cannot leave the folder");
+  h.providers.set(
+    "fake",
+    fakeProvider((n, req) => {
+      seen ??= req;
+      return n === 0
+        ? { message: { role: "assistant", content: [{ type: "tool_call", id: "c1", name: "project_files", input: { action: "read", name: "style.md" } }] }, stopReason: "tool_use" }
+        : { message: { role: "assistant", content: [{ type: "text", text: "ok" }] }, stopReason: "end_turn" };
+    }),
+  );
+  const msgs = [h.userMessage("write a tagline")];
+  await h.run(msgs, { emit: () => {}, approve: async () => true, project: p.id });
+  assert.match(seen.system, /<project_instructions>\nAlways use the Acme tone/);
+  assert.match(seen.system, /<project_file name="style.md">[\s\S]*synergy/);
+  assert.ok(seen.tools.some((t: any) => t.name === "project_files"));
+  assert.match(JSON.stringify(msgs[2]), /Never say/);
+  // A chat outside the project sees none of it.
+  seen = undefined;
+  await h.run([h.userMessage("hi")], { emit: () => {}, approve: async () => true });
+  assert.ok(!/Acme/.test(seen.system) && !seen.tools.some((t: any) => t.name === "project_files"));
+  assert.match(await h.searchDocuments("synergy", 3, h.projectIndex(p.id)), /style\.md/);
+  await h.close();
+});

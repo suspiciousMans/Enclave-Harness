@@ -22,3 +22,4 @@ export * from "./artifacts.js";
 export * from "./scheduler.js";
 export * from "./connectors/index.js";
 export * from "./voice.js";
+export * from "./projects.js";

@@ -651,7 +651,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         return true;
       }
       case "new":
-        session = store.create(harness.template.id, modelRef);
+        session = Object.assign(store.create(harness.template.id, modelRef), session.project ? { project: session.project } : {});
         blocks.length = 0;
         plan = [];
         activity.length = 0;
@@ -753,6 +753,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     };
     try {
       await harness.run(session.messages, {
+        project: session.project,
         model: modelRef,
         signal: running.signal,
         sessionId: session.id,

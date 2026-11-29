@@ -426,6 +426,50 @@ export async function startServer(opts: ServerOptions) {
           return send(res, 202, { download: modelDownload });
         }
       }
+      if (a === "projects") {
+        const ps = harness!.projects;
+        const counts = () => {
+          const n: Record<string, number> = {};
+          for (const x of store.list()) if (x.project) n[x.project] = (n[x.project] ?? 0) + 1;
+          return n;
+        };
+        if (!b && req.method === "GET") {
+          const n = counts();
+          return send(res, 200, ps.list().map((p) => ({ ...p, chats: n[p.id] ?? 0 })));
+        }
+        if (!b && req.method === "POST") {
+          try {
+            return send(res, 200, ps.create(await body(req)));
+          } catch (e) {
+            throw new HttpError(400, (e as Error).message);
+          }
+        }
+        const p = b ? ps.get(b) : undefined;
+        if (!p) return send(res, 404, { error: "project not found" });
+        if (!c && req.method === "GET") return send(res, 200, { ...p, files: ps.files(p.id), chats: counts()[p.id] ?? 0 });
+        if (!c && req.method === "PUT") return send(res, 200, ps.update(p.id, await body(req)));
+        if (!c && req.method === "DELETE") {
+          // The chats stay; they just leave the project.
+          for (const x of store.list()) if (x.project === p.id) {
+            const full = store.get(x.id);
+            if (full) delete full.project, store.save(full);
+          }
+          ps.remove(p.id);
+          return send(res, 200, { ok: true });
+        }
+        if (c === "files" && !d && req.method === "POST") {
+          const { name, data } = await body(req);
+          if (typeof name !== "string" || typeof data !== "string") throw new HttpError(400, "name and base64 data are required");
+          ps.addFile(p.id, name, Buffer.from(data, "base64"));
+          return send(res, 200, ps.files(p.id));
+        }
+        if (c === "files" && d && req.method === "DELETE") return ps.removeFile(p.id, decodeURIComponent(d)), send(res, 200, ps.files(p.id));
+        if (c === "files" && d && req.method === "POST" && e2 === "copy") {
+          // Copy a workspace file onto the project shelf.
+          const name = ps.addFile(p.id, path.basename(decodeURIComponent(d)), fs.readFileSync(confine(harness!.workspace, decodeURIComponent(d))));
+          return send(res, 200, { name, files: ps.files(p.id) });
+        }
+      }
       if (a === "search" && req.method === "GET") return send(res, 200, store.search(url.searchParams.get("q") ?? ""));
 
       if (a === "files" && req.method === "POST") {
@@ -456,10 +500,15 @@ export async function startServer(opts: ServerOptions) {
       }
 
       if (a === "sessions") {
-        if (!b && req.method === "GET") return send(res, 200, store.list());
+        if (!b && req.method === "GET") {
+          const pr = url.searchParams.get("project");
+          return send(res, 200, pr ? store.list().filter((x) => x.project === pr) : store.list());
+        }
         if (!b && req.method === "POST") {
-          const { model } = await body(req);
-          return send(res, 200, store.create(harness!.template.id, model ?? info().defaultModel));
+          const { model, project } = await body(req);
+          const s = store.create(harness!.template.id, model ?? info().defaultModel);
+          if (typeof project === "string" && harness!.projects.get(project)) (s.project = project), store.save(s);
+          return send(res, 200, s);
         }
         const s = b ? store.get(b) : undefined;
         if (!s) return send(res, 404, { error: "session not found" });
@@ -501,7 +550,12 @@ export async function startServer(opts: ServerOptions) {
           return send(res, 200, { path: rel });
         }
         if (!c && req.method === "PUT") {
-          const { title, pinned } = await body(req);
+          const { title, pinned, project } = await body(req);
+          if (project === null || project === "") delete s.project;
+          else if (typeof project === "string") {
+            if (!harness!.projects.get(project)) return send(res, 404, { error: "project not found" });
+            s.project = project;
+          }
           if (typeof title === "string" && title.trim()) s.title = title.trim().slice(0, 120);
           if (typeof pinned === "boolean") s.pinned = pinned;
           store.save(s);
@@ -543,6 +597,7 @@ export async function startServer(opts: ServerOptions) {
               model: s.model,
               signal: ac.signal,
               sessionId: s.id,
+              project: s.project,
               emit: (e) => {
                 emit(e);
                 if (e.type === "message") store.save(s);
