@@ -159,6 +159,18 @@ export function planBlock(steps: { step: string; status: string }[]) {
   return [label("plan"), ...steps.map((s) => ` ${mark(s.status)} ${s.status === "done" ? mute(s.step) : s.step}`)].join("\n");
 }
 
+/**
+ * Working animations, one per style setting. Each is a short loop of same-width frames, drawn
+ * at 8 fps: shred (paper feeding through), ledger (a row of cells filling and emptying),
+ * seal (a stamp turning) and minimal (three quiet dots).
+ */
+export const ANIMATIONS: Record<"shred" | "ledger" | "seal" | "minimal", string[]> = {
+  shred: ["▏", "▎", "▍", "▌", "▋", "▊", "▉", "▊", "▋", "▌", "▍", "▎"],
+  ledger: ["□□□□", "■□□□", "■■□□", "■■■□", "■■■■", "□■■■", "□□■■", "□□□■"],
+  seal: ["◰", "◳", "◲", "◱"],
+  minimal: ["·  ", "·· ", "···", " ··", "  ·", "   "],
+};
+
 /** A quiet spinner on stderr while waiting for the first token. */
 export function spinner(text: string) {
   if (!enabled()) return { stop() {} };

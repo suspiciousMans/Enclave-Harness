@@ -296,3 +296,38 @@ export async function testEmail(cfg: EmailSettings | undefined, password: string
     return `Signed in. INBOX has ${"messages" in st ? st.messages : 0} messages, ${"unseen" in st ? st.unseen : 0} unread.`;
   });
 }
+
+export interface NewMail {
+  uid: number;
+  from: string;
+  subject: string;
+  date: string;
+  text: string;
+}
+
+/**
+ * Messages that arrived after `afterUid` (for workflow triggers). With no `afterUid` it only
+ * reports the newest uid, so a new trigger starts from now rather than replaying the mailbox.
+ */
+export async function newMessagesSince(cfg: EmailSettings | undefined, password: string | undefined, folder = "INBOX", afterUid?: number): Promise<{ lastUid: number; messages: NewMail[] }> {
+  return withMailbox(settingsOf(cfg, password), async (c) => {
+    await c.mailboxOpen(folder, { readOnly: true });
+    const uids = ((await c.search({ all: true }, { uid: true })) || []).sort((a, b) => a - b);
+    const last = uids[uids.length - 1] ?? 0;
+    if (afterUid === undefined) return { lastUid: last, messages: [] };
+    const fresh = uids.filter((u) => u > afterUid).slice(-20);
+    const messages: NewMail[] = [];
+    if (fresh.length)
+      for await (const m of c.fetch(fresh.join(","), { envelope: true, bodyStructure: true, internalDate: true }, { uid: true })) {
+        let text = "";
+        const tp = m.bodyStructure && textPart(m.bodyStructure);
+        if (tp) {
+          const d = await c.download(String(m.uid), tp.part, { uid: true });
+          if (d?.content) text = await streamText(d.content);
+          if (tp.html) text = htmlToText(text);
+        }
+        messages.push({ uid: m.uid, from: addr(m.envelope?.from), subject: m.envelope?.subject || "(no subject)", date: stamp(m.envelope?.date ?? m.internalDate), text: text.slice(0, 20_000) });
+      }
+    return { lastUid: Math.max(last, afterUid), messages };
+  });
+}

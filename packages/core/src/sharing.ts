@@ -24,7 +24,7 @@ export interface SharingSettings {
   port?: number;
 }
 
-export type ShareKind = "skill" | "template" | "chat";
+export type ShareKind = "skill" | "template" | "chat" | "agent" | "workflow";
 
 export interface ShelfItem {
   id: string;

@@ -24,6 +24,11 @@ export interface UserConfig {
   browser?: import("./browser.js").BrowserSettings;
   /** Team sharing on the local network. */
   sharing?: import("./sharing.js").SharingSettings;
+  /** Update checks (on by default; only the public release list is fetched). */
+  updates?: import("./notices.js").UpdateSettings;
+  /** Thinking level for new chats, and the loading animation style. */
+  thinking?: import("./types.js").ThinkingLevel;
+  animation?: "shred" | "ledger" | "seal" | "minimal";
   /** Workspaces opened recently, newest first. */
   recentWorkspaces?: string[];
 }
@@ -53,6 +58,9 @@ export function cleanConfig(raw: unknown): UserConfig {
   if (isObject(raw.connectors)) c.connectors = Object.fromEntries(Object.entries(raw.connectors).filter(([k, v]) => ["email", "calendar", "drive"].includes(k) && isObject(v))) as UserConfig["connectors"];
   if (isObject(raw.browser)) c.browser = raw.browser as UserConfig["browser"];
   if (isObject(raw.sharing)) c.sharing = raw.sharing as UserConfig["sharing"];
+  if (isObject(raw.updates)) c.updates = { ...(typeof raw.updates.check === "boolean" ? { check: raw.updates.check } : {}), ...(isText(raw.updates.repo) && /^[\w.-]+\/[\w.-]+$/.test(raw.updates.repo) ? { repo: raw.updates.repo } : {}) };
+  if (["off", "low", "medium", "high", "max"].includes(raw.thinking as string)) c.thinking = raw.thinking as UserConfig["thinking"];
+  if (["shred", "ledger", "seal", "minimal"].includes(raw.animation as string)) c.animation = raw.animation as UserConfig["animation"];
   if (isObject(raw.voice)) c.voice = raw.voice as UserConfig["voice"];
   if (isObject(raw.mcp)) c.mcp = Object.fromEntries(Object.entries(raw.mcp).filter(([, v]) => isObject(v))) as UserConfig["mcp"];
   return c;

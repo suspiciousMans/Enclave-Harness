@@ -106,6 +106,16 @@ fn updater_enabled() -> bool {
     UPDATER_ENABLED.is_some()
 }
 
+/// Opens a web link (a release page, a help page) in the person's browser. Only https links.
+#[tauri::command]
+#[allow(deprecated)]
+fn open_link(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("only https links can be opened".into());
+    }
+    app.shell().open(url, None).map_err(|e| e.to_string())
+}
+
 /// Brings the window to the front; `quick` also starts a new chat with the composer focused.
 fn show_main(app: &tauri::AppHandle, quick: bool) {
     if let Some(w) = app.get_webview_window("main") {
@@ -205,7 +215,7 @@ pub fn run() {
             child: Mutex::new(None),
             quitting: std::sync::atomic::AtomicBool::new(false),
         })
-        .invoke_handler(tauri::generate_handler![engine_info, updater_enabled])
+        .invoke_handler(tauri::generate_handler![engine_info, updater_enabled, open_link])
         .setup(|app| {
             if let Err(e) = start_engine(app.handle()) {
                 *app.state::<Engine>().error.lock().unwrap() = Some(e);

@@ -24,7 +24,10 @@ fs.mkdirSync(outDir, { recursive: true });
 const out = path.join(outDir, `enclave-engine-${triple}${ext}`);
 const target = bunTargets[triple] ? `--target=${bunTargets[triple]}` : "";
 execSync(`node ${JSON.stringify(path.join(root, "scripts/embed-templates.mjs"))}`, { stdio: "inherit" });
-execSync(`bun build ${JSON.stringify(path.join(root, "packages/cli/src/index.ts"))} --compile ${target} --outfile ${JSON.stringify(out)}`, {
+// CI builds carry their build number in the version, so the update check can compare builds.
+const version = process.env.GITHUB_RUN_NUMBER ? `0.2.${process.env.GITHUB_RUN_NUMBER}` : "";
+const define = version ? `--define process.env.ENCLAVE_BUILD_VERSION='"${version}"'` : "";
+execSync(`bun build ${JSON.stringify(path.join(root, "packages/cli/src/index.ts"))} --compile ${target} ${define} --outfile ${JSON.stringify(out)}`, {
   stdio: "inherit",
 });
 console.log(`engine -> ${out}`);

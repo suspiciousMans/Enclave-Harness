@@ -36,3 +36,13 @@ export function onQuickEntry(fn: () => void): () => void {
     stop?.();
   };
 }
+
+/** Opens an https link in the person's own browser. */
+export function openExternal(url: string) {
+  if (!/^https:\/\//.test(url)) return;
+  if (inTauri()) {
+    import("@tauri-apps/api/core").then((c) => c.invoke("open_link", { url })).catch(() => {});
+    return;
+  }
+  window.open(url, "_blank", "noopener");
+}

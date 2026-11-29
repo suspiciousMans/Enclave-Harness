@@ -29,6 +29,8 @@ export interface AdminPolicy {
   browser?: boolean;
   /** false turns off team sharing on the local network. */
   sharing?: boolean;
+  /** false: never check for updates (IT ships them). */
+  updates?: boolean;
   /** Allowed built-in connectors (email, calendar, drive); `false` turns them all off. */
   connectors?: string[] | false;
   skills?: {
@@ -166,6 +168,7 @@ export function policySummary(p: LoadedPolicy | undefined) {
     tools: p.tools,
     mcp: p.mcp === false ? "off" : p.mcp?.join(", "),
     sharing: p.sharing === false ? "off" : undefined,
+    updates: p.updates === false ? "off" : undefined,
     browser: p.browser === false ? "off" : undefined,
     connectors: p.connectors === false ? "off" : p.connectors?.join(", "),
     skillsLocked: p.skills?.create === false,

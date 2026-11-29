@@ -43,9 +43,15 @@ export interface GenerateRequest {
   messages: Message[];
   tools: ToolSpec[];
   maxTokens?: number;
+  /** How hard the model should think. Undefined leaves the provider's default. */
+  thinking?: ThinkingLevel;
   signal?: AbortSignal;
   onEvent?: (e: StreamEvent) => void;
 }
+
+export type ThinkingLevel = "off" | "low" | "medium" | "high" | "max";
+export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high", "max"];
+export const isThinkingLevel = (x: unknown): x is ThinkingLevel => THINKING_LEVELS.includes(x as ThinkingLevel);
 
 export interface Provider {
   readonly id: string;
@@ -58,6 +64,10 @@ export type AgentEvent =
   | { type: "turn_start" }
   | { type: "text_delta"; text: string }
   | { type: "thinking_delta"; text: string }
+  /** Something the person should know mid-run (a fallback model took over). */
+  | { type: "notice"; text: string }
+  /** A custom agent handed work to another agent. */
+  | { type: "agent_call"; agent: string; name: string; phase: "start" | "end" }
   | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
   | { type: "approval_required"; id: string; name: string; input: Record<string, unknown>; change?: ProposedChange }
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }

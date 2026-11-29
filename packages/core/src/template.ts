@@ -30,6 +30,8 @@ export interface ModelConfig {
   maxTokens?: number;
   /** false for models that cannot read images; attached images then go as a note instead. */
   vision?: boolean;
+  /** The model takes a thinking level (off to max). Claude models do by default. */
+  thinking?: boolean;
   /** Dollars per million tokens, for the cost shown in the model picker. */
   price?: { input: number; output: number };
 }
@@ -74,6 +76,8 @@ export interface HarnessTemplate {
   /** Folder the file and shell tools are confined to. Defaults to the current directory. */
   workspace?: string;
   maxTurns?: number;
+  /** Where a client build looks for its updates (owner/repo on GitHub). */
+  updates?: { repo?: string };
   /** Embedding model for search by meaning, e.g. { provider: ollama, model: nomic-embed-text }. Optional. */
   embeddings?: { provider: string; model: string };
   /** Shell sandbox: auto (default) uses the OS sandbox when there is one, required refuses without one, off runs commands as is. */
@@ -154,6 +158,7 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     connectors: raw.connectors,
     voice: raw.voice,
     browser: raw.browser,
+    updates: raw.updates,
     dir,
   };
   if (t.system.endsWith(".md") && fs.existsSync(t.system)) t.system = fs.readFileSync(t.system, "utf8");

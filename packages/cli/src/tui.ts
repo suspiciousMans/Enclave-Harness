@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
-import { readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
+import { isThinkingLevel, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
 import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 
@@ -68,7 +68,8 @@ function fit(s: string, w: number): string {
 
 const wrap = ui.wrap;
 
-const SPIN = ["▏", "▎", "▍", "▌", "▋", "▊", "▉", "▊", "▋", "▌", "▍", "▎"];
+// The working animation; the style is a setting (shred, ledger, seal or minimal).
+let SPIN = ui.ANIMATIONS.shred;
 
 const COMMANDS: [string, string][] = [
   ["/help", "keys and commands"],
@@ -86,12 +87,17 @@ const COMMANDS: [string, string][] = [
   ["/attach", "attach a file: /attach <path> (or drop a file on the terminal)"],
   ["/new", "new chat"],
   ["/speak", "read replies aloud on this computer: /speak on|off"],
+  ["/agent", "talk to a custom agent: /agent <name> · /agent off"],
+  ["/agents", "list your custom agents"],
+  ["/think", "how hard the model thinks: /think off|low|medium|high|max"],
+  ["/notices", "updates and problems worth knowing about"],
   ["/clear", "clear the screen"],
   ["/exit", "quit"],
 ];
 
-export async function runTui(opts: { harness: Harness; store: SessionStore; session: Session; modelRef: string; speak?: boolean }) {
+export async function runTui(opts: { harness: Harness; store: SessionStore; session: Session; modelRef: string; speak?: boolean; notices?: Notice[] }) {
   const { harness, store } = opts;
+  SPIN = ui.ANIMATIONS[readConfig().animation ?? "shred"] ?? ui.ANIMATIONS.shred;
   // Read replies aloud with the computer's own voice: --speak, or /speak to toggle.
   let speaking = !!opts.speak;
   const voiceSettings = { ...(harness.template.voice ?? {}), ...(readConfig().voice ?? {}) };
@@ -102,6 +108,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   const product = harness.template.brand.productName;
 
   const blocks: Block[] = [];
+  // Updates and problems found at start show first, once.
+  for (const n of opts.notices ?? []) blocks.push({ kind: "notice", title: n.level === "warn" ? "Heads up" : n.level === "update" ? "Update" : "Notice", lines: noticeLines(n) });
   let plan: { step: string; status: string }[] = [];
   const activity: { name: string; at: string; ok?: boolean; decision?: string }[] = [];
   let input = "";
@@ -158,7 +166,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const where = model.local ? ui.blue("■ LOCAL") : ui.amber("■ CLOUD");
     const left = ` ${mark} ${name}   ${ui.mute(harness.template.name)}`;
     const ws = tidy(harness.workspace);
-    const right = `${ui.label("model")} ${modelRef} ${where}   ${ui.label("workspace")} ${ui.short(ws, 28)} `;
+    const ag = session.agent ? harness.agents.get(session.agent) : undefined;
+    const right = `${ag ? `${ui.label("agent")} ${ag.avatar.glyph} ${ui.bold(ag.name)}   ` : ""}${ui.label("model")} ${modelRef} ${where}${session.thinking ? `   ${ui.label("think")} ${session.thinking}` : ""}   ${ui.label("workspace")} ${ui.short(ws, 28)} `;
     const gap = cols - visibleLen(left) - visibleLen(right);
     return [gap > 1 ? left + " ".repeat(gap) + right : fit(left, cols), ui.ink("━".repeat(cols))];
   }
@@ -540,6 +549,60 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         if (!speaking) stopSpeaking();
         notice("Read aloud", [speaking ? (speechEngine() ? `On · ${speechEngine()!.kind}` : ui.red("No speech engine here. Install speech-dispatcher or espeak-ng.")) : "Off"]);
         return true;
+      case "agents": {
+        const list = harness.agents.list();
+        notice(
+          "Agents",
+          list.length
+            ? list.map((a) => `${a.id === session.agent ? ui.ink("■") : " "} ${a.avatar.glyph} ${ui.pad(ui.bold(a.name), 22)} ${ui.mute(ui.short(a.role || "", 50))} ${ui.mute(a.id)}`)
+            : [ui.mute("No agents yet. Make one in the app, or: enclave agents new --starter 1")],
+        );
+        return true;
+      }
+      case "agent": {
+        const ref = rest.join(" ");
+        if (!ref || ref === "off") {
+          session.agent = undefined;
+          notice("Agent", [ui.mute("Off · talking to the assistant")]);
+          return true;
+        }
+        const a = harness.agents.find(ref);
+        if (!a) {
+          notice("Agent", [ui.red(`No agent named ${ref}. /agents lists them.`)]);
+          return true;
+        }
+        session.agent = a.id;
+        if (a.model)
+          try {
+            model = harness.model(a.model);
+            modelRef = `${model.provider}/${model.id}`;
+          } catch {
+            /* keep the current model */
+          }
+        if (a.thinking) session.thinking = a.thinking;
+        store.save(session);
+        notice(`${a.avatar.glyph} ${a.name}`, [ui.mute(a.role || "Custom agent"), ...(a.greeting ? ["", a.greeting] : [])]);
+        return true;
+      }
+      case "think": {
+        const lv = rest[0] as ThinkingLevel | undefined;
+        if (!lv || !isThinkingLevel(lv)) {
+          notice("Thinking", [`Now: ${session.thinking ?? "default"}`, ui.mute("/think off · low · medium · high · max")]);
+          return true;
+        }
+        session.thinking = lv;
+        store.save(session);
+        const can = model.thinking ?? harness.template.providers[model.provider]?.type === "anthropic";
+        notice("Thinking", [`${lv}${can ? "" : ui.mute(` (${model.label ?? model.id} has no thinking control; it applies when you switch to one that does)`)}`]);
+        return true;
+      }
+      case "notices":
+        void harness.health(modelRef).then((h) => {
+          const list = [...(opts.notices ?? []).filter((n) => n.level !== "warn"), ...h];
+          notice("Notices", list.length ? list.flatMap(noticeLines) : [ui.mute("Nothing needs your attention.")]);
+          draw();
+        });
+        return true;
       case "help":
         notice("Keys and commands", [
           ...COMMANDS.map(([c, d]) => `${ui.pad(ui.bold(c), 12)} ${ui.mute(d)}`),
@@ -731,6 +794,12 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         case "plan":
           plan = e.steps;
           break;
+        case "notice":
+          notice("Note", [e.text]);
+          break;
+        case "agent_call":
+          notice(e.phase === "start" ? "Handing over" : "Back", [e.phase === "start" ? `${e.name} is working on part of this` : `${e.name} finished`]);
+          break;
         case "usage":
           tokens.in += e.inputTokens ?? 0;
           tokens.out += e.outputTokens ?? 0;
@@ -755,6 +824,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       await harness.run(session.messages, {
         project: session.project,
         model: modelRef,
+        thinking: session.thinking,
+        agent: session.agent && harness.agents.get(session.agent) ? session.agent : undefined,
         signal: running.signal,
         sessionId: session.id,
         emit: onEvent,
@@ -913,4 +984,10 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   out.on("resize", draw);
   draw();
   return done;
+}
+
+/** A notice as terminal lines: title, then its body, then where to act. */
+export function noticeLines(n: Notice): string[] {
+  const mark = n.level === "warn" ? ui.amber("▲") : n.level === "update" ? ui.blue("■") : ui.ink("■");
+  return [`${mark} ${ui.bold(n.title)}`, ...(n.body ? n.body.split("\n").map((l) => `  ${ui.mute(l)}`) : []), ...(n.action?.url ? [`  ${ui.blue(n.action.url)}`] : [])];
 }

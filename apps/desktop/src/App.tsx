@@ -28,9 +28,18 @@ import {
   type PlanStep,
   type SessionSummary,
   type SkillInfo,
+  type AgentDef,
+  type RunBrief,
+  type ThinkingLevel,
+  type AnimationStyle,
 } from "./api";
+import { NoticeBell } from "./Notices";
+import { AgentAvatar, AgentPicker, ThinkingPicker, THINKING_LABELS } from "./Pickers";
+import { AgentsView } from "./Agents";
+import { WorkflowsView } from "./Workflows";
 import { Icon } from "./icons";
 import { checkForUpdate, type UpdateState } from "./updates";
+import { activity, animation, Anim, AnimationPicker, LiveWorking } from "./Working";
 import { ScheduleView } from "./Schedules";
 import { notify, onQuickEntry } from "./desktop";
 import { blobToBase64, startRecording, type Recording } from "./voice";
@@ -61,11 +70,13 @@ const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean };
-type View = "chat" | "skills" | "scheduled" | "activity" | "memory" | "team";
+type View = "chat" | "agents" | "workflows" | "skills" | "scheduled" | "activity" | "memory" | "team";
 type Theme = "system" | "light" | "dark";
 
 const VIEWS: { id: View; label: string }[] = [
   { id: "chat", label: "Chat" },
+  { id: "agents", label: "Agents" },
+  { id: "workflows", label: "Workflows" },
   { id: "skills", label: "Skills" },
   { id: "scheduled", label: "Scheduled" },
   { id: "activity", label: "Activity" },
@@ -138,6 +149,26 @@ export default function App() {
   const [trace, setTrace] = useState<{ id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[]>([]);
   const [tokens, setTokens] = useState<{ in: number; out: number; cost?: number }>({ in: 0, out: 0, cost: 0 });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [agents, setAgents] = useState<AgentDef[]>([]);
+  const [agentId, setAgentId] = useState("");
+  const [defaultThinking, setDefaultThinking] = useState<ThinkingLevel>("medium");
+  const [thinking, setThinking] = useState<ThinkingLevel>("medium");
+  const [liveRun, setLiveRun] = useState<RunBrief>();
+  const [noticeKey, setNoticeKey] = useState(0);
+  const loadAgents = useCallback(() => api.agents().then(setAgents).catch(() => {}), []);
+  const loadPrefs = useCallback(
+    () =>
+      api
+        .config()
+        .then((c) => {
+          animation.set(c.animation ?? "shred");
+          const t = c.thinking ?? "medium";
+          setDefaultThinking(t);
+          return t;
+        })
+        .catch(() => "medium" as ThinkingLevel),
+    [],
+  );
   const [railOpen, setRailOpen] = useState(true);
   const [notice, setNotice] = useState("");
   const [draft, setDraft] = useState("");
@@ -210,6 +241,8 @@ export default function App() {
           await loadInfo();
           await refreshSessions();
           await refreshProjects();
+          await loadAgents();
+          setThinking(await loadPrefs());
           setStatus("ready");
           return;
         } catch (e) {
@@ -219,7 +252,7 @@ export default function App() {
       }
       setStatus("error");
     })();
-  }, [loadInfo, refreshSessions, refreshProjects]);
+  }, [loadInfo, refreshSessions, refreshProjects, loadAgents, loadPrefs]);
 
   const refreshChanges = useCallback((id: string | undefined = currentRef.current) => {
     if (!id) return setChanges([]);
@@ -232,6 +265,14 @@ export default function App() {
   useEffect(() => {
     if (status !== "ready") return;
     return api.events((e) => {
+      if (e.type === "workflow_run") {
+        setLiveRun(e.run);
+        if (e.run.status === "waiting" && e.run.pending) notify(`${e.run.name} needs you`, e.run.pending.message.slice(0, 160));
+        if (e.run.status === "failed") notify(`Workflow failed: ${e.run.name}`, e.run.error ?? "");
+        return;
+      }
+      if (e.type === "notify") return notify(e.title, e.text);
+      if (e.type === "workflow_trigger_error") return setNotice(e.text);
       refreshSessions();
       if (e.type === "task_done") {
         setSchedKey((k) => k + 1);
@@ -306,6 +347,8 @@ export default function App() {
     setArtifactId(undefined);
     api.artifacts(s.id).then(setArtifacts).catch(() => setArtifacts([]));
     if (info?.models.some((m) => m.ref === s.model)) setModel(s.model);
+    setAgentId(s.agent ?? "");
+    setThinking(s.thinking ?? agents.find((a) => a.id === s.agent)?.thinking ?? defaultThinking);
     resetRun();
     // Rebuild the trace from the saved transcript.
     const calls: typeof trace = [];
@@ -331,6 +374,17 @@ export default function App() {
     resetRun();
   };
 
+  /** Agents are fixed for a chat: picking another one starts a new chat with it. */
+  const pickAgent = (id: string, fresh = false) => {
+    if (busy) return;
+    if (!fresh && current && id !== agentId) newChat();
+    setAgentId(id);
+    const a = agents.find((x) => x.id === id);
+    setThinking(a?.thinking ?? defaultThinking);
+    if (a?.model && info?.models.some((m) => m.ref === a.model)) setModel(a.model);
+    setView("chat");
+  };
+
   const send = async (text: string, files: string[] = []) => {
     if ((!text.trim() && !files.length) || busy) return;
     if (!text.trim()) text = files.length === 1 ? "Summarize this file." : "Summarize these files.";
@@ -347,13 +401,13 @@ export default function App() {
         resetRun();
       }
       if (!id) {
-        const s = await api.createSession(model, project);
+        const s = await api.createSession(model, project, agentId || undefined, thinking);
         id = s.id;
         setCurrent(id);
       }
       setMessages((m) => [...m, { role: "user", content: [...(files.length ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text }] }]);
       lastReply.current = "";
-      await api.send(id, text, model, (e) => handleEvent(e), files);
+      await api.send(id, text, model, (e) => handleEvent(e), files, thinking);
       if (autoSpeak.get() && lastReply.current) speech.say(`auto-${id}-${Date.now()}`, lastReply.current).catch(() => {});
     } catch (e) {
       setNotice((e as Error).message);
@@ -402,7 +456,14 @@ export default function App() {
         refreshSessions();
         break;
       case "turn_start":
+        activity.set("Thinking");
         setMessages((m) => [...m, { role: "assistant", content: [], thinking: "", streaming: true }]);
+        break;
+      case "notice":
+        setNotice(e.text);
+        break;
+      case "agent_call":
+        activity.set(e.phase === "start" ? `${e.name} is working on it` : "Thinking");
         break;
       case "text_delta":
       case "thinking_delta":
@@ -425,6 +486,7 @@ export default function App() {
         });
         break;
       case "tool_call":
+        activity.set(`Running ${e.name.replace(/_/g, " ")}`);
         callInputs.current.set(e.id, e.input);
         setTrace((t) => [...t, { id: e.id, name: e.name, arg: toolArg(e.input), at: Date.now() }]);
         break;
@@ -518,6 +580,7 @@ export default function App() {
     return (
       <div className="splash">
         <Icon.Mark size={40} />
+        {status !== "error" && <Anim size="lg" />}
         <p className="mono">{status === "error" ? `Could not start the engine: ${error}` : "Starting the local engine…"}</p>
       </div>
     );
@@ -564,6 +627,7 @@ export default function App() {
             <span className="sq" /> {installing ? "Installing…" : `Update ${update.version} · restart`}
           </button>
         )}
+        <NoticeBell model={model} onOpenSettings={() => setSettingsOpen(true)} refreshKey={noticeKey} />
         <div className={`boundary ${local ? "inside" : "outside"}`} title={local ? "This model runs on this machine or your network" : "This model runs at a cloud provider"}>
           <span className="sq" />
           {local ? "Local model" : "Cloud model"}
@@ -685,7 +749,7 @@ export default function App() {
 
           <main className="main">
             {messages.length === 0 ? (
-              <Welcome info={info} model={currentModel?.label ?? model} local={local} onPick={send} onSkill={runSkill} />
+              <Welcome info={info} model={currentModel?.label ?? model} local={local} onPick={send} onSkill={runSkill} agent={agents.find((a) => a.id === agentId)} />
             ) : (
               <ChatActions.Provider value={chatActions}>
               <Thread
@@ -707,6 +771,12 @@ export default function App() {
                 setModel={setModel}
                 busy={busy}
                 onSend={send}
+                extra={
+                  <>
+                    <AgentPicker agents={agents} value={agentId} onChange={pickAgent} onManage={() => setView("agents")} />
+                    <ThinkingPicker value={thinking} onChange={setThinking} />
+                  </>
+                }
                 onStop={() => current && api.stop(current)}
                 draft={draft}
                 clearDraft={() => setDraft("")}
@@ -767,6 +837,8 @@ export default function App() {
         </PreviewContext.Provider>
       )}
 
+      {view === "agents" && <AgentsView info={info} onChanged={loadAgents} onChat={(id) => (newChat(), pickAgent(id, true))} />}
+      {view === "workflows" && <WorkflowsView info={info} agents={agents} liveRun={liveRun} onOpenChat={openSession} />}
       {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
       {view === "activity" && <ActivityView currentSession={current} />}
       {view === "memory" && <MemoryView />}
@@ -805,6 +877,9 @@ export default function App() {
           onChanged={async () => {
             await loadInfo();
             await refreshSessions();
+            const t = await loadPrefs();
+            if (!current) setThinking(agents.find((a) => a.id === agentId)?.thinking ?? t);
+            setNoticeKey((k) => k + 1);
           }}
         />
       )}
@@ -888,8 +963,54 @@ function ModelSwitcher(props: { models: ModelInfo[]; value: string; onChange: (r
 
 const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
-function Welcome({ info, model, local, onPick, onSkill }: { info: Info; model: string; local: boolean; onPick: (s: string) => void; onSkill: (n: string) => void }) {
+function Welcome({ info, model, local, onPick, onSkill, agent }: { info: Info; model: string; local: boolean; onPick: (s: string) => void; onSkill: (n: string) => void; agent?: AgentDef }) {
   const brand = info.template.brand;
+  if (agent)
+    return (
+      <div className="welcome">
+        <div className="welcome-inner">
+          <div className="label">Agent · {agent.role}</div>
+          <h1 className="agent-hello">
+            <AgentAvatar agent={agent} size={44} /> {agent.name}
+          </h1>
+          <p className="lede">{agent.greeting || "What should we work on?"}</p>
+          <dl className="plate corners">
+            <div>
+              <dt className="label">Model</dt>
+              <dd className="mono">{model}</dd>
+            </div>
+            <div>
+              <dt className="label">Data</dt>
+              <dd className={`mono ${local ? "inside-text" : "warn-text"}`}>
+                <span className={`sq ${local ? "inside" : "outside"}`} /> {local ? "stays on this machine" : "goes to a cloud provider"}
+              </dd>
+            </div>
+            <div>
+              <dt className="label">Thinking</dt>
+              <dd className="mono">{THINKING_LABELS[agent.thinking ?? "medium"]}</dd>
+            </div>
+            <div>
+              <dt className="label">Tools</dt>
+              <dd className="mono clip">{agent.tools.mode === "only" ? `${Object.keys(agent.tools.policies).length} picked` : "standard, with limits"}</dd>
+            </div>
+          </dl>
+          {!!agent.starters?.length && (
+            <>
+              <div className="label rule-top">Start with</div>
+              <div className="ruled suggestions">
+                {agent.starters.map((s, i) => (
+                  <button key={s} className="row-btn" onClick={() => onPick(s)}>
+                    <span className="mono idx">{String(i + 1).padStart(2, "0")}</span>
+                    <span className="grow">{s}</span>
+                    <Icon.ArrowRight />
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    );
   const isEnclave = brand.productName.toLowerCase() === "enclave";
   const skills = info.skills.filter((s) => s.enabled).slice(0, 6);
   const asks = info.tools.filter((t) => t.policy === "ask").map((t) => t.name);
@@ -1010,7 +1131,7 @@ function Thread(props: {
               <span className="who">{props.productName}</span>
             </div>
             <div className="body">
-              <Working />
+              <LiveWorking />
             </div>
           </article>
         )}
@@ -1119,7 +1240,7 @@ const Entry = memo(
           )}
           {!streaming && <CopyButton text={() => replyText(ms)} label="Copy reply" />}
           {!streaming && <ReadAloudButton id={`reply-${no}`} text={() => replyText(ms)} />}
-          {busy && !(tail.streaming && tail.content.some((p) => p.type === "text")) && !Object.values(approvals).includes("pending") && <Working />}
+          {busy && !(tail.streaming && tail.content.some((p) => p.type === "text")) && !Object.values(approvals).includes("pending") && <LiveWorking />}
         </div>
       </article>
     );
@@ -1249,16 +1370,6 @@ function Resizer({ width, setWidth }: { width: number; setWidth: (w: number) => 
   );
 }
 
-function Working() {
-  return (
-    <div className="working" aria-label="Working">
-      <span />
-      <span />
-      <span />
-      <span />
-    </div>
-  );
-}
 
 /** Where a tool's data goes. Only traffic that leaves the machine is called out in colour. */
 const custody = (name: string): { label: string; out: boolean } =>
@@ -1397,6 +1508,7 @@ function Composer(props: {
   clearDraft: () => void;
   editing?: number;
   cancelEdit?: () => void;
+  extra?: ReactNode;
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<{ name: string; path?: string; error?: string }[]>([]);
@@ -1623,6 +1735,7 @@ function Composer(props: {
           }}
         />
         <ModelSwitcher models={props.info.models} value={props.model} onChange={props.setModel} />
+        {props.extra}
         <div className="spacer" />
         <span className="hints mono">{props.busy ? "esc stop" : "drop files · / skills · ↵ send"}</span>
         {props.busy ? (
@@ -2039,7 +2152,7 @@ function MemoryView() {
   );
 }
 
-const KIND_LABEL: Record<ShelfItem["kind"], string> = { skill: "Skill", template: "Template", chat: "Chat" };
+const KIND_LABEL: Record<ShelfItem["kind"], string> = { skill: "Skill", template: "Template", chat: "Chat", agent: "Agent", workflow: "Workflow" };
 const ago = (iso: string) => {
   const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : new Date(iso).toLocaleDateString([], { month: "short", day: "numeric" });
@@ -2054,10 +2167,14 @@ function TeamView(props: { sessions: SessionSummary[]; info: Info; onOpenSetting
   const [kind, setKind] = useState<ShelfItem["kind"]>("skill");
   const [ref, setRef] = useState("");
   const [templates, setTemplates] = useState<{ id: string; name: string }[]>([]);
+  const [agentsList, setAgentsList] = useState<{ id: string; name: string }[]>([]);
+  const [flows, setFlows] = useState<{ id: string; name: string }[]>([]);
   const load = useCallback(() => api.sharing().then(setSt, (e) => setErr((e as Error).message)), []);
   useEffect(() => {
     load();
     api.templates().then(setTemplates).catch(() => {});
+    api.agents().then(setAgentsList).catch(() => {});
+    api.workflows().then(setFlows).catch(() => {});
     const t = setInterval(load, 8000);
     return () => clearInterval(t);
   }, [load]);
@@ -2070,7 +2187,11 @@ function TeamView(props: { sessions: SessionSummary[]; info: Info; onOpenSetting
       ? props.info.skills.map((x) => ({ id: x.name, label: x.name }))
       : kind === "template"
         ? templates.map((t) => ({ id: t.id, label: t.name }))
-        : props.sessions.slice(0, 40).map((x) => ({ id: x.id, label: x.title }));
+        : kind === "agent"
+          ? agentsList.map((a) => ({ id: a.id, label: a.name }))
+          : kind === "workflow"
+            ? flows.map((w) => ({ id: w.id, label: w.name }))
+            : props.sessions.slice(0, 40).map((x) => ({ id: x.id, label: x.title }));
   return (
     <div className="page narrow">
       <div className="page-title">
@@ -2156,6 +2277,8 @@ function TeamView(props: { sessions: SessionSummary[]; info: Info; onOpenSetting
               <option value="skill">Skill</option>
               <option value="template">Template</option>
               <option value="chat">Chat</option>
+              <option value="agent">Agent</option>
+              <option value="workflow">Workflow</option>
             </select>
             <select className="input" value={ref} onChange={(e) => setRef(e.target.value)}>
               <option value="">Choose…</option>
@@ -2803,6 +2926,9 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [voice, setVoice] = useState<VoiceSettings>({});
   const [sharing, setSharing] = useState<SharingSettings>({});
   const [browser, setBrowser] = useState<BrowserSettings>({});
+  const [anim, setAnim] = useState<AnimationStyle>("shred");
+  const [think, setThink] = useState<ThinkingLevel>("medium");
+  const [updateCheck, setUpdateCheck] = useState(true);
   const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -2818,6 +2944,9 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setVoice(c.voice ?? {});
       setSharing(c.sharing ?? {});
       setBrowser(c.browser ?? {});
+      setAnim(c.animation ?? "shred");
+      setThink(c.thinking ?? "medium");
+      setUpdateCheck(c.updates?.check !== false);
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -2826,7 +2955,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser, animation: anim, thinking: think, updates: { ...cfg?.updates, check: updateCheck } });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -2908,6 +3037,28 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
               </button>
             ))}
           </div>
+          <p className="muted small rule-top">Working animation</p>
+          <AnimationPicker value={anim} onChange={(a) => (setAnim(a), animation.set(a))} />
+        </section>
+
+        <section>
+          <h3>Thinking</h3>
+          <p className="muted small">How much the model reasons before answering, for new chats. Change it for one chat from the bar under the message box. More thinking is slower and costs more on cloud models.</p>
+          <div className="seg">
+            {(["off", "low", "medium", "high", "max"] as ThinkingLevel[]).map((t) => (
+              <button key={t} className={think === t ? "on" : ""} onClick={() => setThink(t)}>
+                {THINKING_LABELS[t]}
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section>
+          <h3>Updates{props.info.policy?.updates === false && <span className="lock-tag">Off by policy</span>}</h3>
+          <p className="muted small">Checks GitHub for a newer version twice a day. Only the version list is fetched; nothing about you is sent.</p>
+          <label className="check">
+            <input type="checkbox" checked={updateCheck && props.info.policy?.updates !== false} disabled={props.info.policy?.updates === false} onChange={(e) => setUpdateCheck(e.target.checked)} /> Tell me when a new version is out
+          </label>
         </section>
 
         <section>
