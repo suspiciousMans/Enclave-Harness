@@ -214,7 +214,7 @@ test("engine API: agents from starters, notices, workflows with a local hook gua
     assert.equal(made.name, "My researcher");
     assert.equal(made.tools.policies.run_shell, "deny");
     const sess = (await call("POST", "/api/sessions", { agent: made.id })).data;
-    assert.equal(sess.agent, made.id);
+    assert.equal(sess.agent, made.id, `session reply: ${JSON.stringify(sess)}`);
     assert.equal((await call("POST", "/api/agents", { name: "" })).status, 400);
     const n = (await call("GET", "/api/notices")).data;
     assert.equal(typeof n.version, "string");
