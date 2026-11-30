@@ -70,7 +70,8 @@ const samePath = (a?: string, b?: string) => (!a && !b) || (!!a && !!b && path.r
 export class MemoryBook implements MemoryLike {
   readonly file: string;
   private entries: MemoryEntry[] = [];
-  private mtime = -1;
+  /** The file's text as last read or written; a different text on disk means another process changed it. */
+  private seen: string | undefined;
   constructor(file: string) {
     this.file = file.replace(/\.md$/, ".json");
     this.load(file);
@@ -79,12 +80,13 @@ export class MemoryBook implements MemoryLike {
   /** Reads the file (or the old bullet list next to it). */
   private load(legacy: string) {
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, "utf8"));
+      const text = fs.readFileSync(this.file, "utf8");
+      const raw = JSON.parse(text);
       this.entries = Array.isArray(raw) ? raw.filter((e) => e && typeof e.text === "string" && typeof e.id === "string") : [];
-      this.mtime = fs.statSync(this.file).mtimeMs;
+      this.seen = text;
     } catch {
       this.entries = [];
-      this.mtime = -1;
+      this.seen = undefined;
       const old = legacy.replace(/\.json$/, ".md");
       if (fs.existsSync(old)) {
         const items = new MemoryStore(old).items();
@@ -96,23 +98,20 @@ export class MemoryBook implements MemoryLike {
 
   /** The app's engine and the command line share this file: pick up the other one's changes before reading or writing. */
   private fresh() {
-    let m = -1;
+    let text: string | undefined;
     try {
-      m = fs.statSync(this.file).mtimeMs;
+      text = fs.readFileSync(this.file, "utf8");
     } catch {
       /* no file yet */
     }
-    if (m !== this.mtime) this.load(this.file);
+    if (text !== this.seen) this.load(this.file);
   }
 
   private save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, JSON.stringify(this.entries, null, 2));
-    try {
-      this.mtime = fs.statSync(this.file).mtimeMs;
-    } catch {
-      /* ignore */
-    }
+    const text = JSON.stringify(this.entries, null, 2);
+    fs.writeFileSync(this.file, text);
+    this.seen = text;
   }
 
   /** Every entry, or those that apply in `folder`: the global ones plus that folder's own. */
