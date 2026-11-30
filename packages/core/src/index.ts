@@ -35,3 +35,4 @@ export * from "./guard.js";
 export * from "./folders.js";
 export * from "./router.js";
 export * from "./usage.js";
+export * from "./git.js";

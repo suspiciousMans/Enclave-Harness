@@ -193,6 +193,33 @@ export interface UsageSummary {
   routed: { small: number; large: number; manual: number };
   routing: RoutingView;
 }
+export interface GitFile {
+  path: string;
+  status: "M" | "A" | "D" | "R" | "?" | "U";
+  staged: boolean;
+  unstaged: boolean;
+  from?: string;
+}
+export interface GitCommit {
+  hash: string;
+  subject: string;
+  author: string;
+  date: string;
+  local: boolean;
+}
+export interface GitState {
+  repo: boolean;
+  installed: boolean;
+  root?: string;
+  branch?: string;
+  detached?: boolean;
+  upstream?: string;
+  ahead?: number;
+  behind?: number;
+  files: GitFile[];
+  branches: string[];
+  log: GitCommit[];
+}
 export interface MemoryEntry {
   id: string;
   text: string;
@@ -501,6 +528,16 @@ export const api = {
   removeMcp: (name: string) => req<McpState>("DELETE", `/api/mcp/${encodeURIComponent(name)}`),
   usage: (days: number) => req<UsageSummary>("GET", `/api/usage?days=${days}`),
   setRouting: (r: { enabled: boolean; small?: string; large?: string }) => req<RoutingView>("PUT", "/api/routing", r),
+  git: () => req<GitState>("GET", "/api/git"),
+  gitDiff: (path?: string) => req<{ lines: DiffLine[]; truncated: boolean }>("GET", `/api/git/diff${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+  gitInit: () => req<GitState>("POST", "/api/git/init", {}),
+  gitCommit: (message: string, paths?: string[]) => req<{ hash: string; state: GitState }>("POST", "/api/git/commit", { message, paths }),
+  gitBranch: (name: string) => req<GitState>("POST", "/api/git/branch", { name }),
+  gitSwitch: (name: string) => req<GitState>("POST", "/api/git/switch", { name }),
+  gitDiscard: (path: string) => req<{ result: string; state: GitState }>("POST", "/api/git/discard", { path }),
+  gitUndo: () => req<{ subject: string; state: GitState }>("POST", "/api/git/undo-commit", {}),
+  gitMessage: (paths?: string[]) => req<{ text: string }>("POST", "/api/git/message", { paths }),
+  gitReview: (paths?: string[]) => req<{ text: string }>("POST", "/api/git/review", { paths }),
   audit: (session?: string, limit = 300) => req<AuditEntry[]>("GET", `/api/audit?limit=${limit}${session ? `&session=${session}` : ""}`),
   /** Upload a file into the workspace's attachments/ folder; returns its workspace path. */
   async upload(file: File): Promise<string> {

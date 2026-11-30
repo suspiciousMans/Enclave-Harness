@@ -81,6 +81,7 @@ import * as ui from "./ui.js";
 import { runTui } from "./tui.js";
 import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
+import { gitLines, GIT_HELP } from "./git-cli.js";
 import { routingLines, usageLines } from "./usage-cli.js";
 import { mcpConnectorsCommand, CONNECTOR_HELP } from "./connectors-cli.js";
 import { memoryLines } from "./memory-cli.js";
@@ -151,6 +152,7 @@ ${ui.label("usage")}
   enclave notices                     Updates and problems worth knowing about · enclave update
   enclave projects                    Projects · new "<name>" · add <id> <files…> · show <id>
               [--project <id>]         Chat or run inside a project (its instructions and files)
+${GIT_HELP}
   enclave usage [--days 30]           Tokens and cost by model, and what auto routing saved
   enclave routing [on|off|small|large <model>]   Easy tasks on a small model, hard ones on a large one
   enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
@@ -363,6 +365,10 @@ async function main() {
     }
     if (cmd === "skills") return skillsCommand(harness);
     if (cmd === "connectors") return await connectorsCommand(harness);
+    if (cmd === "git") {
+      console.log(ui.rule(bold("Git")));
+      return console.log((await gitLines(harness, positional.slice(1))).join("\n"));
+    }
     if (cmd === "usage") {
       console.log(ui.rule(bold("Usage")));
       return console.log(usageLines(harness, Number(str("days")) || 30).join("\n"));
@@ -785,6 +791,7 @@ const COMMANDS: [string, string][] = [
   ["/<skill> [details]", "run a skill"],
   ["/model <ref>", "switch model · /models to list"],
   ["/tools", "tools and their approval policy"],
+  ["/git", "changes · diff · commit [msg] · review · branch <n> · undo"],
   ["/usage", "tokens and cost · /routing on|off|small <m>|large <m>"],
   ["/memory", "what is remembered · add [--folder] <fact> · edit <n> <text> · remove <n> · auto on|off"],
   ["/log", "recent tool calls in this chat"],
@@ -879,6 +886,8 @@ async function chat(harness: Harness) {
       if (cmd === "help") {
         console.log(ui.rule(bold("Commands")));
         for (const [c, d] of COMMANDS) console.log(` ${ui.pad(bold(c), 22)} ${mute(d)}`);
+      } else if (cmd === "git") {
+        console.log((await gitLines(harness, rest)).join("\n"));
       } else if (cmd === "usage") {
         console.log(usageLines(harness, Number(rest[0]) || 30).join("\n"));
       } else if (cmd === "routing") {

@@ -14,6 +14,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createSkill, deleteSkill } from "./skills.js";
 import { listTemplates, loadTemplate, type McpServerConfig } from "./template.js";
+import { GitError, gitBranch, gitCommit, gitDiff, gitDiscard, gitInit, gitState, gitSwitch, gitUndoCommit } from "./git.js";
 import { mcpToolName, testMcpServer } from "./tools/mcp.js";
 import { sandboxKind } from "./sandbox.js";
 import { Scheduler, TaskStore, describeSchedule, type ScheduledTask } from "./scheduler.js";
@@ -547,6 +548,66 @@ export async function startServer(opts: ServerOptions) {
         if (e instanceof HttpError) throw e;
         const m = (e as Error).message;
         throw new HttpError(m === "task not found" ? 404 : 400, m);
+      }
+      if (a === "git") {
+        const h = harness!;
+        const ws = h.workspace;
+        const log = (tool: string, input: Record<string, unknown>, ok: boolean, started: number) =>
+          h.audit.append({ ts: new Date().toISOString(), template: h.template.id, model: "-", tool, input, decision: "approved", ok, ms: Date.now() - started, summary: "" });
+        // Every git action reports its own error text; a refusal is a 400 the app can show.
+        const act = async <T,>(tool: string, input: Record<string, unknown>, fn: () => Promise<T>) => {
+          const t0 = Date.now();
+          try {
+            const r = await fn();
+            log(tool, input, true, t0);
+            return r;
+          } catch (e) {
+            log(tool, input, false, t0);
+            throw new HttpError(400, (e as Error).message);
+          }
+        };
+        const state = () => gitState(ws).catch((e) => ({ repo: false, installed: !/not installed/.test((e as Error).message), files: [], branches: [], log: [], error: (e as Error).message }));
+        if (!b && req.method === "GET") return send(res, 200, await state());
+        if (b === "diff" && req.method === "GET") {
+          try {
+            const d = await gitDiff(ws, url.searchParams.get("path") ?? undefined);
+            return send(res, 200, { lines: d.lines, truncated: d.truncated });
+          } catch (e) {
+            throw new HttpError(400, (e as Error).message);
+          }
+        }
+        if (req.method === "POST") {
+          const input = await body(req);
+          if (b === "init") return await act("git_init", {}, () => gitInit(ws)), send(res, 200, await state());
+          if (b === "commit") {
+            const paths = Array.isArray(input.paths) ? input.paths.filter((p: unknown): p is string => typeof p === "string") : undefined;
+            const r = await act("git_commit", { message: String(input.message ?? "").slice(0, 200), files: paths?.length ?? "all" }, () => gitCommit(ws, String(input.message ?? ""), paths));
+            return send(res, 200, { ...r, state: await state() });
+          }
+          if (b === "branch") return await act("git_branch", { name: input.name }, () => gitBranch(ws, String(input.name ?? ""))), send(res, 200, await state());
+          if (b === "switch") return await act("git_switch", { name: input.name }, () => gitSwitch(ws, String(input.name ?? ""))), send(res, 200, await state());
+          if (b === "discard") {
+            const r = await act("git_discard", { path: input.path }, () => gitDiscard(ws, String(input.path ?? "")));
+            return send(res, 200, { result: r, state: await state() });
+          }
+          if (b === "undo-commit") {
+            const r = await act("git_undo_commit", {}, () => gitUndoCommit(ws));
+            return send(res, 200, { ...r, state: await state() });
+          }
+          if (b === "message" || b === "review") {
+            try {
+              const paths = Array.isArray(input.paths) ? input.paths.filter((p: unknown): p is string => typeof p === "string") : [];
+              let text = "";
+              if (paths.length) for (const p of paths.slice(0, 30)) text += `### ${p}\n${(await gitDiff(ws, p)).lines.map((l) => (l.op === "…" ? `@@ ${l.text}` : l.op + l.text)).join("\n")}\n\n`;
+              else text = (await gitDiff(ws)).text;
+              if (!text.trim()) throw new GitError("There are no changes to look at.");
+              const out = b === "message" ? await h.suggestCommitMessage(text) : await h.reviewDiff(text);
+              return send(res, 200, { text: out });
+            } catch (e) {
+              throw new HttpError(e instanceof GitError ? 400 : 502, (e as Error).message);
+            }
+          }
+        }
       }
       if (a === "usage" && req.method === "GET") {
         const days = Math.min(365, Math.max(1, Number(url.searchParams.get("days")) || 30));

@@ -150,6 +150,10 @@ embeddings: { provider: enclave-os, model: local/embed }
 
 Without one, search still works on words and says so.
 
+## Changes (git)
+
+The Changes tab (and `enclave git [diff|commit|review|branch|switch|undo|discard|init]`, `/git` in chat) shows what changed in the working folder, from the assistant or from you: files with status, each diff (new files too), a branch picker with "New branch" (a nudge to put the assistant's work on its own branch when you are on main), commit of ticked files with a model-written message, "Review" (a model reads the diff and flags problems), put a file back as it was, and undo the last commit while it is not pushed (a soft reset: the changes stay). Plain `git` runs with an argument list inside the repository only; nothing is pushed. A folder that is not a repository can be started with one click. Each write is in the activity log. API: `GET /api/git`, `GET /api/git/diff?path=`, `POST /api/git/{init,commit,branch,switch,discard,undo-commit,message,review}`. The per-chat "undo this chat's file changes" in the chat's side panel still works, with or without git.
+
 ## Smart routing and usage
 
 Pick **Auto** in the model menu (or `-m auto`; it is the default for new chats while routing is on). Each request is rated from cheap signals (length, code, attached files, words like analyse or compare). Easy ones run on a small model, normally a local one; hard ones on a larger one. If the small model gets stuck (the guard has to step in twice), the chat moves up to the large model. Set the two models under Usage > Smart routing or with `enclave routing [on|off|small <m>|large <m>]`. Every model turn is logged on this machine (`<data>/usage/`): the Usage tab and `enclave usage [--days n]` show tokens and cost per model and day, the share that stayed local, and what Auto saved against running those turns on the large model. `GET /api/usage?days=30`, `GET|PUT /api/routing`.

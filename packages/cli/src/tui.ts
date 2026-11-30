@@ -6,6 +6,7 @@ import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 import { memoryLines } from "./memory-cli.js";
 import { routingLines, usageLines } from "./usage-cli.js";
+import { gitLines } from "./git-cli.js";
 
 /**
  * Full-screen terminal UI. Hand-rolled on ANSI escape codes (no TUI framework) so it compiles into
@@ -118,6 +119,7 @@ const COMMANDS: [string, string][] = [
   ["/model", "switch model: /model <provider/model>"],
   ["/models", "list models"],
   ["/tools", "tools and approval policy"],
+  ["/git", "changes · diff [file] · commit [msg] · review · branch <n> · undo"],
   ["/usage", "tokens and cost by model · days"],
   ["/routing", "smart routing · on|off|small <m>|large <m>"],
   ["/memory", "show memory · add [--folder] <fact> · edit <n> <text> · remove <n> · auto on|off"],
@@ -709,6 +711,12 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         notice("Tools", [...harness.tools.values()].map((t) => `${ui.pad(ui.bold(t.spec.name), 26)} ${(col[t.policy] ?? ui.mute)(t.policy)}`));
         return true;
       }
+      case "git":
+        void gitLines(harness, rest).then((lines) => {
+          notice("Git", lines);
+          draw();
+        });
+        return true;
       case "usage":
         notice("Usage", usageLines(harness, Number(rest[0]) || 30));
         return true;

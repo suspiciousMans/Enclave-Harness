@@ -4012,3 +4012,148 @@ select.input:disabled {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---------- Changes page ---------- */
+.git-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 18px 0 8px;
+}
+.git-branch {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.git-branch .input {
+  width: auto;
+  min-width: 180px;
+}
+.git-newbranch {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.git-tip {
+  margin: 4px 0 10px;
+}
+.git-clean,
+.git-empty {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 18px;
+  margin-top: 14px;
+}
+.git-empty h3 {
+  margin: 0 0 6px;
+}
+.git-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 380px) 1fr;
+  gap: 18px;
+  margin-top: 12px;
+  align-items: start;
+}
+.git-files-head {
+  padding: 8px 2px;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.git-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 2px solid var(--rule);
+}
+.git-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+}
+.git-list li.on {
+  background: var(--tint);
+}
+.git-file {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 2px 0;
+  color: var(--ink);
+  font: inherit;
+  min-width: 0;
+}
+.git-path {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.git-commit {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.git-commit-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.git-diff {
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  min-width: 0;
+}
+.git-diff-head {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.git-diff-body {
+  max-height: 60vh;
+  overflow: auto;
+}
+.git-review {
+  margin-top: 22px;
+  border: 1px solid var(--ink);
+  border-radius: var(--r);
+  padding: 4px 16px 12px;
+}
+.git-review-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.git-log {
+  margin-top: 28px;
+}
+.git-log h3 {
+  margin: 0 0 6px;
+}
+.git-log ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 2px solid var(--rule);
+}
+.git-log li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 2px;
+  flex-wrap: wrap;
+}
+@media (max-width: 860px) {
+  .git-grid {
+    grid-template-columns: 1fr;
+  }
+  .git-diff-body {
+    max-height: 50vh;
+  }
+}
