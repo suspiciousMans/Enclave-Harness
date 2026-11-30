@@ -16,6 +16,7 @@ import {
   readConfig,
   createSkill,
   copySkill,
+  newGoal,
   starterSkillsDir,
   deleteSkill,
   scaffoldTemplate,
@@ -84,6 +85,7 @@ import { runTui } from "./tui.js";
 import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
 import { gitLines, GIT_HELP } from "./git-cli.js";
+import { goalLines, goalStatusLine } from "./goal-cli.js";
 import { routingLines, usageLines } from "./usage-cli.js";
 import { mcpConnectorsCommand, CONNECTOR_HELP } from "./connectors-cli.js";
 import { memoryLines } from "./memory-cli.js";
@@ -132,6 +134,7 @@ const HELP = `${bold("enclave")} ${dim(VERSION)}  agent harness for local models
 ${ui.label("usage")}
   enclave [chat]                      Interactive chat (default)
   enclave run "<prompt>"              Run one task and exit (/skill-name works here too)
+  enclave goal "<outcome>"            Goal mode: plan, work step by step on its own, check itself, stop to ask · --rounds <n>
               [--attach a.pdf,b.docx]  Attach files to the task
   enclave workspace [folder]          Show or set the folder the assistant works in
   enclave skills                      List skills (template, yours, workspace)
@@ -367,6 +370,12 @@ async function main() {
       await runOnce(harness, prompt);
       return;
     }
+    if (cmd === "goal") {
+      const text = positional.slice(1).join(" ") || (await readStdin());
+      if (!text) throw new Error('usage: enclave goal "<what you want done>" [--rounds n] [--yes]');
+      await runGoalOnce(harness, text);
+      return;
+    }
     if (cmd === "skills") return skillsCommand(harness);
     if (cmd === "connectors") return await connectorsCommand(harness);
     if (cmd === "git") {
@@ -536,6 +545,7 @@ function renderer() {
   /** Print complete lines (or everything, at the end of a turn) with light markdown styling. */
   let tableBuf: string[] = [];
   let afterTool = false;
+  let lastRound = 0;
   let inCode = false;
   const isRow = (l: string) => /^\s*\|.*\|\s*$/.test(l);
   const flushTable = () => {
@@ -597,13 +607,13 @@ function renderer() {
         tools++;
         calls.set(e.id, Date.now());
         // The plan renders as its own checklist; the call itself is noise.
-        if (e.name !== "update_plan") process.stdout.write(`\n${ui.toolLine(e.name, e.input)}\n`);
+        if (e.name !== "update_plan" && !e.name.startsWith("goal_")) process.stdout.write(`\n${ui.toolLine(e.name, e.input)}\n`);
         break;
       case "approval_required":
         stopSpin();
         break;
       case "tool_result": {
-        if (e.name === "update_plan" && !e.isError) break;
+        if ((e.name === "update_plan" || e.name.startsWith("goal_")) && !e.isError) break;
         const t = calls.get(e.id);
         const declined = e.content === "The user declined this action.";
         process.stdout.write(`${ui.toolResult(e.content, e.isError && !declined, declined ? "declined" : undefined, t ? Date.now() - t : undefined)}\n`);
@@ -612,6 +622,14 @@ function renderer() {
       }
       case "plan":
         process.stdout.write(`\n${ui.planBlock(e.steps)}\n`);
+        break;
+      case "goal":
+        stopSpin();
+        if (lineBuf) flushText(true);
+        // A line when a round starts and one when the goal ends; plan changes already show as the checklist.
+        if (e.goal.status === "active" && e.goal.round !== lastRound) process.stdout.write(`\n${ui.rule(`goal · ${goalStatusLine(e.goal)}`)}\n`);
+        if (e.goal.status !== "active") process.stdout.write(`\n${goalLines(e.goal).join("\n")}\n`);
+        lastRound = e.goal.round;
         break;
       case "usage":
         inTok += e.inputTokens ?? 0;
@@ -675,6 +693,35 @@ async function runOnce(harness: Harness, prompt: string) {
   } finally {
     rl?.close();
   }
+}
+
+/**
+ * `enclave goal "<text>"`: goal mode in one command. Plans, works through the steps on its own, checks its work,
+ * and stops to ask for approval before anything that changes files or runs commands (unless --yes).
+ * Exits non-zero unless the goal was completed.
+ */
+async function runGoalOnce(harness: Harness, text: string) {
+  const goal = newGoal(text, { maxRounds: Number(str("rounds")) || undefined });
+  const messages: Message[] = [harness.goalMessage(goal)];
+  const rl = flags.yes ? undefined : readline.createInterface({ input: process.stdin, output: process.stdout });
+  console.log(`${ui.label("goal")}\n ${bold(text)}\n${mute(flags.yes ? " Working on its own; --yes approves every action." : " Working on its own. You will be asked before anything is changed.")}`);
+  try {
+    await harness.runGoal(messages, goal, {
+      project: projectFlag(harness),
+      model: str("model") ?? (harness.routingOn ? "auto" : undefined),
+      agent: agentFlag(harness),
+      thinking: thinkFlag(),
+      emit: speakReplies(harness, renderer()),
+      approve: async (call) => {
+        if (flags.yes) return true;
+        if (!process.stdin.isTTY) return false;
+        return confirm(rl!, call.name, call.input);
+      },
+    });
+  } finally {
+    rl?.close();
+  }
+  if (goal.status !== "done") process.exitCode = 1;
 }
 
 /** With --speak, reads each finished reply aloud (and waits for it before the next prompt). */
@@ -798,6 +845,7 @@ function saveMemoryAuto(on: boolean) {
 // ---------- interactive chat ----------
 const COMMANDS: [string, string][] = [
   ["/help", "this list"],
+  ["/goal <outcome>", "goal mode: plans and works on its own, checks itself · /goal (status) · /goal clear"],
   ["/skills", "list skills · /skill <name> to read one"],
   ["/<skill> [details]", "run a skill"],
   ["/model <ref>", "switch model · /models to list"],
@@ -891,7 +939,23 @@ async function chat(harness: Harness) {
       break;
     }
     if (!line) continue;
-    if (line.startsWith("/") && !harness.userMessage(line).content.some((p) => p.type === "text" && p.hidden)) {
+    let goalText: string | undefined;
+    const gm = line.match(/^\/goal(?:\s+([\s\S]*))?$/i);
+    if (gm) {
+      const arg = (gm[1] ?? "").trim();
+      if (!arg) {
+        console.log(session.goal ? goalLines(session.goal).join("\n") : mute(" No goal set. Try: /goal reconcile the March invoices against the bank export"));
+        continue;
+      }
+      if (arg === "clear") {
+        delete session.goal;
+        store.save(session);
+        console.log(mute(" Goal cleared."));
+        continue;
+      }
+      goalText = arg;
+    }
+    if (!goalText && line.startsWith("/") && !harness.userMessage(line).content.some((p) => p.type === "text" && p.hidden)) {
       const [cmd, ...rest] = line.slice(1).split(/\s+/);
       if (cmd === "exit" || cmd === "quit") break;
       if (cmd === "help") {
@@ -938,8 +1002,12 @@ async function chat(harness: Harness) {
       continue;
     }
 
-    if (!session.messages.length) session.title = titleFrom(line);
-    const msg = harness.userMessage(line);
+    if (!session.messages.length) session.title = titleFrom(goalText ?? line);
+    // A goal that stopped to ask (or ran out of rounds, or was stopped) carries on with the person's reply.
+    const resume = !goalText && !!session.goal && ["blocked", "limit", "stopped"].includes(session.goal.status);
+    if (goalText) session.goal = newGoal(goalText);
+    else if (resume) session.goal!.maxRounds = session.goal!.round + 12;
+    const msg = goalText ? harness.goalMessage(session.goal!) : harness.userMessage(line);
     const skill = msg.content.find((p) => p.type === "text" && p.skill);
     if (skill && skill.type === "text") console.log(`${ui.label("skill")} ${bold(skill.skill!)}`);
     session.messages.push(msg);
@@ -948,7 +1016,7 @@ async function chat(harness: Harness) {
     const render = renderer();
     process.stdout.write("\n");
     try {
-      await harness.run(session.messages, {
+      const runOpts = {
         project: session.project,
         model: modelRef,
         thinking: session.thinking,
@@ -957,13 +1025,20 @@ async function chat(harness: Harness) {
         sessionId: session.id,
         emit: speakReplies(harness, (e) => {
           render(e);
-          if (e.type === "message") store.save(session!);
+          if (e.type === "message" || e.type === "goal") store.save(session!);
         }),
-        approve: (call) => confirm(rl, call.name, call.input),
-      });
+        approve: (call: { name: string; input: Record<string, unknown> }) => confirm(rl, call.name, call.input),
+      };
+      if (session.goal && (goalText || resume)) await harness.runGoal(session.messages, session.goal, runOpts);
+      else await harness.run(session.messages, runOpts);
     } catch (e) {
       render({ type: "done", stopReason: "error" });
       console.log(red(`${ac?.signal.aborted ? "Stopped." : `Error: ${(e as Error).message}`}`));
+    }
+    if (session.goal?.status === "active") {
+      // The run ended without the goal closing (an error): keep it resumable.
+      session.goal.status = ac?.signal.aborted ? "stopped" : "blocked";
+      if (!ac?.signal.aborted) session.goal.blocker ??= "It stopped unexpectedly. Reply to let it carry on.";
     }
     // Pick up lasting facts for later chats once the reply is complete.
     if (ac && !ac.signal.aborted && !session.agent) await harness.learn(session.messages, { model: modelRef }).then((f) => f.length && console.log(mute(` remembered: ${f.join(" · ")}`)));

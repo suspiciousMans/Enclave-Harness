@@ -14,6 +14,7 @@ import {
   type BrowserSettings,
   type SharingState,
   type ShelfItem,
+  type Goal,
   type Project,
   type VoiceSettings,
   type VoiceStatus,
@@ -45,6 +46,7 @@ import { MemoryView } from "./Memory";
 import { ConnectorsView } from "./Connectors";
 import { UsageView } from "./Usage";
 import { ChangesView } from "./Changes";
+import { GoalCard } from "./Goal";
 import { Splitter } from "./Splitter";
 import { FileTree, FolderPicker } from "./Folders";
 import { notify, onQuickEntry } from "./desktop";
@@ -155,6 +157,9 @@ export default function App() {
   const [approvals, setApprovals] = useState<Record<string, "pending" | "allowed" | "denied">>({});
   const [alwaysAllow, setAlwaysAllow] = useState<Set<string>>(new Set());
   const [plan, setPlan] = useState<PlanStep[]>([]);
+  // Goal mode: the goal of the open chat, and whether the next message starts one.
+  const [goal, setGoal] = useState<Goal>();
+  const [goalNext, setGoalNext] = useState(false);
   const [trace, setTrace] = useState<{ id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[]>([]);
   const [tokens, setTokens] = useState<{ in: number; out: number; cost?: number }>({ in: 0, out: 0, cost: 0 });
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -352,6 +357,7 @@ export default function App() {
     const s = await api.session(id);
     setView("chat");
     setCurrent(s.id);
+    setGoal(s.goal);
     setMessages(s.messages);
     if (project && s.project !== project) setProject(s.project ?? "");
     refreshChanges(s.id);
@@ -378,6 +384,7 @@ export default function App() {
     if (busy) return;
     setView("chat");
     setCurrent(undefined);
+    setGoal(undefined);
     setMessages([]);
     setChanges([]);
     setArtifacts([]);
@@ -402,6 +409,11 @@ export default function App() {
     setView("chat");
     setBusy(true);
     setNotice("");
+    // Goal mode: "/goal <outcome>", or the Goal switch on. Anything else is a normal message (or a reply to a goal that stopped to ask).
+    const gm = text.match(/^\/goal\s+([\s\S]+)$/i);
+    const asGoal = !!gm || goalNext;
+    const goalText = (gm ? gm[1] : text).trim() + (asGoal && files.length ? `\n\nAttached files: ${files.join(", ")}` : "");
+    if (asGoal) setGoalNext(false);
     try {
       let id = current;
       if (id && editing) {
@@ -416,9 +428,10 @@ export default function App() {
         id = s.id;
         setCurrent(id);
       }
-      setMessages((m) => [...m, { role: "user", content: [...(files.length ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text }] }]);
+      setMessages((m) => [...m, { role: "user", content: [...(files.length && !asGoal ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text: asGoal ? `/goal ${goalText}` : text }] }]);
       lastReply.current = "";
-      await api.send(id, text, model, (e) => handleEvent(e), files, thinking);
+      if (asGoal) await api.sendGoal(id, goalText, model, (e) => handleEvent(e), thinking);
+      else await api.send(id, text, model, (e) => handleEvent(e), files, thinking);
       if (autoSpeak.get() && lastReply.current) speech.say(`auto-${id}-${Date.now()}`, lastReply.current).catch(() => {});
     } catch (e) {
       setNotice((e as Error).message);
@@ -537,6 +550,9 @@ export default function App() {
         break;
       case "plan":
         setPlan(e.steps);
+        break;
+      case "goal":
+        setGoal(e.goal);
         break;
       case "usage":
         setTokens((t) => {
@@ -826,6 +842,15 @@ export default function App() {
             )}
             <div className="composer-dock">
               {notice && <div className="notice">{notice}</div>}
+              {goal && current && (
+                <GoalCard
+                  goal={goal}
+                  busy={busy}
+                  waiting={Object.values(approvals).includes("pending")}
+                  onStop={() => api.stop(current)}
+                  onClear={() => api.clearGoal(current).then(() => setGoal(undefined), (e) => setNotice((e as Error).message))}
+                />
+              )}
               <Composer
                 info={info}
                 model={model}
@@ -834,6 +859,16 @@ export default function App() {
                 onSend={send}
                 extra={
                   <>
+                    <button
+                      type="button"
+                      className={`btn ghost goal-switch ${goalNext ? "on" : ""}`}
+                      aria-pressed={goalNext}
+                      disabled={busy}
+                      title="Goal mode: say what you want done and the assistant plans it, works through it on its own, checks its work, and asks before changing anything"
+                      onClick={() => setGoalNext((v) => !v)}
+                    >
+                      Goal
+                    </button>
                     <AgentPicker agents={agents} value={agentId} onChange={pickAgent} onManage={() => setView("agents")} />
                     <ThinkingPicker value={thinking} onChange={setThinking} />
                   </>
@@ -843,6 +878,7 @@ export default function App() {
                 clearDraft={() => setDraft("")}
                 editing={editing?.no}
                 cancelEdit={() => (setEditing(undefined), setDraft(""))}
+                placeholder={goalNext ? "Describe the outcome you want. It plans and works on its own." : goal && (goal.status === "blocked" || goal.status === "limit" || goal.status === "stopped") ? "Reply to let the goal carry on…" : undefined}
               />
               <div className="dock-foot mono">
                 <span>
@@ -1278,7 +1314,8 @@ const Entry = memo(
       const typed = shown.map((p) => p.text).join("\n");
       const skill =
         (m.content.find((p) => p.type === "text" && p.skill) as { skill?: string } | undefined)?.skill ??
-        skills.find((s) => typed === `/${s}` || typed.startsWith(`/${s} `));
+        skills.find((s) => typed === `/${s}` || typed.startsWith(`/${s} `)) ??
+        (/^\/goal\s/i.test(typed) ? "goal" : undefined);
       const rest = skill && typed.startsWith(`/${skill}`) ? typed.slice(skill.length + 1).trim() : typed;
       const files = m.content.flatMap((p) => (p.type === "text" && p.files ? p.files : []));
       return (
@@ -1335,7 +1372,7 @@ const Entry = memo(
                   </div>
                 ) : p.type === "tool_call" && p.name === "artifact" ? (
                   <ArtifactCard key={j} call={p} result={results[p.id]} />
-                ) : p.type === "tool_call" && p.name !== "update_plan" ? (
+                ) : p.type === "tool_call" && p.name !== "update_plan" && !p.name.startsWith("goal_") ? (
                   <ToolCall key={j} call={p} result={results[p.id]} approval={approvals[p.id]} decide={decide} />
                 ) : null,
               )}
@@ -1589,6 +1626,7 @@ function ToolCall(props: {
 }
 
 const COMMANDS: { cmd: string; desc: string }[] = [
+  { cmd: "/goal", desc: "set a goal: it plans and works on its own, then checks its work" },
   { cmd: "/create-skill", desc: "turn a workflow into a reusable skill" },
 ];
 
@@ -1604,6 +1642,7 @@ function Composer(props: {
   editing?: number;
   cancelEdit?: () => void;
   extra?: ReactNode;
+  placeholder?: string;
 }) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<{ name: string; path?: string; error?: string }[]>([]);
@@ -1777,7 +1816,7 @@ function Composer(props: {
         ref={ta}
         rows={1}
         value={text}
-        placeholder={`Message ${props.info.template.brand.productName}. Type / for skills.`}
+        placeholder={props.placeholder ?? `Message ${props.info.template.brand.productName}. Type / for skills.`}
         onChange={(e) => {
           setText(e.target.value);
           setMenuIdx(0);

@@ -40,6 +40,16 @@ const mock = http.createServer(async (req, res) => {
     send({ index: 0, delta: { tool_calls: [{ index: 0, id, type: "function", function: { name, arguments: JSON.stringify(args) } }] } });
     send({ index: 0, delta: {}, finish_reason: "tool_calls" });
   };
+  const sys = String(body.messages[0]?.content ?? "");
+  const say = (text) => (send({ index: 0, delta: { content: text } }), send({ index: 0, delta: {}, finish_reason: "stop" }), res.end("data: [DONE]\n\n"));
+  if (sys.includes("check whether an assistant")) return say('{"met":true}');
+  if (sys.includes("<goal_mode>")) {
+    if (tools === 0) call("g1", "goal_criteria", { criteria: ["a greeting was given"] });
+    else if (tools === 1) call("g2", "update_plan", { steps: [{ step: "Greet", status: "done" }] });
+    else if (tools === 2) call("g3", "goal_report", { status: "complete", summary: "Said hello." });
+    else return say("Finished.");
+    return res.end("data: [DONE]\n\n");
+  }
   if (tools === 0) call("c1", "read_file", { path: "input.txt" });
   else if (tools === 1) call("c2", "write_file", { path: "out/result.txt", content: "written by enclave" });
   else if (tools === 2) call("c3", "run_shell", { command: "echo hello-from-shell" });
@@ -73,6 +83,13 @@ const run = (args, opts = {}) =>
 {
   const r = await run(["--version"]);
   check("cli --version", r.code === 0 && /\d+\.\d+\.\d+/.test(r.out), r.out);
+}
+{
+  // Goal mode: plans, works, reports, passes its own check, and exits 0.
+  const gw = path.join(tmp, "goal-ws");
+  fs.mkdirSync(gw, { recursive: true });
+  const r = await run(["goal", "Say hello to the team", "--yes", "-t", tdir, "-w", gw]);
+  check("cli goal runs to done and checks itself", r.code === 0 && /DONE/.test(r.out) && r.out.includes("Said hello.") && r.out.includes("Every criterion checked"), r.out.slice(-600));
 }
 {
   // Document extraction must work inside the compiled single-file binary too.

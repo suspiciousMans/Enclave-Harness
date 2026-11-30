@@ -75,10 +75,20 @@ mcp:
 
 A skill is a markdown file of steps the assistant follows for a recurring task: `name.md`, or a folder with `SKILL.md` plus resource files. Frontmatter holds `name` and `description`; the description is what makes the assistant pick it.
 
-- Three sources, later ones win by name: the template's `skills/` (ships with a client build), your own skills folder (`enclave config path`/skills), and the workspace's `.enclave/skills/`.
+- Four sources, later ones win by name: the **starter library** (17 built-in skills in the default template, grouped by category: writing, data, code, planning), the template's own `skills/`, your own skills folder (`enclave config path`/skills), and the workspace's `.enclave/skills/`.
+- Built-in skills are read-only. **Edit a copy** (app) or `enclave skills copy <name> [new-name]` puts a copy in your own skills: with the same name it replaces the built-in one in your list, and deleting it restores the original.
 - Run one directly with `/skill-name details` in the TUI, the app or `enclave run`. Otherwise the assistant loads a matching skill itself.
 - Manage them in the app's Skills view or with `enclave skills [show|new|enable|disable|delete]`. The assistant can write new ones with `save_skill` (asks first), and the `create-skill` skill walks through it.
-- The default template ships `create-skill`, `draft-email`, `meeting-actions`, `review-document` and `summarize-documents`.
+- The starter library covers: `summarize-documents`, `write-report`, `draft-email`, `meeting-actions`, `analyze-spreadsheet`, `code-review`, `review-document`, `research-brief`, `project-plan`, `decision-memo`, `weekly-update`, `slide-outline`, `proofread-edit`, `translate-text`, `extract-to-table`, `explain-code` and `create-skill`.
+
+## Goal mode
+
+State an outcome and the assistant works toward it on its own: `/goal reconcile the March invoices against the bank export` in the app (or the **Goal** switch), the TUI and plain chat, or `enclave goal "<outcome>" [--rounds n] [--yes]` for a one-off run.
+
+- It sets what "done" means (2 to 5 checkable criteria), plans the steps, and works through them over several rounds without asking at each step. Progress comes from the plan; the app shows the goal above the composer, the TUI in its side panel.
+- Anything that changes things still asks first, exactly as in a normal chat; in goal mode, connector or MCP tools that send, delete, post, pay or move also always ask. Declining is fine: the assistant adapts or reports that it is blocked.
+- Before it calls the goal finished, its report is checked: open plan steps, files it says it wrote (the guard's claim check), then a short second opinion from the model against the criteria. If something is missing it goes back to work (at most twice).
+- It stops and asks when it is blocked or asks you a question; reply in the chat and it carries on. It also pauses after 12 rounds or 45 minutes (reply to continue). Esc or Stop ends the run; a reply resumes it, `/goal clear` drops it.
 
 ## Tools and approvals
 

@@ -4167,3 +4167,142 @@ select.input:disabled {
 .skill-detail > .card.form {
   margin-top: 18px;
 }
+
+/* Goal mode: the goal card docked above the composer */
+.goal-card {
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--ink);
+  border-radius: var(--r);
+  background: var(--surface);
+  padding: 10px 14px 12px;
+  margin-bottom: 8px;
+}
+.goal-card.blocked,
+.goal-card.limit {
+  border-left-color: var(--warn);
+}
+.goal-card.done {
+  border-left-color: var(--inside);
+}
+.goal-card.stopped {
+  border-left-color: var(--mute);
+}
+.goal-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-height: 24px;
+}
+.goal-head .spacer {
+  flex: 1;
+}
+.goal-meta {
+  color: var(--mute);
+}
+.goal-bar {
+  display: inline-flex;
+  gap: 2px;
+}
+.goal-bar i {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--ink);
+  background: transparent;
+}
+.goal-bar i.on {
+  background: var(--ink);
+}
+.goal-text {
+  margin: 8px 0 0;
+  font-size: 14.5px;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.goal-card.open .goal-text {
+  -webkit-line-clamp: 6;
+}
+.goal-now {
+  margin: 6px 0 0;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.goal-ask {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  background: var(--warn-bg);
+  border: 1px solid var(--warn);
+  border-radius: var(--r);
+}
+.goal-ask p {
+  margin: 4px 0 0;
+}
+.goal-ask.muted {
+  background: var(--tint);
+  border-color: var(--line);
+}
+.goal-result {
+  margin: 8px 0 0;
+  color: var(--mute);
+  max-height: 4.6em;
+  overflow-y: auto;
+}
+.goal-more {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.goal-criteria {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  font-size: 13.5px;
+}
+.goal-criteria li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 3px 0;
+}
+.goal-criteria li .sq {
+  border: 1px solid var(--ink);
+  background: transparent;
+}
+.goal-criteria li.met .sq {
+  background: var(--ink);
+}
+.goal-check {
+  margin: 8px 0 0;
+}
+.goal-check.bad {
+  color: var(--warn);
+}
+.goal-check.ok {
+  color: var(--inside);
+}
+.goal-switch {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 3px 9px;
+}
+.goal-switch.on {
+  background: var(--ink);
+  color: var(--on-ink);
+  border-color: var(--ink);
+}
+.goal-ask {
+  max-height: 7.5em;
+  overflow-y: auto;
+}
+@media (max-height: 700px) {
+  .goal-now {
+    display: none;
+  }
+  .goal-card.closed .goal-ask p:not(:first-of-type) {
+    display: none;
+  }
+}
