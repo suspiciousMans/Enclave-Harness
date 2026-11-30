@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { cleanSubagentSettings } from "./subagents.js";
 import path from "node:path";
 import YAML from "yaml";
 export { loadSkills, type Skill } from "./skills.js";
@@ -80,6 +81,8 @@ export interface HarnessTemplate {
   /** Folder the file and shell tools are confined to. Defaults to the current directory. */
   workspace?: string;
   maxTurns?: number;
+  /** Subagents: switch off, or set limits for this client. */
+  subagents?: import("./subagents.js").SubagentSettings;
   /** Where a client build looks for its updates (owner/repo on GitHub). */
   updates?: { repo?: string };
   /** Embedding model for search by meaning, e.g. { provider: ollama, model: nomic-embed-text }. Optional. */
@@ -156,6 +159,7 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     skills: raw.skills,
     workspace: raw.workspace,
     maxTurns: raw.maxTurns ?? 50,
+    subagents: raw.subagents ? cleanSubagentSettings(raw.subagents) : undefined,
     embeddings: raw.embeddings,
     sandbox: raw.sandbox,
     sandboxNetwork: raw.sandboxNetwork,

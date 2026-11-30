@@ -39,6 +39,10 @@ type ToolBlock = {
   decision?: string;
   started: number;
   ms?: number;
+  /** Set on a tool run inside a subagent: the id of the spawn_subagent call that owns it. */
+  sub?: string;
+  /** Set on a spawn_subagent call: how its subagent is doing. */
+  agent?: { kind?: string; label?: string; turns: number; queued?: boolean; status?: string };
 };
 type Block =
   | { kind: "user"; text: string; skill?: string; files?: string[] }
@@ -175,6 +179,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   let tick = 0;
   /** Ctrl+T: show every line of the model's reasoning instead of the folded view. */
   let showThinking = false;
+  let showSubs = false;
   let tokens = { in: 0, out: 0 };
   let menuIdx = 0;
   /** What a held write or edit would change, by call id, for the permit. */
@@ -289,7 +294,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   function blockLines(b: Block, w: number): string[] {
     // Running tools and live reasoning animate, so they are drawn fresh each frame.
     const running = (b.kind === "tool" && b.result === undefined) || (b.kind === "thinking" && !b.end);
-    const key = `${w}|${b.kind === "tool" ? `${b.result !== undefined}|${b.decision}|${b.isError}|${approval?.id === b.id}` : b.kind === "notice" ? `${b.lines.length}|${b.lines.join("").length}` : b.kind === "thinking" ? `${b.text.length}|${showThinking}` : (b as { text: string }).text.length}`;
+    const key = `${w}|${b.kind === "tool" ? `${b.result !== undefined}|${b.decision}|${b.isError}|${approval?.id === b.id}|${showSubs}|${b.agent?.turns}|${b.agent?.status}|${b.agent?.queued}|${b.sub ? `s${blocks.find((x) => x.kind === "tool" && x.id === b.sub && x.result !== undefined) ? "d" : ""}` : ""}` : b.kind === "notice" ? `${b.lines.length}|${b.lines.join("").length}` : b.kind === "thinking" ? `${b.text.length}|${showThinking}` : (b as { text: string }).text.length}`;
     if (!running) {
       const hit = cache.get(b);
       if (hit && hit.key === key) return hit.lines;
@@ -347,6 +352,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         return [`${ui.amber("↺ back on track")}  ${ui.mute(b.text)}`];
       case "tool": {
         if ((b.name === "update_plan" || b.name.startsWith("goal_")) && !b.isError) return [];
+        // A subagent: one header with its state; what it runs shows beneath while it works (ctrl+o keeps it open).
+        if (b.name === "spawn_subagent") return subagentLines(b, w);
         const done = b.result !== undefined;
         const held = approval?.id === b.id;
         const sq = held ? ui.amber("■") : !done ? ui.amber(SPIN[tick % SPIN.length]) : b.isError ? ui.red("■") : ui.ink("■");
@@ -357,8 +364,11 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         const right = tag + stamp;
         const arg = ui.toolArg(b.input);
         const leftW = w - visibleLen(right) - 2;
-        const l = [fit(`${sq} ${ui.bold(b.name)}  ${ui.mute(arg)}`, leftW) + "  " + right];
-        if (done) {
+        // Inside a subagent: indented, under its header, and hidden once it is done unless ctrl+o is on.
+        const inSub = b.sub ? blocks.find((x): x is ToolBlock => x.kind === "tool" && x.id === b.sub) : undefined;
+        if (b.sub && !held && inSub && inSub.result !== undefined && !showSubs) return [];
+        const l = [(b.sub ? ui.mute("  ┊ ") : "") + fit(`${sq} ${ui.bold(b.name)}  ${ui.mute(arg)}`, leftW - (b.sub ? 4 : 0)) + "  " + right];
+        if (done && !b.sub) {
           const meta = b.ms !== undefined ? `${b.ms}ms` : "";
           l.push(`${ui.mute("└")} ${b.isError ? ui.red(ui.short(b.result!, w - 12)) : ui.mute(ui.short(b.result!, w - 10 - meta.length))}  ${ui.mute(meta)}`);
         }
@@ -400,6 +410,35 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       case "error":
         return wrap(b.text, w).map((x) => ui.red(x));
     }
+  }
+
+  /** The header of a subagent: type, label, state, and how far along it is. */
+  function subagentLines(b: ToolBlock, w: number): string[] {
+    const a = b.agent;
+    const kind = a?.kind ?? String(b.input.type ?? "");
+    const label = a?.label ?? String(b.input.label ?? "") ?? "";
+    const done = b.result !== undefined;
+    const status = a?.status ?? (done ? (b.isError ? "error" : /was stopped/.test(b.result!) ? "stopped" : /hit its limit/.test(b.result!) ? "limit" : "done") : undefined);
+    const sq = !done ? ui.amber(SPIN[tick % SPIN.length]) : status === "done" ? ui.ink("■") : status === "stopped" ? ui.amber("■") : ui.red("■");
+    const stamp = !done ? (a?.queued ? ui.mute("QUEUED") : ui.amber(`WORKING${a?.turns ? ` · ${a.turns} turn${a.turns === 1 ? "" : "s"}` : ""}`)) : status === "done" ? ui.mute("DONE") : status === "stopped" ? ui.amber("STOPPED") : status === "limit" ? ui.amber("LIMIT") : ui.red("ERROR");
+    const left = `${sq} ${ui.label("subagent")} ${ui.bold(kind)}${label && label !== kind ? "  " + ui.mute(label) : ""}`;
+    const l = [fit(left, Math.max(10, w - visibleLen(stamp) - 2)) + "  " + stamp];
+    const task = String(b.input.task ?? "").replace(/\s+/g, " ").trim();
+    if (task) l.push(`${ui.mute("└")} ${ui.mute(ui.short(task, w - 6))}`);
+    const inner = blocks.filter((x): x is ToolBlock => x.kind === "tool" && x.sub === b.id).length;
+    if (done) {
+      const reportAt = b.result!.indexOf("\n\n");
+      const head = reportAt > 0 ? b.result!.slice(0, reportAt) : "";
+      if (inner && !showSubs) l.push(ui.mute(`  ${inner} tool call${inner === 1 ? "" : "s"} inside · ctrl+o shows them`));
+      if (head && status !== "done") l.push(ui.mute("  " + ui.short(head, w - 4)));
+    }
+    return l;
+  }
+
+  /** Stops the most recently started subagent that is still running; the run it belongs to carries on. */
+  function stopSubagent() {
+    const open = blocks.filter((b): b is ToolBlock => b.kind === "tool" && b.name === "spawn_subagent" && b.result === undefined);
+    for (const b of open.reverse()) if (harness.stopSubagent(b.id)) return;
   }
 
   const table = ui.table;
@@ -551,7 +590,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         : ui.amber(`${SPIN[tick % SPIN.length]} WORKING`)
       : ui.mute("■ READY");
     const tok = ui.mute(`${ui.fmtTokens(tokens.in)} in · ${ui.fmtTokens(tokens.out)} out`);
-    const keys = ui.mute(approval ? "y allow · a always · n decline" : running ? "esc stop · ctrl+c quit" : "↵ send · ctrl+j new line · pgup/pgdn scroll · ctrl+c quit");
+    const keys = ui.mute(approval ? "y allow · a always · n decline" : running ? (blocks.some((b) => b.kind === "tool" && b.name === "spawn_subagent" && b.result === undefined) ? "esc stop · ctrl+x stop subagent · ctrl+c quit" : "esc stop · ctrl+c quit") : "↵ send · ctrl+j new line · pgup/pgdn scroll · ctrl+c quit");
     const left = ` ${state}  ${tok}`;
     const gap = cols - visibleLen(left) - visibleLen(keys) - 1;
     return gap > 0 ? left + " ".repeat(gap) + keys : fit(left, cols);
@@ -734,7 +773,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
           ...COMMANDS.map(([c, d]) => `${ui.pad(ui.bold(c), 12)} ${ui.mute(d)}`),
           `${ui.pad(ui.bold("/<skill>"), 12)} ${ui.mute("run a skill, e.g. /meeting-actions notes/ops.md")}`,
           "",
-          ui.mute("enter send · ctrl+j newline · ↑↓ history · pgup/pgdn scroll · tab complete · ctrl+t reasoning · esc stop · ctrl+c quit"),
+          ui.mute("enter send · ctrl+j newline · ↑↓ history · pgup/pgdn scroll · tab complete · ctrl+t reasoning · ctrl+o subagent detail · ctrl+x stop a subagent · esc stop · ctrl+c quit"),
         ]);
         return true;
       case "skills":
@@ -985,10 +1024,15 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
           blocks.push({ kind: "guard", text: e.text });
           break;
         }
+        case "subagent": {
+          const t = blocks.find((b): b is ToolBlock => b.kind === "tool" && b.id === e.id);
+          if (t) t.agent = { ...(t.agent ?? { turns: 0 }), ...(e.kind ? { kind: e.kind } : {}), ...(e.label ? { label: e.label } : {}), ...(e.turns !== undefined ? { turns: e.turns } : {}), ...(e.queued !== undefined ? { queued: e.queued } : {}), ...(e.status ? { status: e.status } : {}) };
+          break;
+        }
         case "tool_call":
           if (current?.kind === "thinking") (current as { end?: number }).end = Date.now();
           current = undefined;
-          blocks.push({ kind: "tool", id: e.id, name: e.name, input: e.input, started: Date.now() });
+          blocks.push({ kind: "tool", id: e.id, name: e.name, input: e.input, started: Date.now(), ...(e.sub ? { sub: e.sub } : {}) });
           activity.push({ name: e.name, at: new Date().toTimeString().slice(0, 8) });
           break;
         case "tool_result": {
@@ -1177,6 +1221,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     }
     if (key?.ctrl && name === "l") return (prev = []), draw();
     if (key?.ctrl && name === "t") return (showThinking = !showThinking), (prev = []), draw();
+    if (key?.ctrl && name === "o") return (showSubs = !showSubs), (prev = []), draw();
+    if (key?.ctrl && name === "x") return stopSubagent(), draw();
     if (str && !key?.ctrl && !key?.meta && str >= " ") {
       insert(str.replace(/\r\n?/g, "\n"));
       return draw();

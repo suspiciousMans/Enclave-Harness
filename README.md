@@ -81,6 +81,15 @@ A skill is a markdown file of steps the assistant follows for a recurring task: 
 - Manage them in the app's Skills view or with `enclave skills [show|new|enable|disable|delete]`. The assistant can write new ones with `save_skill` (asks first), and the `create-skill` skill walks through it.
 - The starter library covers: `summarize-documents`, `write-report`, `draft-email`, `meeting-actions`, `analyze-spreadsheet`, `code-review`, `review-document`, `research-brief`, `project-plan`, `decision-memo`, `weekly-update`, `slide-outline`, `proofread-edit`, `translate-text`, `extract-to-table`, `explain-code` and `create-skill`.
 
+## Subagents
+
+The assistant decides by itself when to start a **subagent**: a helper with its own fresh context that works on one self-contained task and returns a short report. Broad searches and long reads stay out of the main chat, and independent parts of a job run side by side. The system prompt and the `spawn_subagent` tool description tell it when that pays off (wide searches, independent parts, a second look at finished work) and when not to (one or two tool calls, dependent steps, anything needing the conversation).
+
+- Types: `explore`, `research` and `review` are read-only; `general` has the caller's tools. Saved agents work too, as `agent:<id>`.
+- Never more than the caller: a subagent gets at most the caller's tools and permission levels, runs under the guard, and every `ask` tool still asks you (the permit shows inside the subagent's card).
+- Limits (Settings, `subagents` in the config or a template's `harness.yaml`): `maxParallel` 3, `maxPerRun` 8, `maxDepth` 1 (no subagents of their own), per subagent `maxTurns` 20, `maxMinutes` 10, `maxCostUsd` 1, and `maxTotalCostUsd` 5 per request. `enabled: false` switches it off; a policy can deny the `spawn_subagent` tool.
+- App: each subagent is a collapsible card with its brief, activity and report, and its own **Stop**. Terminal UI: a header per subagent, `ctrl+o` for detail, `ctrl+x` to stop one.
+
 ## Goal mode
 
 State an outcome and the assistant works toward it on its own: `/goal reconcile the March invoices against the bank export` in the app (or the **Goal** switch), the TUI and plain chat, or `enclave goal "<outcome>" [--rounds n] [--yes]` for a one-off run.

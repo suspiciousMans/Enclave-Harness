@@ -323,6 +323,7 @@ async function main() {
     connectors: cfg.connectors,
     browser: cfg.browser,
     guard: cfg.guard,
+    subagents: cfg.subagents,
     memoryAuto: cfg.memoryAuto,
     routing: cfg.routing,
   });
@@ -625,6 +626,7 @@ function renderer() {
     }
     if (all) flushTable();
   };
+  const subLabels = new Map<string, string>();
   return (e: AgentEvent) => {
     switch (e.type) {
       case "turn_start":
@@ -651,6 +653,13 @@ function renderer() {
         lineBuf += e.text;
         if (lineBuf.includes("\n")) flushText();
         break;
+      case "subagent":
+        stopSpin();
+        if (lineBuf) flushText(true);
+        if (e.phase === "start") subLabels.set(e.id, e.label ?? e.kind ?? e.id);
+        if (e.phase === "start") process.stdout.write(`\n${ui.amber("◆")} ${ui.label("subagent")} ${ui.bold(e.kind ?? "")}  ${mute(e.label ?? "")}${e.queued ? mute("  (waiting for a free slot)") : ""}\n`);
+        else if (e.phase === "end") process.stdout.write(`${ui.amber("◆")} ${ui.label("subagent")} ${mute(`${subLabels.get(e.id) ?? e.id} ${e.status}${e.turns ? ` after ${e.turns} turn${e.turns === 1 ? "" : "s"}` : ""}`)}\n`);
+        break;
       case "tool_call":
         stopSpin();
         if (lineBuf) flushText(true);
@@ -658,13 +667,17 @@ function renderer() {
         tools++;
         calls.set(e.id, Date.now());
         // The plan renders as its own checklist; the call itself is noise.
-        if (e.name !== "update_plan" && !e.name.startsWith("goal_")) process.stdout.write(`\n${ui.toolLine(e.name, e.input)}\n`);
+        if (e.name !== "update_plan" && !e.name.startsWith("goal_") && e.name !== "spawn_subagent") process.stdout.write(`\n${e.sub ? mute("  ┊ ") : ""}${ui.toolLine(e.name, e.input)}\n`);
         break;
       case "approval_required":
         stopSpin();
         break;
       case "tool_result": {
         if ((e.name === "update_plan" || e.name.startsWith("goal_")) && !e.isError) break;
+        if (e.name === "spawn_subagent") {
+          afterTool = true;
+          break;
+        }
         const t = calls.get(e.id);
         const declined = e.content === "The user declined this action.";
         process.stdout.write(`${ui.toolResult(e.content, e.isError && !declined, declined ? "declined" : undefined, t ? Date.now() - t : undefined)}\n`);
