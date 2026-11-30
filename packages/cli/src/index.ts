@@ -16,6 +16,7 @@ import {
   readConfig,
   createSkill,
   copySkill,
+  newGoal,
   starterSkillsDir,
   deleteSkill,
   scaffoldTemplate,
@@ -84,6 +85,7 @@ import { runTui } from "./tui.js";
 import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
 import { gitLines, GIT_HELP } from "./git-cli.js";
+import { goalLines, goalStatusLine } from "./goal-cli.js";
 import { routingLines, usageLines } from "./usage-cli.js";
 import { mcpConnectorsCommand, CONNECTOR_HELP } from "./connectors-cli.js";
 import { memoryLines } from "./memory-cli.js";
@@ -132,6 +134,7 @@ const HELP = `${bold("enclave")} ${dim(VERSION)}  agent harness for local models
 ${ui.label("usage")}
   enclave [chat]                      Interactive chat (default)
   enclave run "<prompt>"              Run one task and exit (/skill-name works here too)
+  enclave goal "<outcome>"            Goal mode: plan, work step by step on its own, check itself, stop to ask · --rounds <n>
               [--attach a.pdf,b.docx]  Attach files to the task
   enclave workspace [folder]          Show or set the folder the assistant works in
   enclave skills                      List skills (template, yours, workspace)
@@ -367,6 +370,12 @@ async function main() {
       await runOnce(harness, prompt);
       return;
     }
+    if (cmd === "goal") {
+      const text = positional.slice(1).join(" ") || (await readStdin());
+      if (!text) throw new Error('usage: enclave goal "<what you want done>" [--rounds n] [--yes]');
+      await runGoalOnce(harness, text);
+      return;
+    }
     if (cmd === "skills") return skillsCommand(harness);
     if (cmd === "connectors") return await connectorsCommand(harness);
     if (cmd === "git") {
@@ -536,6 +545,7 @@ function renderer() {
   /** Print complete lines (or everything, at the end of a turn) with light markdown styling. */
   let tableBuf: string[] = [];
   let afterTool = false;
+  let lastRound = 0;
   let inCode = false;
   const isRow = (l: string) => /^\s*\|.*\|\s*$/.test(l);
   const flushTable = () => {
@@ -613,6 +623,14 @@ function renderer() {
       case "plan":
         process.stdout.write(`\n${ui.planBlock(e.steps)}\n`);
         break;
+      case "goal":
+        stopSpin();
+        if (lineBuf) flushText(true);
+        // A line when a round starts and one when the goal ends; plan changes already show as the checklist.
+        if (e.goal.status === "active" && e.goal.round !== lastRound) process.stdout.write(`\n${ui.rule(`goal · ${goalStatusLine(e.goal)}`)}\n`);
+        if (e.goal.status !== "active") process.stdout.write(`\n${goalLines(e.goal).join("\n")}\n`);
+        lastRound = e.goal.round;
+        break;
       case "usage":
         inTok += e.inputTokens ?? 0;
         outTok += e.outputTokens ?? 0;
@@ -675,6 +693,35 @@ async function runOnce(harness: Harness, prompt: string) {
   } finally {
     rl?.close();
   }
+}
+
+/**
+ * `enclave goal "<text>"`: goal mode in one command. Plans, works through the steps on its own, checks its work,
+ * and stops to ask for approval before anything that changes files or runs commands (unless --yes).
+ * Exits non-zero unless the goal was completed.
+ */
+async function runGoalOnce(harness: Harness, text: string) {
+  const goal = newGoal(text, { maxRounds: Number(str("rounds")) || undefined });
+  const messages: Message[] = [harness.goalMessage(goal)];
+  const rl = flags.yes ? undefined : readline.createInterface({ input: process.stdin, output: process.stdout });
+  console.log(`${ui.label("goal")}\n ${bold(text)}\n${mute(flags.yes ? " Working on its own; --yes approves every action." : " Working on its own. You will be asked before anything is changed.")}`);
+  try {
+    await harness.runGoal(messages, goal, {
+      project: projectFlag(harness),
+      model: str("model") ?? (harness.routingOn ? "auto" : undefined),
+      agent: agentFlag(harness),
+      thinking: thinkFlag(),
+      emit: speakReplies(harness, renderer()),
+      approve: async (call) => {
+        if (flags.yes) return true;
+        if (!process.stdin.isTTY) return false;
+        return confirm(rl!, call.name, call.input);
+      },
+    });
+  } finally {
+    rl?.close();
+  }
+  if (goal.status !== "done") process.exitCode = 1;
 }
 
 /** With --speak, reads each finished reply aloud (and waits for it before the next prompt). */

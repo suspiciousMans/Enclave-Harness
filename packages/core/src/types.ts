@@ -75,6 +75,8 @@ export type AgentEvent =
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
   | { type: "message"; message: Message }
   | { type: "artifact"; artifact: ArtifactSummary }
+  /** Goal mode: the goal changed (plan, round, status). */
+  | { type: "goal"; goal: import("./goals.js").Goal }
   | { type: "plan"; steps: { step: string; status: "pending" | "in_progress" | "done" }[] }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: StopReason }

@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
-import { isThinkingLevel, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore, writeConfig } from "@enclave/core";
+import { goalNow, goalProgress, isThinkingLevel, newGoal, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore, writeConfig } from "@enclave/core";
+import { goalLines, goalStatusLine } from "./goal-cli.js";
 import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 import { memoryLines } from "./memory-cli.js";
@@ -119,6 +120,7 @@ const COMMANDS: [string, string][] = [
   ["/model", "switch model: /model <provider/model>"],
   ["/models", "list models"],
   ["/tools", "tools and approval policy"],
+  ["/goal", "goal mode: /goal <outcome> · /goal (status) · /goal clear"],
   ["/git", "changes · diff [file] · commit [msg] · review · branch <n> · undo"],
   ["/usage", "tokens and cost by model · days"],
   ["/routing", "smart routing · on|off|small <m>|large <m>"],
@@ -449,6 +451,17 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     if (harness.policy) {
       section("managed", ui.blue("■"));
       for (const x of wrap(harness.policy.message ?? "Set by your IT team.", w - 3)) l.push(` ${ui.mute(x)}`);
+    }
+    const g = session.goal;
+    if (g) {
+      section("goal", ui.mute(`${goalProgress(g)}%`));
+      for (const x of wrap(g.text, w - 3).slice(0, 3)) l.push(` ${ui.bold(x)}`);
+      l.push(` ${goalStatusLine(g, true)}`);
+      const now = g.status === "active" ? goalNow(g) : undefined;
+      if (now) for (const x of wrap(now, w - 7).slice(0, 2)) l.push(` ${ui.mute("now")} ${x}`);
+      const failed = g.checks.length > 0 && !g.checks[g.checks.length - 1].ok;
+      for (const c of g.criteria.slice(0, 4)) l.push(fit(` ${g.status === "done" ? ui.ink("■") : failed ? ui.amber("□") : ui.mute("□")} ${c}`, w));
+      if (g.blocker && g.status !== "done") for (const x of wrap(g.blocker, w - 3).slice(0, 4)) l.push(` ${ui.amber(x)}`);
     }
     section("plan");
     if (!plan.length) l.push(` ${ui.mute("No plan yet")}`);
@@ -808,7 +821,25 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       const s = harness.template.brand.suggestions?.[Number(text) - 1];
       if (s) text = s;
     }
-    if (text.startsWith("/") && !harness.userMessage(text).content.some((p) => p.type === "text" && p.hidden)) {
+    // /goal <outcome> starts goal mode; /goal shows it; /goal clear drops it.
+    let isGoal = false;
+    const gm = text.match(/^\/goal(?:\s+([\s\S]*))?$/i);
+    if (gm) {
+      const arg = (gm[1] ?? "").trim();
+      if (!arg) {
+        notice("Goal", session.goal ? goalLines(session.goal, 70) : [ui.mute("No goal set. Try: /goal reconcile the March invoices against the bank export and list what does not match")]);
+        return draw();
+      }
+      if (arg === "clear") {
+        delete session.goal;
+        store.save(session);
+        notice("Goal", [ui.mute("Cleared. This chat is back to normal.")]);
+        return draw();
+      }
+      text = arg;
+      isGoal = true;
+    }
+    if (!isGoal && text.startsWith("/") && !harness.userMessage(text).content.some((p) => p.type === "text" && p.hidden)) {
       if (!command(text)) notice("Command", [ui.red(`Unknown command ${text.split(" ")[0]}. Try /help`)]);
       return draw();
     }
@@ -825,7 +856,11 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     }
     if (!text) text = pendingFiles.length === 1 ? "Summarize this file." : "Summarize these files.";
     if (!session.messages.length) session.title = titleFrom(text);
-    const msg = harness.userMessage(text, pendingFiles);
+    // A goal that stopped to ask (or ran out of rounds, or was stopped) carries on with the person's reply.
+    const resume = !isGoal && !!session.goal && (session.goal.status === "blocked" || session.goal.status === "limit" || session.goal.status === "stopped");
+    if (isGoal) session.goal = newGoal(text);
+    else if (resume) session.goal!.maxRounds = session.goal!.round + 12;
+    const msg = isGoal ? harness.goalMessage(session.goal!) : harness.userMessage(text, pendingFiles);
     pendingFiles = [];
     blocksFromMessage(msg);
     session.messages.push(msg);
@@ -876,6 +911,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         case "plan":
           plan = e.steps;
           break;
+        case "goal":
+          break;
         case "notice":
           notice("Note", [e.text]);
           break;
@@ -903,7 +940,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       draw();
     };
     try {
-      await harness.run(session.messages, {
+      const runOpts = {
         project: session.project,
         model: modelRef,
         thinking: session.thinking,
@@ -911,7 +948,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         signal: running.signal,
         sessionId: session.id,
         emit: onEvent,
-        approve: (call) => {
+        approve: (call: { id: string; name: string; input: Record<string, unknown> }) => {
           if (alwaysAllow.has(call.name)) return Promise.resolve(true);
           return new Promise<boolean>((resolve) => {
             approval = {
@@ -932,12 +969,19 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
             draw();
           });
         },
-      });
+      };
+      if (session.goal && (isGoal || resume)) await harness.runGoal(session.messages, session.goal, runOpts);
+      else await harness.run(session.messages, runOpts);
     } catch (e) {
       blocks.push({ kind: "error", text: running?.signal.aborted ? "Stopped." : `Error: ${(e as Error).message}` });
     } finally {
       clearInterval(timer);
       const stopped = running?.signal.aborted;
+      if (session.goal?.status === "active") {
+        // The run ended without the goal closing (an error): keep it resumable instead of "working" forever.
+        session.goal.status = stopped ? "stopped" : "blocked";
+        if (!stopped) session.goal.blocker ??= "It stopped unexpectedly. Reply to let it carry on.";
+      }
       running = undefined;
       approval = undefined;
       store.save(session);

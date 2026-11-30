@@ -23,6 +23,7 @@ export * from "./scheduler.js";
 export * from "./connectors/index.js";
 export * from "./voice.js";
 export * from "./projects.js";
+export * from "./goals.js";
 export * from "./sharing.js";
 export * from "./analysis.js";
 export * from "./browser.js";

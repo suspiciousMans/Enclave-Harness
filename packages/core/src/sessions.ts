@@ -19,6 +19,8 @@ export interface Session {
   agent?: string;
   /** The project this chat belongs to, if any. */
   project?: string;
+  /** Goal mode: the goal this chat is working toward, if one was set. */
+  goal?: import("./goals.js").Goal;
   /** Where the chat came from when not typed, e.g. "schedule:<task id>". */
   source?: string;
 }

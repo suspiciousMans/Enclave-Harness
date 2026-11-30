@@ -11,6 +11,7 @@ import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
 import { ProjectStore, projectTool } from "./projects.js";
+import { continueText, goalMessage, goalPrompt, goalToolPolicy, goalTools, hiddenTurn, type Goal, type GoalStatus } from "./goals.js";
 import { BrowserController, browserTools, findBrowser, type BrowserSettings } from "./browser.js";
 import { describeTables, loadTables, runAnalysis, type Table } from "./analysis.js";
 import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
@@ -755,6 +756,12 @@ export class Harness {
       const ceiling = opts.ceiling;
       tools = new Map([...tools].filter(([k]) => ceiling.has(k) || k === "agent_knowledge" || k === "call_agent").map(([k, t]) => [k, { ...t, policy: stricterPolicy(t.policy, ceiling.get(k)) }]));
     }
+    if (opts.goal) {
+      // Goal mode: the goal's own tools, and anything that acts on the outside world asks first.
+      tools = new Map([...tools].map(([k, t]) => [k, { ...t, policy: goalToolPolicy(k, t.policy) }]));
+      for (const t of goalTools(opts.goal, () => opts.emit({ type: "goal", goal: structuredClone(opts.goal!) }))) tools.set(t.spec.name, { ...t, policy: "allow" });
+      if (!tools.has("update_plan") && this.tools.has("update_plan")) tools.set("update_plan", { ...this.tools.get("update_plan")!, policy: "allow" });
+    }
     const specs = [...tools.values()].filter((t) => t.policy !== "deny").map((t) => t.spec);
     const guard = new Guard(this.workspace, specs, this.guardSettings);
     let nudges = 0;
@@ -769,7 +776,7 @@ export class Harness {
       messages.push(m);
       opts.emit({ type: "message", message: m });
     };
-    const system = this.systemPrompt(project, { agent, memory, callable, hasSkills: tools.has("load_skill") });
+    const system = this.systemPrompt(project, { agent, memory, callable, hasSkills: tools.has("load_skill") }) + (opts.goal ? goalPrompt(opts.goal) : "");
 
     const maxTurns = Math.min(this.template.maxTurns ?? 50, agent?.limits?.maxTurns ?? Infinity);
     const deadline = agent?.limits?.maxMinutes ? Date.now() + agent.limits.maxMinutes * 60_000 : Infinity;
@@ -971,6 +978,139 @@ export class Harness {
     return "max_tokens";
   }
 
+  /** Start a goal: the user turn that carries it. */
+  goalMessage(goal: Goal): Message {
+    return goalMessage(goal);
+  }
+
+  /**
+   * Goal mode driver. Calls the agent loop once per round until the assistant reports the goal complete (after a
+   * check of its work), reports it is blocked, goes quiet (it is probably asking something), or runs out of
+   * rounds or time. Approvals, the guard and the audit log apply in every round as usual. `messages` is the chat
+   * so far, ending with the goal message (or the person's reply when a blocked goal resumes).
+   */
+  async runGoal(messages: Message[], goal: Goal, opts: Omit<RunOptions, "goal">): Promise<Goal> {
+    const out = opts.emit;
+    const touch = () => {
+      goal.updatedAt = new Date().toISOString();
+      out({ type: "goal", goal: structuredClone(goal) });
+    };
+    // One "done" for the whole goal, not one per round.
+    const emit = (e: AgentEvent) => {
+      if (e.type === "done") return;
+      if (e.type === "plan") goal.steps = e.steps;
+      out(e);
+      if (e.type === "plan") touch();
+    };
+    const push = (m: Message) => {
+      messages.push(m);
+      out({ type: "message", message: m });
+    };
+    goal.status = "active";
+    goal.blocker = undefined;
+    goal.endedAt = undefined;
+    goal.report = undefined;
+    const started = Date.now();
+    let quiet = 0;
+    let rejected = 0;
+    touch();
+    while ((goal.status as GoalStatus) === "active") {
+      if (goal.round >= goal.maxRounds || Date.now() - started > goal.maxMinutes * 60_000) {
+        goal.status = "limit";
+        goal.blocker = goal.round >= goal.maxRounds ? `Stopped after ${goal.round} rounds. Reply to let it carry on.` : `Stopped after ${goal.maxMinutes} minutes. Reply to let it carry on.`;
+        break;
+      }
+      goal.round++;
+      touch();
+      const before = messages.length;
+      try {
+        await this.run(messages, { ...opts, emit, goal });
+      } catch (e) {
+        if (opts.signal?.aborted) goal.status = "stopped";
+        else {
+          goal.status = "blocked";
+          goal.blocker = (e as Error).message;
+          out({ type: "error", error: goal.blocker });
+        }
+        break;
+      }
+      if (opts.signal?.aborted) {
+        goal.status = "stopped";
+        break;
+      }
+      const report = goal.report as Goal["report"];
+      goal.report = undefined;
+      if (report?.status === "blocked") {
+        goal.status = "blocked";
+        goal.blocker = report.summary || "It needs something from you.";
+        break;
+      }
+      if (report) {
+        const check = await this.checkGoal(goal, messages, report.summary, opts.signal);
+        goal.checks.push(check);
+        if (check.ok || rejected >= 2) {
+          goal.status = "done";
+          goal.summary = report.summary;
+          if (!check.ok) goal.checks.push({ at: new Date().toISOString(), ok: false, text: "Closed with open issues after two checks." });
+          break;
+        }
+        rejected++;
+        out({ type: "notice", text: `Goal check: not finished yet. ${check.text}` });
+        push(hiddenTurn(`[goal check] Your report was checked and the goal is not finished yet: ${check.text}\nFix this, then call goal_report again.`));
+        touch();
+        continue;
+      }
+      // The assistant stopped without reporting. Did it do anything this round, or is it waiting on the person?
+      const worked = messages.slice(before).some((m) => m.content.some((p) => p.type === "tool_call" && p.name !== "update_plan" && !p.name.startsWith("goal_")));
+      quiet = worked ? 0 : quiet + 1;
+      if (quiet >= 2) {
+        const last = [...messages].reverse().find((m) => m.role === "assistant");
+        goal.status = "blocked";
+        goal.blocker = last?.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").trim().slice(0, 600) || "It stopped without finishing.";
+        break;
+      }
+      push(hiddenTurn(continueText(goal)));
+    }
+    goal.endedAt = (goal.status as GoalStatus) === "active" ? undefined : new Date().toISOString();
+    touch();
+    out({ type: "done", stopReason: "end_turn" });
+    return goal;
+  }
+
+  /**
+   * Check a "complete" report before believing it. Cheap, mostly mechanical: open plan steps, files the summary
+   * says it wrote (the guard's claim check), then one short model call comparing the summary to the criteria.
+   * A failed model call never blocks a goal; the mechanical checks still apply.
+   */
+  async checkGoal(goal: Goal, messages: Message[], summary: string, signal?: AbortSignal): Promise<{ at: string; ok: boolean; text: string }> {
+    const at = new Date().toISOString();
+    const fail = (text: string) => ({ at, ok: false, text });
+    if (!summary.trim()) return fail("The report has no summary. Say what was done and where the results are.");
+    const open = goal.steps.filter((s) => s.status !== "done");
+    if (open.length) return fail(`These plan steps are not done: ${open.map((s) => s.step).join("; ")}. Finish them, or update the plan if they are no longer needed.`);
+    const claim = new Guard(this.workspace, [], this.guardSettings).checkAnswer(summary);
+    if (claim) return fail(claim.hint);
+    if (!goal.criteria.length) return { at, ok: true, text: "No criteria were set; plan and files checked." };
+    try {
+      const text = (m: Message) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : p.type === "tool_call" ? `[called ${p.name} ${JSON.stringify(p.input).slice(0, 160)}]` : p.type === "tool_result" ? `[result ${p.content.slice(0, 200)}]` : "")).join(" ").trim();
+      const recent = messages.slice(-14).map((m) => `${m.role === "user" ? "Tool/user" : "Assistant"}: ${text(m)}`).join("\n").slice(-6000);
+      const raw = await this.complete(
+        "You check whether an assistant really finished a task. Be strict but fair: judge only from the evidence shown. Reply with JSON only.",
+        `Goal: ${goal.text}\n\nCriteria:\n${goal.criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}\n\nThe assistant's closing summary:\n${summary}\n\nRecent activity:\n${recent}\n\nIs every criterion met, according to the activity and not just the summary's claims? Reply {"met":true} or {"met":false,"missing":["what is not shown to be done", ...]}.`,
+        { quality: true, maxTokens: 400, signal },
+      );
+      const m = raw.match(/\{[\s\S]*\}/);
+      const v = m ? (JSON.parse(m[0]) as { met?: unknown; missing?: unknown }) : undefined;
+      if (v && v.met === false) {
+        const missing = (Array.isArray(v.missing) ? v.missing : []).map(String).filter(Boolean);
+        return fail(missing.length ? `Not shown to be done: ${missing.join("; ")}.` : "Some criteria are not shown to be met.");
+      }
+    } catch {
+      /* the checker is a second opinion, never a gate */
+    }
+    return { at, ok: true, text: "Every criterion checked." };
+  }
+
   /** Images go to the model as data, read fresh from the workspace; a model without vision gets a note instead. */
   private withImages(messages: Message[], mc: ModelConfig): Message[] {
     if (!messages.some((m) => m.content.some((p) => p.type === "image"))) return messages;
@@ -1019,6 +1159,8 @@ export interface RunOptions {
   thinking?: ThinkingLevel;
   /** A custom agent to run as. */
   agent?: string;
+  /** Goal mode: this run is one round of working toward the goal. */
+  goal?: Goal;
   /** How deep in a chain of agents calling agents this run is (max 3). */
   depth?: number;
   /** Tools and policies of the agent that called this one: a ceiling it cannot rise above. */

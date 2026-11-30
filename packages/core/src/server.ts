@@ -12,6 +12,7 @@ import { confine } from "./tools/builtin.js";
 import { listFolders, listTree } from "./folders.js";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
+import { newGoal } from "./goals.js";
 import { copySkill, createSkill, deleteSkill, starterSkillsDir } from "./skills.js";
 import { listTemplates, loadTemplate, type McpServerConfig } from "./template.js";
 import { GitError, gitBranch, gitCommit, gitDiff, gitDiscard, gitInit, gitState, gitSwitch, gitUndoCommit } from "./git.js";
@@ -1016,13 +1017,23 @@ export async function startServer(opts: ServerOptions) {
           running.get(s.id)?.abort();
           return send(res, 200, { ok: true });
         }
-        if (c === "messages" && req.method === "POST") {
-          const { text, model, files, thinking } = await body(req);
+        if ((c === "messages" || c === "goal") && req.method === "POST") {
+          const { text, model, files, thinking, maxRounds } = await body(req);
           if (running.has(s.id)) return send(res, 409, { error: "already running" });
+          if (c === "goal" && !String(text ?? "").trim()) return send(res, 400, { error: "Say what the goal is." });
           if (model) s.model = model;
           if (isThinkingLevel(thinking)) s.thinking = thinking;
           if (!s.messages.length) s.title = titleFrom(text);
-          s.messages.push(harness!.userMessage(text, Array.isArray(files) ? files.map(String) : []));
+          // Goal mode: a new goal, or the person's answer to a goal that stopped to ask (or ran out of rounds).
+          const resume = c === "messages" && s.goal && (s.goal.status === "blocked" || s.goal.status === "limit" || s.goal.status === "stopped");
+          if (c === "goal") {
+            s.goal = newGoal(String(text), { maxRounds: Number(maxRounds) || undefined });
+            s.messages.push(harness!.goalMessage(s.goal));
+          } else {
+            s.messages.push(harness!.userMessage(text, Array.isArray(files) ? files.map(String) : []));
+            // Give a resumed goal a fresh budget of rounds.
+            if (resume) s.goal!.maxRounds = s.goal!.round + newGoal("").maxRounds;
+          }
           store.save(s);
 
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
@@ -1034,33 +1045,46 @@ export async function startServer(opts: ServerOptions) {
             if (!res.writableEnded) ac.abort();
           });
           try {
-            await harness!.run(s.messages, {
+            const runOpts = {
               model: s.model,
               thinking: s.thinking,
               agent: s.agent && harness!.agents.get(s.agent) ? s.agent : undefined,
               signal: ac.signal,
               sessionId: s.id,
               project: s.project,
-              emit: (e) => {
+              emit: (e: AgentEvent) => {
                 emit(e);
-                if (e.type === "message") store.save(s);
+                if (e.type === "message" || e.type === "goal") store.save(s);
               },
-              approve: (call) =>
+              approve: (call: { id: string }) =>
                 new Promise<boolean>((resolve) => {
                   pendingApprovals.set(call.id, resolve);
                   ac.signal.addEventListener("abort", () => resolve(false), { once: true });
                 }),
-            });
+            };
+            if (s.goal && (c === "goal" || resume)) await harness!.runGoal(s.messages, s.goal, runOpts);
+            else await harness!.run(s.messages, runOpts);
           } catch (e) {
             emit({ type: "error", error: ac.signal.aborted ? "Stopped" : (e as Error).message });
           } finally {
             running.delete(s.id);
+            if (s.goal?.status === "active") {
+              // The run ended without the goal closing (an error): leave it resumable, not "active" forever.
+              s.goal.status = ac.signal.aborted ? "stopped" : "blocked";
+              s.goal.blocker ??= ac.signal.aborted ? undefined : "It stopped unexpectedly. Reply to let it carry on.";
+            }
             store.save(s);
             res.end();
             // Pick up lasting facts for the Memory page, after the reply is complete.
             if (!ac.signal.aborted && !s.agent && !s.source) void harness!.learn(s.messages, { model: s.model });
           }
           return;
+        }
+        if (c === "goal" && req.method === "DELETE") {
+          if (running.has(s.id)) return send(res, 409, { error: "Stop the goal first." });
+          delete s.goal;
+          store.save(s);
+          return send(res, 200, { ok: true });
         }
       }
       return send(res, 404, { error: "not found" });
