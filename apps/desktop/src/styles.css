@@ -1596,6 +1596,66 @@ table.audit .num {
   gap: 12px;
   padding: 10px 2px;
 }
+.memory-auto {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 10px 12px;
+  margin-top: 18px;
+  color: var(--ink);
+}
+.memory-auto .label {
+  display: block;
+  color: var(--ink);
+  margin-bottom: 2px;
+}
+.memory-auto .switch {
+  margin-top: 4px;
+}
+.memory-add {
+  flex-wrap: wrap;
+}
+.memory-add .input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.memory-group {
+  margin-top: 22px;
+}
+.memory-group h3 {
+  margin: 0 0 6px;
+}
+.memory-row {
+  flex-wrap: nowrap;
+}
+.memory-text {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: var(--ink);
+  font: inherit;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.memory-text:hover {
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+.tag.learned {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+.memory-foot {
+  margin-top: 24px;
+}
 .raw {
   margin-top: 24px;
 }

@@ -41,6 +41,7 @@ import { Icon } from "./icons";
 import { checkForUpdate, type UpdateState } from "./updates";
 import { activity, animation, Anim, AnimationPicker, LiveWorking } from "./Working";
 import { ScheduleView } from "./Schedules";
+import { MemoryView } from "./Memory";
 import { Splitter } from "./Splitter";
 import { FileTree, FolderPicker } from "./Folders";
 import { notify, onQuickEntry } from "./desktop";
@@ -2172,67 +2173,6 @@ function ActivityView({ currentSession }: { currentSession?: string }) {
           </tbody>
         </table>
       </div>
-    </div>
-  );
-}
-
-function MemoryView() {
-  const [items, setItems] = useState<string[]>([]);
-  const [text, setText] = useState("");
-  const [add, setAdd] = useState("");
-  const [saved, setSaved] = useState("");
-  useEffect(() => {
-    api.memory().then((m) => (setItems(m.items), setText(m.text)));
-  }, []);
-  const save = async (next: string) => {
-    const m = await api.saveMemory(next);
-    setItems(m.items);
-    setText(m.text);
-    setSaved("Saved");
-    setTimeout(() => setSaved(""), 1500);
-  };
-  return (
-    <div className="page narrow">
-      <div className="page-title">
-        <h2>Memory</h2>
-        <p className="muted small">
-          Facts the assistant keeps between chats, saved on this machine. It adds to this list when you tell it something worth remembering. Keep secrets out. For notes about a project, put an ENCLAVE.md file in the workspace.
-        </p>
-      </div>
-      <form
-        className="add-row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!add.trim()) return;
-          save([...items, add.trim()].map((i) => `- ${i}`).join("\n"));
-          setAdd("");
-        }}
-      >
-        <input className="input" placeholder="Add a fact, e.g. Our fiscal year ends in June" value={add} onChange={(e) => setAdd(e.target.value)} />
-        <button className="btn primary">Add</button>
-      </form>
-      <ul className="ruled memory-list">
-        {items.map((it, i) => (
-          <li key={i}>
-            <span className="sq" />
-            <span className="grow">{it}</span>
-            <button className="icon-btn" title="Remove" onClick={() => save(items.filter((_, j) => j !== i).map((x) => `- ${x}`).join("\n"))}>
-              <Icon.X />
-            </button>
-          </li>
-        ))}
-        {!items.length && <li className="muted">Nothing saved yet.</li>}
-      </ul>
-      <details className="raw">
-        <summary className="label">Edit as text</summary>
-        <textarea className="input mono" rows={8} value={text} onChange={(e) => setText(e.target.value)} />
-        <div className="form-foot">
-          <span className="muted small">{saved}</span>
-          <button className="btn primary" onClick={() => save(text)}>
-            Save
-          </button>
-        </div>
-      </details>
     </div>
   );
 }

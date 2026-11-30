@@ -4,7 +4,7 @@ import path from "node:path";
 import { AnthropicProvider } from "./providers/anthropic.js";
 import { OpenAICompatProvider } from "./providers/openai-compat.js";
 import { AuditLog, redact, type AuditDecision } from "./audit.js";
-import { MemoryStore, projectNotes } from "./memory.js";
+import { MemoryBook, MemoryStore, projectNotes, type MemoryLike } from "./memory.js";
 import { appDataDir } from "./paths.js";
 import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skillInstructions, type Skill } from "./skills.js";
 import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
@@ -49,6 +49,8 @@ export interface HarnessOptions {
   policy?: LoadedPolicy | null;
   /** The loop and hallucination guard (on by default). */
   guard?: GuardSettings;
+  /** Let the assistant pick up lasting facts from chats by itself (default true). */
+  memoryAuto?: boolean;
 }
 
 interface RegisteredTool extends Tool {
@@ -64,7 +66,9 @@ export class Harness {
   /** Loop and hallucination guard settings; can be changed between runs. */
   guardSettings: GuardSettings = {};
   readonly dataDir: string;
-  readonly memory: MemoryStore;
+  readonly memory: MemoryBook;
+  /** Learn lasting facts from finished chats (on by default; the person can switch it off). */
+  memoryAuto = true;
   readonly audit: AuditLog;
   /** Originals of files the assistant changed, per chat, for undo. */
   readonly checkpoints: Checkpoints;
@@ -101,7 +105,8 @@ export class Harness {
     this.disabledSkills = opts.disabledSkills ?? [];
     this.instructions = opts.instructions?.trim() || undefined;
     this.guardSettings = opts.guard ?? {};
-    this.memory = new MemoryStore(path.join(this.dataDir, "memory", `${template.id}.md`));
+    this.memory = new MemoryBook(path.join(this.dataDir, "memory", `${template.id}.md`));
+    this.memoryAuto = opts.memoryAuto !== false;
     this.artifacts = new ArtifactStore(path.join(this.dataDir, "artifacts"));
     this.agents = new AgentStore(path.join(this.dataDir, "agents"));
     this.stats = new ModelStats(path.join(this.dataDir, "model-stats.json"));
@@ -353,15 +358,15 @@ export class Harness {
         spec: {
           name: "memory",
           description:
-            "Save, remove or list short facts to remember across chats (preferences, names, recurring details). Never store secrets.",
+            "Save, remove or list short facts to remember across chats (preferences, names, recurring details). Use scope \"folder\" for facts about the current project or folder, \"global\" for facts about the person. Never store secrets.",
           inputSchema: {
             type: "object",
-            properties: { action: { type: "string", enum: ["add", "remove", "list"] }, text: { type: "string" } },
+            properties: { action: { type: "string", enum: ["add", "remove", "list"] }, text: { type: "string" }, scope: { type: "string", enum: ["global", "folder"] } },
             required: ["action"],
             additionalProperties: false,
           },
         },
-        run: memoryTool(this.memory).run,
+        run: memoryTool(this.memory, this.workspace).run,
       },
     ];
   }
@@ -425,6 +430,64 @@ export class Harness {
       if (t.policy !== "deny") h.tools.set(t.spec.name, t);
     }
     return h;
+  }
+
+  /**
+   * After a chat turn: ask the model whether the person said anything worth keeping for later chats
+   * (a preference, a name, a recurring detail) and store it as a "learned" memory they can review.
+   * Never throws, never saves secrets, saves at most 3 facts a time. Returns the facts it added.
+   */
+  async learn(messages: Message[], opts: { model?: string; signal?: AbortSignal } = {}): Promise<string[]> {
+    try {
+      if (!this.memoryAuto || this.tools.get("memory")?.policy === "deny") return [];
+      const text = (m: Message) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join("\n").trim();
+      const recent = messages.slice(-6).filter((m) => text(m));
+      const last = [...recent].reverse().find((m) => m.role === "user");
+      if (!last || text(last).length < 12) return [];
+      // The assistant already saved something itself this turn: leave it at that.
+      if (messages.slice(-6).some((m) => m.content.some((p) => p.type === "tool_call" && p.name === "memory"))) return [];
+      const mc = this.model(opts.model);
+      const provider = this.providers.get(mc.provider);
+      if (!provider) return [];
+      const known = this.memory.items(this.workspace);
+      const transcript = recent.map((m) => `${m.role === "user" ? "Person" : "Assistant"}: ${text(m).slice(0, 1500)}`).join("\n\n");
+      const turn = await provider.generate({
+        model: mc.id,
+        system: "You decide what an assistant should remember between chats. Reply with JSON only.",
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text:
+                  `Known already:\n${known.map((k) => `- ${k}`).join("\n") || "(nothing)"}\n\nConversation:\n${transcript}\n\n` +
+                  'List up to 3 NEW lasting facts the person revealed that would help in future chats: stable preferences, names, roles, recurring details, or facts about this folder or project. Skip one-off requests, anything temporary, anything already known, and anything secret (passwords, keys, card or ID numbers). Write each as a short sentence. Reply with a JSON array like [{"text":"Prefers short answers","scope":"global"}], scope being "global" (about the person) or "folder" (about this project). Reply [] when there is nothing.',
+              },
+            ],
+          },
+        ],
+        tools: [],
+        maxTokens: 400,
+        signal: opts.signal,
+      });
+      const raw = turn.message.content.map((p) => (p.type === "text" ? p.text : "")).join("");
+      const m = raw.match(/\[[\s\S]*\]/);
+      if (!m) return [];
+      const list = JSON.parse(m[0]) as { text?: unknown; scope?: unknown }[];
+      const secret = /(password|passwd|api[_ -]?key|secret|token|\b\d{13,19}\b|-----BEGIN)/i;
+      const added: string[] = [];
+      for (const f of Array.isArray(list) ? list.slice(0, 3) : []) {
+        if (typeof f?.text !== "string" || f.text.length < 4 || f.text.length > 300 || secret.test(f.text)) continue;
+        const scope = f.scope === "folder" ? "folder" : "global";
+        const before = this.memory.list().length;
+        this.memory.add(f.text, { scope, folder: this.workspace, source: "learned" });
+        if (this.memory.list().length > before) added.push(f.text);
+      }
+      return added;
+    } catch {
+      return [];
+    }
   }
 
   get mcpErrors() {
@@ -497,7 +560,7 @@ export class Harness {
     return this.projects.index(id, this.dataDir, embed, e ? `${e.provider}/${e.model}` : undefined);
   }
 
-  systemPrompt(project?: string, o: { agent?: AgentDef; memory?: MemoryStore; callable?: AgentDef[]; hasSkills?: boolean } = {}): string {
+  systemPrompt(project?: string, o: { agent?: AgentDef; memory?: MemoryLike; callable?: AgentDef[]; hasSkills?: boolean } = {}): string {
     let s = this.template.system.trim();
     s += `\n\nWorkspace folder: ${this.workspace}\nOperating system: ${process.platform}\nToday's date: ${new Date().toISOString().slice(0, 10)}`;
     if (this.instructions) s += `\n\n<user_instructions>\nThe user asks you to always keep to these:\n${this.instructions}\n</user_instructions>`;
@@ -505,8 +568,12 @@ export class Harness {
     if (project) s += this.projects.prompt(project);
     const notes = projectNotes(this.workspace);
     if (notes) s += `\n\n<project_notes file="ENCLAVE.md">\n${notes.trim()}\n</project_notes>`;
-    const mem = o.agent?.memory === "off" ? [] : (o.memory ?? this.memory).items();
-    if (mem.length) s += `\n\n<memory>\nThings you saved earlier with the memory tool:\n${mem.map((m) => `- ${m}`).join("\n")}\n</memory>`;
+    const book = o.memory ?? this.memory;
+    const entries = o.agent?.memory === "off" ? [] : book instanceof MemoryBook ? book.list(this.workspace) : book.items().map((text) => ({ text, scope: "global" as const }));
+    const about = entries.filter((e) => e.scope === "global").map((e) => e.text);
+    const here = entries.filter((e) => e.scope === "folder").map((e) => e.text);
+    if (about.length) s += `\n\n<memory>\nThings you remember about the person from earlier chats:\n${about.map((m) => `- ${m}`).join("\n")}\n</memory>`;
+    if (here.length) s += `\n\n<folder_memory folder="${this.workspace}">\nThings you remember about this folder:\n${here.map((m) => `- ${m}`).join("\n")}\n</folder_memory>`;
     const skills = this.activeSkills.filter((k) => !o.agent?.skills || o.agent.skills.includes(k.name));
     if (skills.length && (o.hasSkills ?? this.tools.has("load_skill"))) {
       s += "\n\nSkills available. When a task matches one, call load_skill first and follow it:\n";
@@ -579,14 +646,14 @@ export class Harness {
     // Tools: what the harness allows, narrowed by the agent, then by whoever called it.
     let tools = new Map(this.tools);
     if (project) tools.set("project_files", { ...projectTool(this.projects, project, (q) => this.searchDocuments(q, 6, this.projectIndex(project))), policy: toolPolicy(this.policy, "project_files", "allow") });
-    const memory = agent?.memory === "own" ? new MemoryStore(this.agents.memoryFile(agent.id)) : this.memory;
+    const memory: MemoryLike = agent?.memory === "own" ? new MemoryStore(this.agents.memoryFile(agent.id)) : this.memory;
     if (agent) {
       const allowed = agentToolPolicies(agent, new Map([...tools].map(([k, t]) => [k, t.policy])), {
         connectorOf: (n) => this.connectors.find((c) => c.tools.includes(n))?.name,
         mcpOf: (n) => (n.includes("__") ? n.split("__")[0] : undefined),
       });
       tools = new Map([...tools].filter(([k]) => allowed.has(k)).map(([k, t]) => [k, { ...t, policy: allowed.get(k)! }]));
-      if (tools.has("memory") && memory !== this.memory) tools.set("memory", { ...tools.get("memory")!, ...memoryTool(memory) });
+      if (tools.has("memory") && memory !== this.memory) tools.set("memory", { ...tools.get("memory")!, ...memoryTool(memory, this.workspace) });
       if (agent.skills && tools.has("load_skill")) {
         const base = tools.get("load_skill")!;
         tools.set("load_skill", { ...base, run: (input, ctx) => (agent.skills!.includes(String(input.name)) ? base.run(input, ctx) : Promise.reject(new Error(`${agent.name} cannot use the skill ${input.name}.`))) });
@@ -838,12 +905,15 @@ export interface RunOptions {
 }
 
 /** The memory tool's behaviour over a given memory file (shared, or an agent's own). */
-function memoryTool(memory: MemoryStore): Pick<Tool, "run"> {
+function memoryTool(memory: MemoryLike, folder: string): Pick<Tool, "run"> {
   return {
     run: async (input) => {
-      if (input.action === "add") return memory.add(String(input.text ?? "")), "Saved to memory.";
+      if (input.action === "add") {
+        const scope = input.scope === "folder" ? "folder" : "global";
+        return memory.add(String(input.text ?? ""), { scope, folder, source: "assistant" }), scope === "folder" ? "Saved to memory for this folder." : "Saved to memory.";
+      }
       if (input.action === "remove") return `Removed ${memory.remove(String(input.text ?? ""))} item(s).`;
-      return memory.items().map((i) => `- ${i}`).join("\n") || "Memory is empty.";
+      return memory.items(folder).map((i) => `- ${i}`).join("\n") || "Memory is empty.";
     },
   };
 }

@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
-import { isThinkingLevel, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore } from "@enclave/core";
+import { isThinkingLevel, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore, writeConfig } from "@enclave/core";
 import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
+import { memoryLines } from "./memory-cli.js";
 
 /**
  * Full-screen terminal UI. Hand-rolled on ANSI escape codes (no TUI framework) so it compiles into
@@ -116,7 +117,7 @@ const COMMANDS: [string, string][] = [
   ["/model", "switch model: /model <provider/model>"],
   ["/models", "list models"],
   ["/tools", "tools and approval policy"],
-  ["/memory", "show memory · add <fact> · clear"],
+  ["/memory", "show memory · add [--folder] <fact> · edit <n> <text> · remove <n> · auto on|off"],
   ["/log", "tool calls in this chat"],
   ["/changes", "files changed in this chat"],
   ["/undo", "put files back as before this chat: /undo [path]"],
@@ -706,10 +707,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         return true;
       }
       case "memory": {
-        if (rest[0] === "add") harness.memory.add(rest.slice(1).join(" "));
-        if (rest[0] === "clear") harness.memory.write("");
-        const items = harness.memory.items();
-        notice("Memory", items.length ? items.map((i) => `${ui.ink("■")} ${i}`) : [ui.mute("Nothing saved yet. /memory add <fact>")]);
+        notice("Memory", memoryLines(harness, rest, (on) => writeConfig({ ...readConfig(), memoryAuto: on })));
         return true;
       }
       case "log": {
@@ -922,10 +920,18 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       blocks.push({ kind: "error", text: running?.signal.aborted ? "Stopped." : `Error: ${(e as Error).message}` });
     } finally {
       clearInterval(timer);
+      const stopped = running?.signal.aborted;
       running = undefined;
       approval = undefined;
       store.save(session);
       draw();
+      // Pick up lasting facts for later chats once the reply is complete.
+      if (!stopped && !session.agent)
+        void harness.learn(session.messages, { model: modelRef }).then((f) => {
+          if (!f.length) return;
+          notice("Remembered", f.map((x) => `${ui.ink("■")} ${x}`));
+          draw();
+        });
     }
   }
 

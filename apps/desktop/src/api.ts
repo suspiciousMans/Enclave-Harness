@@ -174,6 +174,22 @@ export interface DriveRoot {
   path: string;
   kind: string;
 }
+export interface MemoryEntry {
+  id: string;
+  text: string;
+  scope: "global" | "folder";
+  folder?: string;
+  source: "user" | "assistant" | "learned";
+  at: string;
+}
+export interface MemoryState {
+  text: string;
+  items: string[];
+  entries: MemoryEntry[];
+  workspace: string;
+  auto: boolean;
+}
+
 export interface McpServer {
   command?: string;
   args?: string[];
@@ -418,8 +434,13 @@ export const api = {
   updateSkill: (name: string, patch: Partial<Pick<SkillInfo, "enabled" | "description" | "body">>) =>
     req<SkillInfo[]>("PUT", `/api/skills/${encodeURIComponent(name)}`, patch),
   deleteSkill: (name: string) => req<SkillInfo[]>("DELETE", `/api/skills/${encodeURIComponent(name)}`),
-  memory: () => req<{ text: string; items: string[] }>("GET", "/api/memory"),
-  saveMemory: (text: string) => req<{ text: string; items: string[] }>("PUT", "/api/memory", { text }),
+  memory: () => req<MemoryState>("GET", "/api/memory"),
+  saveMemory: (text: string) => req<MemoryState>("PUT", "/api/memory", { text }),
+  addMemory: (text: string, scope: "global" | "folder") => req<MemoryState>("POST", "/api/memory", { text, scope }),
+  editMemory: (id: string, patch: { text?: string; scope?: "global" | "folder" }) => req<MemoryState>("PATCH", `/api/memory/${id}`, patch),
+  removeMemory: (id: string) => req<MemoryState>("DELETE", `/api/memory/${id}`),
+  clearMemory: () => req<MemoryState>("DELETE", "/api/memory"),
+  memoryAuto: (on: boolean) => req<MemoryState>("PATCH", "/api/memory/auto", { on }),
   audit: (session?: string, limit = 300) => req<AuditEntry[]>("GET", `/api/audit?limit=${limit}${session ? `&session=${session}` : ""}`),
   /** Upload a file into the workspace's attachments/ folder; returns its workspace path. */
   async upload(file: File): Promise<string> {

@@ -154,7 +154,7 @@ Without one, search still works on words and says so.
 
 Every tool call is appended to `<data folder>/audit/YYYY-MM-DD.jsonl`: time, chat, template, model, tool, input (secrets redacted), who allowed it (`auto`, `approved`, `declined`, `denied`), result and duration. See it in the app's Activity view, with `/log` in the TUI, or `enclave log [--json]`.
 
-Memory is a short list of facts the assistant keeps between chats (`memory` tool, the Memory view, `enclave memory`). An `ENCLAVE.md` in the workspace is read into every chat as project notes.
+Memory is a list of facts the assistant keeps between chats, each for every chat or for one folder only. The assistant saves them with the `memory` tool and, unless switched off, notes lasting preferences from finished chats by itself (marked "learned" until you edit or keep them). View and edit them in the Memory view or with `enclave memory [add [--folder]|edit|move|remove|clear|auto]`. An `ENCLAVE.md` in the workspace is read into every chat as project notes.
 
 ## Admin policy
 
@@ -173,7 +173,7 @@ Export the audit log with `enclave log --export audit.csv --since 2026-11-01` (`
 
 ## Engine API
 
-`enclave serve` exposes a local HTTP + SSE API (the desktop app uses it): `GET /api/info`, `GET|POST /api/sessions`, `POST /api/sessions/:id/messages` (streams agent events), `POST /api/approvals/:callId`, `POST /api/sessions/:id/stop`, `GET|PUT /api/config`, `GET|POST /api/templates`, `GET|POST /api/skills`, `GET|PUT|DELETE /api/skills/:name`, `GET|PUT /api/memory`, `GET /api/audit`. Pass `--token` to require a bearer token.
+`enclave serve` exposes a local HTTP + SSE API (the desktop app uses it): `GET /api/info`, `GET|POST /api/sessions`, `POST /api/sessions/:id/messages` (streams agent events), `POST /api/approvals/:callId`, `POST /api/sessions/:id/stop`, `GET|PUT /api/config`, `GET|POST /api/templates`, `GET|POST /api/skills`, `GET|PUT|DELETE /api/skills/:name`, `GET|PUT|POST|DELETE /api/memory`, `PATCH|DELETE /api/memory/:id`, `GET /api/audit`. Pass `--token` to require a bearer token.
 
 ## Enclave OS
 

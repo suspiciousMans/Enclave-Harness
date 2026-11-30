@@ -81,6 +81,7 @@ import * as ui from "./ui.js";
 import { runTui } from "./tui.js";
 import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
+import { memoryLines } from "./memory-cli.js";
 import { agentsCommand, workflowsCommand } from "./studio-cli.js";
 import { noticeLines } from "./tui.js";
 const VERSION = ENGINE_VERSION;
@@ -153,7 +154,7 @@ ${ui.label("usage")}
   enclave voice [download <model>]    Voice input and read-aloud on this machine
   enclave say "<text>"                Read text aloud with this computer's voice
   enclave transcribe <file.wav>       Speech to text, run locally with Whisper
-  enclave memory [add <text>|clear]   What the assistant remembers
+  enclave memory [add|edit|move|remove|clear|auto]   What the assistant remembers (view and edit)
   enclave serve                       Local engine API (used by the desktop app)
   enclave templates                   List templates
   enclave templates new <id>          Start a client solution (--from default)
@@ -750,14 +751,15 @@ function logCommand(harness: Harness) {
 }
 
 function memoryCommand(harness: Harness) {
-  const [, sub, ...rest] = positional;
-  if (sub === "add") harness.memory.add(rest.join(" "));
-  else if (sub === "clear") harness.memory.write("");
-  else if (sub === "remove") harness.memory.remove(rest.join(" "));
-  const items = harness.memory.items();
   console.log(ui.rule(bold("Memory")));
-  console.log(items.length ? items.map((i) => ` ${ui.ink("■")} ${i}`).join("\n") : mute(" Nothing saved yet."));
-  console.log(mute(`\n${harness.memory.file}`));
+  console.log(memoryLines(harness, positional.slice(1), saveMemoryAuto).join("\n"));
+}
+
+/** Remember the learning switch in the user's settings. */
+function saveMemoryAuto(on: boolean) {
+  const cfg = readConfig();
+  cfg.memoryAuto = on;
+  writeConfig(cfg);
 }
 
 // ---------- interactive chat ----------
@@ -767,7 +769,7 @@ const COMMANDS: [string, string][] = [
   ["/<skill> [details]", "run a skill"],
   ["/model <ref>", "switch model · /models to list"],
   ["/tools", "tools and their approval policy"],
-  ["/memory", "what is remembered · /memory add <fact> · /memory clear"],
+  ["/memory", "what is remembered · add [--folder] <fact> · edit <n> <text> · remove <n> · auto on|off"],
   ["/log", "recent tool calls in this chat"],
   ["/new", "start a new chat"],
   ["/exit", "quit"],
@@ -881,10 +883,7 @@ async function chat(harness: Harness) {
         const s = harness.skills.find((x) => x.name === rest[0]);
         console.log(s ? `${ui.rule(bold(s.name))}\n${s.description}\n\n${s.body}` : red(`No skill ${rest[0]}`));
       } else if (cmd === "memory") {
-        if (rest[0] === "add") harness.memory.add(rest.slice(1).join(" "));
-        if (rest[0] === "clear") harness.memory.write("");
-        const items = harness.memory.items();
-        console.log(items.length ? items.map((i) => ` ${ui.ink("■")} ${i}`).join("\n") : mute(" Nothing saved yet."));
+        console.log(memoryLines(harness, rest, saveMemoryAuto).join("\n"));
       } else if (cmd === "log") {
         const entries = harness.audit.read({ session: session.id, limit: 20 }).reverse();
         if (!entries.length) console.log(mute(" No tool calls in this chat yet."));
@@ -924,6 +923,8 @@ async function chat(harness: Harness) {
       render({ type: "done", stopReason: "error" });
       console.log(red(`${ac?.signal.aborted ? "Stopped." : `Error: ${(e as Error).message}`}`));
     }
+    // Pick up lasting facts for later chats once the reply is complete.
+    if (ac && !ac.signal.aborted && !session.agent) await harness.learn(session.messages, { model: modelRef }).then((f) => f.length && console.log(mute(` remembered: ${f.join(" · ")}`)));
     ac = undefined;
     store.save(session);
   }
