@@ -843,7 +843,7 @@ export class Harness {
       opts.emit({ type: "turn_start" });
       guard.resetTurn();
       // A turn of its own, so the guard can cut off a reply that is stuck repeating itself.
-      const turnCtl = new AbortController();
+      let turnCtl = new AbortController();
       const onAbort = () => turnCtl.abort();
       opts.signal?.addEventListener("abort", onAbort);
       if (opts.signal?.aborted) turnCtl.abort();
@@ -852,8 +852,23 @@ export class Harness {
       const t0 = Date.now();
       let first = -1;
       let result!: ModelTurn;
+      let quiet = 0;
+      let lastSign = Date.now();
+      let silent = false;
+      // A model that goes silent mid-turn (a hung connection, a crashed local server) never errors by itself:
+      // cut it off after a while and ask again, rather than leaving the chat looking stuck.
+      const quietLimit = () => (first < 0 ? this.template.stallSeconds?.first ?? 300 : this.template.stallSeconds?.stream ?? 90) * 1000;
+      const watch = setInterval(() => {
+        if (Date.now() - lastSign > quietLimit() && !turnCtl.signal.aborted) {
+          silent = true;
+          turnCtl.abort();
+        }
+      }, Math.min(5000, Math.max(50, quietLimit() / 4)));
+      try {
       for (;;) {
         try {
+          lastSign = Date.now();
+          silent = false;
           result = await provider.generate({
             model: mc.id,
             system,
@@ -863,6 +878,7 @@ export class Harness {
             thinking: thinking && (mc.thinking ?? this.template.providers[mc.provider]?.type === "anthropic") ? thinking : undefined,
             signal: turnCtl.signal,
             onEvent: (e) => {
+              lastSign = Date.now();
               if (first < 0) first = Date.now();
               if (runaway) return;
               opts.emit(e);
@@ -877,6 +893,14 @@ export class Harness {
           });
           break;
         } catch (e) {
+          if (silent && !opts.signal?.aborted) {
+            if (++quiet > 2) {
+              throw new Error(`${mc.label ?? mc.id} stopped responding. Check that the model is running, then send your message again.`);
+            }
+            opts.emit({ type: "notice", text: `${mc.label ?? mc.id} went quiet for ${Math.round(quietLimit() / 1000)}s. Asking again (${quiet} of 2).` });
+            turnCtl = new AbortController();
+            continue;
+          }
           if (runaway && !opts.signal?.aborted) {
             // Keep what was useful before the loop, and carry on with a correction.
             const kept = guard.takeText().trim();
@@ -897,6 +921,9 @@ export class Harness {
           mc = nmc;
           provider = np;
         }
+      }
+      } finally {
+        clearInterval(watch);
       }
       opts.signal?.removeEventListener("abort", onAbort);
       stopIfAsked();

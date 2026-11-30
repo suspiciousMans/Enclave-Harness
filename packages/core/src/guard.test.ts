@@ -19,8 +19,12 @@ const lastUserText = (req: GenerateRequest) => {
 
 test("guard helpers: runaway text, argument checks, close names, similar files, <think> splitting", () => {
   assert.equal(runawayRepeat("A normal answer that ends here."), undefined);
-  assert.ok(runawayRepeat("Intro. " + "I will check the file. ".repeat(6)));
-  assert.ok(runawayRepeat("ok " + "the the the the the the the the the the the the the "));
+  assert.ok(runawayRepeat("Intro. " + "I will check the file. ".repeat(12)));
+  assert.ok(runawayRepeat("ok " + "the ".repeat(70)));
+  // Legitimate repetition is not a loop.
+  assert.equal(runawayRepeat("| Name | Qty |\n|-------|-------|-------|-------|-------|\n"), undefined);
+  assert.equal(runawayRepeat("Report\n" + "=".repeat(120)), undefined);
+  assert.equal(runawayRepeat("<table>\n" + "<tr><td>0</td></tr>\n".repeat(6)), undefined);
 
   const spec = { name: "read_file", description: "", inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"], additionalProperties: false } };
   assert.deepEqual(checkArgs(spec, { path: "a.md" }), []);

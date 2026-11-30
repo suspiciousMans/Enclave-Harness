@@ -82,3 +82,27 @@ test("Stop pressed after a guard cut-off does not start a fresh turn", async () 
   await assert.rejects(h.run([{ role: "user", content: [{ type: "text", text: "go" }] }], { signal: ac.signal, emit: () => {}, approve: async () => true }), /Stopped/);
   assert.equal(calls, 1);
 });
+
+test("a model that goes silent is cut off and asked again, then reported", async () => {
+  const h = await Harness.create(fakeTemplate({ stallSeconds: { first: 0.2, stream: 0.2 } }), { policy: null, dataDir: tmp(), workspace: tmp() });
+  let calls = 0;
+  const notes: string[] = [];
+  h.providers.set("fake", {
+    id: "fake",
+    generate: (req) =>
+      new Promise((resolve, reject) => {
+        calls++;
+        if (calls === 2) return resolve({ message: { role: "assistant", content: [{ type: "text", text: "back" }] }, stopReason: "end_turn" });
+        req.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      }),
+  });
+  const stop = await h.run([{ role: "user", content: [{ type: "text", text: "go" }] }], { emit: (e) => e.type === "notice" && notes.push(e.text), approve: async () => true });
+  assert.equal(stop, "end_turn");
+  assert.equal(calls, 2);
+  assert.match(notes.join(), /went quiet/);
+
+  let n = 0;
+  h.providers.set("fake", { id: "fake", generate: (req) => new Promise((_, reject) => (n++, req.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) });
+  await assert.rejects(h.run([{ role: "user", content: [{ type: "text", text: "go" }] }], { emit: () => {}, approve: async () => true }), /stopped responding/);
+  assert.equal(n, 3);
+});
