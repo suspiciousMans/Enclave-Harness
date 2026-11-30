@@ -4306,3 +4306,60 @@ select.input:disabled {
     display: none;
   }
 }
+
+/* Projects: move a chat, working folder row, remembered facts */
+.recent .del.move {
+  position: relative;
+  cursor: pointer;
+}
+.recent .del.move:hover {
+  color: var(--ink);
+}
+.recent .del.move select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.recent .del.move:focus-within {
+  display: inline-grid;
+  outline: 2px solid var(--ink);
+}
+.project-modal {
+  width: min(680px, 100% - 32px);
+}
+.folder-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.folder-row .input {
+  flex: 1;
+  min-width: 0;
+}
+.fact-text {
+  border: 0;
+  background: none;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  padding: 0;
+  cursor: text;
+}
+.fact-text .tag {
+  margin-left: 8px;
+}
+.check-row {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin-top: 14px;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.check-row input {
+  margin-top: 3px;
+}

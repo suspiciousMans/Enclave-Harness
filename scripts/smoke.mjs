@@ -92,6 +92,21 @@ const run = (args, opts = {}) =>
   check("cli goal runs to done and checks itself", r.code === 0 && /DONE/.test(r.out) && r.out.includes("Said hello.") && r.out.includes("Every criterion checked"), r.out.slice(-600));
 }
 {
+  // Projects: working folder and the project's own memory, from the command line.
+  const pf = path.join(tmp, "acme-folder");
+  fs.mkdirSync(pf, { recursive: true });
+  const made = await run(["projects", "new", "Acme rebrand", "--folder", pf, "--instructions", "Plain, warm voice.", "-t", tdir]);
+  const mem = await run(["projects", "memory", "acme-rebrand", "add", "The client prefers email over calls", "-t", tdir]);
+  const shown = await run(["projects", "show", "acme-rebrand", "-t", tdir]);
+  const sealed = await run(["projects", "sealed", "acme-rebrand", "on", "-t", tdir]);
+  const shown2 = await run(["projects", "show", "acme-rebrand", "-t", tdir]);
+  check(
+    "cli projects: folder, own memory and sealing",
+    made.code === 0 && mem.out.includes("prefers email over calls") && shown.out.includes(pf) && shown.out.includes("1 facts") && sealed.code === 0 && shown2.out.includes("sealed"),
+    [made.out, mem.out, shown.out, shown2.out].join("\n---\n"),
+  );
+}
+{
   // Document extraction must work inside the compiled single-file binary too.
   const fx = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../packages/core/fixtures");
   const outs = await Promise.all(["pdf", "docx", "xlsx", "pptx"].map((e) => run(["read", path.join(fx, `sample.${e}`)])));

@@ -90,6 +90,15 @@ State an outcome and the assistant works toward it on its own: `/goal reconcile 
 - Before it calls the goal finished, its report is checked: open plan steps, files it says it wrote (the guard's claim check), then a short second opinion from the model against the criteria. If something is missing it goes back to work (at most twice).
 - It stops and asks when it is blocked or asks you a question; reply in the chat and it carries on. It also pauses after 12 rounds or 45 minutes (reply to continue). Esc or Stop ends the run; a reply resumes it, `/goal clear` drops it.
 
+## Projects
+
+A project groups chats around one piece of work, like Claude.ai Projects. Make one in the app's sidebar (double-click or "Instructions, folder, memory and files…" to edit) or with `enclave projects new "Acme rebrand" --folder ~/clients/acme`.
+
+- **Instructions** every chat in it follows, and **files** every chat can read (small text files go into the prompt whole; PDFs, Word, Excel and slides are read or searched on demand).
+- **Working folder**: chats in the project work in it. Opening the project in the app (or `enclave --project <name>`) switches to that folder; sending a message in a project chat does too, if nothing else is running.
+- **Its own memory**: facts about the project are kept with the project, not mixed into your everywhere-memory. The assistant adds them as you work (its `memory` tool with scope "folder", and facts learned from finished chats about the project); edit or remove them in the project panel or with `enclave projects memory <project> [add|edit|remove|clear]`. Turn off "Also use what the assistant remembers about me everywhere" (`enclave projects sealed <project> on`) to seal a project for client work: it then sees none of your own memory and everything it learns stays in the project.
+- Move a chat into or out of a project with the folder icon on its row in the sidebar, or `/project <name>` in the terminal chat. `enclave projects show|folder|add|instructions|remove` manage the rest.
+
 ## Tools and approvals
 
 Built-ins: `read_file`, `write_file`, `edit_file`, `list_dir`, `search_files` (glob + regex), `run_shell` (bash or PowerShell), `fetch_url`, `update_plan` (a checklist shown beside the chat), `memory`, `load_skill`, `save_skill`, plus every tool from configured MCP servers (stdio or HTTP). File and shell tools are confined to the workspace folder. Each tool is `allow`, `ask` or `deny` in the template; `ask` pauses for approval (a modal in the TUI, an Allow card in the app, with "always allow in this chat").

@@ -17,6 +17,7 @@ import {
   createSkill,
   copySkill,
   newGoal,
+  ProjectStore,
   starterSkillsDir,
   deleteSkill,
   scaffoldTemplate,
@@ -60,7 +61,7 @@ import {
 
 // ---------- tiny arg parser ----------
 const argv = process.argv.slice(2);
-const BOOLEAN_FLAGS = new Set(["yes", "help", "version", "remote", "json", "plain", "speak"]);
+const BOOLEAN_FLAGS = new Set(["sealed", "clear", "yes", "help", "version", "remote", "json", "plain", "speak"]);
 const flags: Record<string, string | boolean> = {};
 const positional: string[] = [];
 for (let i = 0; i < argv.length; i++) {
@@ -86,6 +87,7 @@ import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
 import { gitLines, GIT_HELP } from "./git-cli.js";
 import { goalLines, goalStatusLine } from "./goal-cli.js";
+import { projectLines } from "./project-cli.js";
 import { routingLines, usageLines } from "./usage-cli.js";
 import { mcpConnectorsCommand, CONNECTOR_HELP } from "./connectors-cli.js";
 import { memoryLines } from "./memory-cli.js";
@@ -156,7 +158,8 @@ ${ui.label("usage")}
   enclave workflows                   Workflows · starters · new [--starter n] · show · edit · on|off <id>
               run <id> [k=v …]         Run one here (approvals ask in the terminal) · runs · rerun
   enclave notices                     Updates and problems worth knowing about · enclave update
-  enclave projects                    Projects · new "<name>" · add <id> <files…> · show <id>
+  enclave projects                    Projects · new "<name>" [--folder <dir>] [--sealed] · add <id> <files…> · show <id>
+              folder <id> <dir|clear> · memory <id> [add|edit|remove|clear] · sealed <id> on|off
               [--project <id>]         Chat or run inside a project (its instructions and files)
 ${GIT_HELP}
   enclave usage [--days 30]           Tokens and cost by model, and what auto routing saved
@@ -311,7 +314,7 @@ async function main() {
   const template = loadTemplate(templateRef, templatePaths());
   const harness = await Harness.create(template, {
     policy: policy ?? null,
-    workspace: str("workspace") ?? cfg.workspace,
+    workspace: str("workspace") ?? projectWorkspace() ?? cfg.workspace,
     keys: cfg.keys,
     disabledSkills: cfg.disabledSkills,
     starterSkills: starterSkillsDir(templatePaths()),
@@ -451,6 +454,14 @@ async function main() {
   }
 }
 
+/** With --project and no --workspace, work in the project's own folder when it has one. */
+function projectWorkspace(): string | undefined {
+  const want = str("project");
+  if (!want || str("workspace")) return undefined;
+  const p = new ProjectStore(path.join(appDataDir(), "projects")).list().find((x) => x.id === want || x.name.toLowerCase() === want.toLowerCase());
+  return p?.folder && fs.existsSync(p.folder) ? p.folder : undefined;
+}
+
 /** --project <id or name>: the project a new chat or run belongs to. */
 function projectFlag(harness: Harness): string | undefined {
   const want = str("project");
@@ -469,8 +480,8 @@ async function projectsCommand(harness: Harness) {
     return p;
   };
   if (sub === "new") {
-    const p = ps.create({ name: rest.join(" ") || str("name") || "", instructions: str("instructions") });
-    return console.log(`${green("Created")} ${bold(p.name)} ${mute(`(${p.id})`)}\n${mute(`Add files: enclave projects add ${p.id} brief.pdf · chat in it: enclave --project ${p.id}`)}`);
+    const p = ps.create({ name: rest.join(" ") || str("name") || "", instructions: str("instructions"), folder: str("folder"), globalMemory: flags.sealed ? false : undefined });
+    return console.log(`${green("Created")} ${bold(p.name)} ${mute(`(${p.id})`)}\n${mute(`Add files: enclave projects add ${p.id} brief.pdf · chat in it: enclave --project ${p.id}${p.folder ? ` (works in ${p.folder})` : ""}`)}`);
   }
   if (sub === "add") {
     const p = find(rest[0]);
@@ -482,17 +493,57 @@ async function projectsCommand(harness: Harness) {
     ps.update(p.id, { instructions: rest.slice(1).join(" ") || (await readStdin()) });
     return console.log(green("Saved instructions"));
   }
+  if (sub === "folder") {
+    // enclave projects folder <project> <path>   or   --clear
+    const p = find(rest[0]);
+    if (flags.clear || rest[1] === "clear") return ps.update(p.id, { folder: "" }), console.log(`${bold(p.name)} no longer has a working folder`);
+    if (!rest[1]) return console.log(p.folder ? `${p.folder}` : mute("No working folder. enclave projects folder <project> <path>"));
+    const f = ps.update(p.id, { folder: rest.slice(1).join(" ") }).folder;
+    return console.log(`${green("Working folder")} ${f}\n${mute(`enclave --project ${p.id} now works there`)}`);
+  }
+  if (sub === "sealed") {
+    // enclave projects sealed <project> on|off: keep what the assistant knows about you out of this project
+    const p = find(rest[0]);
+    if (rest[1] !== "on" && rest[1] !== "off") return console.log(p.globalMemory === false ? "on: this project does not see what the assistant remembers about you" : "off: this project also uses what the assistant remembers about you");
+    ps.update(p.id, { globalMemory: rest[1] === "off" });
+    return console.log(rest[1] === "on" ? "Sealed: this project keeps its own memory and does not see yours." : "Open: this project also uses what the assistant remembers about you.");
+  }
+  if (sub === "memory") {
+    // enclave projects memory <project> [add <fact> | edit <n> <text> | remove <n> | clear]
+    const p = find(rest[0]);
+    const mem = ps.memory(p.id);
+    const [op, ...args] = rest.slice(1);
+    const pick = (s: string) => {
+      const e = mem.list()[Number(s) - 1];
+      if (!e) throw new Error(`no memory number ${s}`);
+      return e;
+    };
+    if (op === "add") mem.add(args.join(" "), { source: "user" });
+    else if (op === "edit" && args[0]) mem.update(pick(args[0]).id, { text: args.slice(1).join(" ") });
+    else if (op === "remove" && args[0]) mem.remove(pick(args[0]).id);
+    else if (op === "clear") mem.clear();
+    else if (op) throw new Error("usage: enclave projects memory <project> [add <fact> | edit <n> <text> | remove <n> | clear]");
+    const list = mem.list();
+    console.log(ui.rule(bold(`${p.name} · memory`)));
+    if (!list.length) console.log(mute(" Nothing yet. The assistant adds facts as you work in this project, or: enclave projects memory " + p.id + " add <fact>"));
+    list.forEach((e, i) => console.log(` ${mute(String(i + 1).padStart(2))} ${ui.ink("■")} ${e.text}${e.source === "learned" ? ui.amber(" · learned") : ""}`));
+    return;
+  }
   if (sub === "remove" || sub === "rm") return find(rest[0]), ps.remove(find(rest[0]).id), console.log(`Removed ${rest[0]}`);
   if (sub === "show") {
     const p = find(rest[0]);
-    console.log(`${ui.rule(bold(p.name))}\n${mute(p.id)}\n\n${p.instructions || mute("No instructions.")}\n`);
+    console.log(`${ui.rule(bold(p.name))}\n${mute(p.id)}\n`);
+    console.log(` ${ui.label("folder")} ${p.folder ?? mute("none (uses whichever folder is open)")}`);
+    console.log(` ${ui.label("memory")} ${ps.memory(p.id).list().length} facts${p.globalMemory === false ? ui.amber(" · sealed: does not see your own memory") : ""}\n`);
+    console.log(`${p.instructions || mute("No instructions.")}\n`);
     for (const f of ps.files(p.id)) console.log(` ${ui.ink("■")} ${f.name} ${mute(`${Math.max(1, Math.round(f.size / 1024))} KB`)}`);
     return;
   }
   console.log(ui.rule(bold("Projects")));
   const list = ps.list();
-  if (!list.length) console.log(mute(' None yet. enclave projects new "Acme rebrand" --instructions "Use the Acme style guide."'));
-  for (const p of list) console.log(` ${ui.pad(bold(p.name), 30)} ${ui.pad(mute(`${p.files} files`), 12)} ${mute(p.id)}`);
+  if (!list.length) console.log(mute(' None yet. enclave projects new "Acme rebrand" --folder ~/clients/acme --instructions "Use the Acme style guide."'));
+  for (const p of list)
+    console.log(` ${ui.pad(bold(p.name), 28)} ${ui.pad(mute(`${p.files} files · ${p.memories} facts`), 22)} ${mute(p.folder ? short(p.folder, 30) : p.id)}`);
 }
 
 async function connectorsCommand(harness: Harness) {
@@ -845,6 +896,7 @@ function saveMemoryAuto(on: boolean) {
 // ---------- interactive chat ----------
 const COMMANDS: [string, string][] = [
   ["/help", "this list"],
+  ["/project [name|off]", "move this chat into a project, or out of one · lists projects"],
   ["/goal <outcome>", "goal mode: plans and works on its own, checks itself · /goal (status) · /goal clear"],
   ["/skills", "list skills · /skill <name> to read one"],
   ["/<skill> [details]", "run a skill"],
@@ -988,8 +1040,13 @@ async function chat(harness: Harness) {
       } else if (cmd === "skill" && rest[0]) {
         const s = harness.skills.find((x) => x.name === rest[0]);
         console.log(s ? `${ui.rule(bold(s.name))}\n${s.description}\n\n${s.body}` : red(`No skill ${rest[0]}`));
+      } else if (cmd === "project" || cmd === "projects") {
+        console.log(projectLines(harness, session, rest).join("\n"));
+        store.save(session);
       } else if (cmd === "memory") {
         console.log(memoryLines(harness, rest, saveMemoryAuto).join("\n"));
+        const facts = session.project && harness.projects.get(session.project) ? harness.projects.memory(session.project).items() : [];
+        if (facts.length) console.log(`\n${ui.label("this project")}\n${facts.map((f) => ` ${ui.ink("■")} ${f}`).join("\n")}`);
       } else if (cmd === "log") {
         const entries = harness.audit.read({ session: session.id, limit: 20 }).reverse();
         if (!entries.length) console.log(mute(" No tool calls in this chat yet."));

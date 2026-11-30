@@ -458,7 +458,7 @@ export class Harness {
    * (a preference, a name, a recurring detail) and store it as a "learned" memory they can review.
    * Never throws, never saves secrets, saves at most 3 facts a time. Returns the facts it added.
    */
-  async learn(messages: Message[], opts: { model?: string; signal?: AbortSignal } = {}): Promise<string[]> {
+  async learn(messages: Message[], opts: { model?: string; signal?: AbortSignal; project?: string } = {}): Promise<string[]> {
     try {
       if (!this.memoryAuto || this.tools.get("memory")?.policy === "deny") return [];
       const text = (m: Message) => m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join("\n").trim();
@@ -470,7 +470,10 @@ export class Harness {
       const mc = this.model(opts.model);
       const provider = this.providers.get(mc.provider);
       if (!provider) return [];
-      const known = this.memory.items(this.workspace);
+      const proj = opts.project ? this.projects.get(opts.project) : undefined;
+      const projMemory = proj ? this.projects.memory(proj.id) : undefined;
+      const sealed = proj?.globalMemory === false;
+      const known = [...(sealed ? [] : this.memory.items(this.workspace)), ...(projMemory?.items() ?? [])];
       const transcript = recent.map((m) => `${m.role === "user" ? "Person" : "Assistant"}: ${text(m).slice(0, 1500)}`).join("\n\n");
       const turn = await provider.generate({
         model: mc.id,
@@ -501,9 +504,12 @@ export class Harness {
       for (const f of Array.isArray(list) ? list.slice(0, 3) : []) {
         if (typeof f?.text !== "string" || f.text.length < 4 || f.text.length > 300 || secret.test(f.text)) continue;
         const scope = f.scope === "folder" ? "folder" : "global";
-        const before = this.memory.list().length;
-        this.memory.add(f.text, { scope, folder: this.workspace, source: "learned" });
-        if (this.memory.list().length > before) added.push(f.text);
+        // In a project, facts about "this project" and, when it is sealed, everything, stay in the project.
+        const book = projMemory && (scope === "folder" || sealed) ? projMemory : this.memory;
+        const before = book.list().length;
+        if (book === projMemory) book.add(f.text, { source: "learned" });
+        else book.add(f.text, { scope, folder: this.workspace, source: "learned" });
+        if (book.list().length > before) added.push(f.text);
       }
       return added;
     } catch {
@@ -735,20 +741,26 @@ export class Harness {
     // Tools: what the harness allows, narrowed by the agent, then by whoever called it.
     let tools = new Map(this.tools);
     if (project) tools.set("project_files", { ...projectTool(this.projects, project, (q) => this.searchDocuments(q, 6, this.projectIndex(project))), policy: toolPolicy(this.policy, "project_files", "allow") });
-    const memory: MemoryLike = agent?.memory === "own" ? new MemoryStore(this.agents.memoryFile(agent.id)) : this.memory;
+    let memory: MemoryLike = agent?.memory === "own" ? new MemoryStore(this.agents.memoryFile(agent.id)) : this.memory;
+    // A chat in a project also has the project's own memory; a sealed project does not see the person's.
+    const proj = project ? this.projects.get(project) : undefined;
+    const projMemory = proj ? this.projects.memory(proj.id) : undefined;
+    const sealed = proj?.globalMemory === false;
+    if (sealed && memory === this.memory) memory = { items: () => [], add: () => {}, remove: () => 0 };
     if (agent) {
       const allowed = agentToolPolicies(agent, new Map([...tools].map(([k, t]) => [k, t.policy])), {
         connectorOf: (n) => this.connectors.find((c) => c.tools.includes(n))?.name,
         mcpOf: (n) => (n.includes("__") ? n.split("__")[0] : undefined),
       });
       tools = new Map([...tools].filter(([k]) => allowed.has(k)).map(([k, t]) => [k, { ...t, policy: allowed.get(k)! }]));
-      if (tools.has("memory") && memory !== this.memory) tools.set("memory", { ...tools.get("memory")!, ...memoryTool(memory, this.workspace) });
+      if (tools.has("memory") && memory !== this.memory && !sealed) tools.set("memory", { ...tools.get("memory")!, ...memoryTool(memory, this.workspace) });
       if (agent.skills && tools.has("load_skill")) {
         const base = tools.get("load_skill")!;
         tools.set("load_skill", { ...base, run: (input, ctx) => (agent.skills!.includes(String(input.name)) ? base.run(input, ctx) : Promise.reject(new Error(`${agent.name} cannot use the skill ${input.name}.`))) });
       }
       if (this.agents.files(agent.id).length) tools.set("agent_knowledge", { ...knowledgeTool(this.agents, agent.id), policy: "allow" });
     }
+    if (projMemory && tools.has("memory")) tools.set("memory", { ...tools.get("memory")!, ...projectMemoryTool(memory, projMemory, sealed, this.workspace) });
     const callable = agent && depth < 3 ? (agent.canCall ?? []).map((id) => this.agents.get(id)).filter((a): a is AgentDef => !!a && a.id !== agent.id) : [];
     if (callable.length) tools.set("call_agent", { ...this.callAgentTool(callable, () => tools, opts, depth), policy: "allow" });
     if (opts.ceiling) {
@@ -1178,6 +1190,35 @@ function memoryTool(memory: MemoryLike, folder: string): Pick<Tool, "run"> {
       }
       if (input.action === "remove") return `Removed ${memory.remove(String(input.text ?? ""))} item(s).`;
       return memory.items(folder).map((i) => `- ${i}`).join("\n") || "Memory is empty.";
+    },
+  };
+}
+
+/**
+ * The memory tool inside a project: facts about "the project or folder" go to the project's own memory (all of
+ * them when the project is sealed), facts about the person go to the person's memory. Reads and removals see both.
+ */
+function projectMemoryTool(person: MemoryLike, project: MemoryLike, sealed: boolean, folder: string): Pick<Tool, "run"> {
+  return {
+    run: async (input) => {
+      const text = String(input.text ?? "");
+      if (input.action === "add") {
+        if (input.scope === "folder" || sealed) return project.add(text, { source: "assistant" }), "Saved to this project's memory.";
+        return person.add(text, { scope: "global", folder, source: "assistant" }), "Saved to memory.";
+      }
+      if (input.action === "remove") {
+        let n = 0;
+        for (const m of sealed ? [project] : [project, person])
+          try {
+            n += m.remove(text);
+          } catch {
+            /* not in this one */
+          }
+        if (!n) throw new Error(`no memory matches "${text}"`);
+        return `Removed ${n} item(s).`;
+      }
+      const lines = [...project.items().map((i) => `- ${i} (this project)`), ...(sealed ? [] : person.items(folder).map((i) => `- ${i}`))];
+      return lines.join("\n") || "Memory is empty.";
     },
   };
 }
