@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { emitKeypressEvents } from "node:readline";
@@ -27,6 +28,7 @@ import {
   policySummary,
   systemPolicyPath,
   templateAllowed,
+  workspaceAllowed,
   auditRange,
   auditCsv,
   TaskStore,
@@ -125,6 +127,7 @@ ${ui.label("usage")}
   enclave [chat]                      Interactive chat (default)
   enclave run "<prompt>"              Run one task and exit (/skill-name works here too)
               [--attach a.pdf,b.docx]  Attach files to the task
+  enclave workspace [folder]          Show or set the folder the assistant works in
   enclave skills                      List skills (template, yours, workspace)
   enclave skills show <name>          Print a skill
   enclave skills new <name> -d "…"    Create a skill in your skills folder
@@ -213,6 +216,23 @@ async function main() {
       }
       for (const t of listTemplates(templatePaths())) console.log(`${bold(t.id.padEnd(22))} ${t.description ?? ""}\n${"".padEnd(22)} ${dim(t.dir)}`);
       return;
+    }
+    case "workspace": {
+      // enclave workspace            show the folder and recent ones
+      // enclave workspace <dir|n>    use that folder (or the nth recent one) from now on
+      const cfgNow = readConfig();
+      const recents = cfgNow.recentWorkspaces ?? [];
+      const arg = positional[1];
+      if (!arg) {
+        console.log(`${ui.rule(bold("Working folder"))}\n ${cfgNow.workspace ?? process.cwd()}${cfgNow.workspace ? "" : mute("  (the folder you start in)")}`);
+        if (recents.length) console.log(`\n${ui.label("recent")}\n${recents.map((r, i) => ` ${i + 1}. ${r}`).join("\n")}`);
+        return console.log(mute("\n Change it with: enclave workspace <folder>  (or a number above). Use -w <folder> for one run only."));
+      }
+      const dir = path.resolve(/^\d+$/.test(arg) && recents[Number(arg) - 1] ? recents[Number(arg) - 1] : arg.replace(/^~(?=$|[\\/])/, os.homedir()));
+      if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`There is no folder at ${dir}.`);
+      if (!workspaceAllowed(policy, dir)) throw new Error(`Your organisation's policy does not allow ${dir} as a working folder.`);
+      writeConfig({ ...cfgNow, workspace: dir, recentWorkspaces: [dir, ...recents.filter((r) => r !== dir)].slice(0, 8) });
+      return console.log(green(`Working folder: ${dir}`));
     }
     case "config": {
       if (positional[1] === "path") return console.log(appDataDir());

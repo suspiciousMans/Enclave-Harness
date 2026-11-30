@@ -1,3 +1,4 @@
+import { Splitter } from "./Splitter";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as RPointerEvent } from "react";
 import { api, type AgentDef, type Info, type RunBrief, type StepKind, type StepStatus, type Workflow, type WorkflowRun, type WorkflowStep, type WorkflowTrigger } from "./api";
 import { download, readJsonFile } from "./Agents";
@@ -82,6 +83,7 @@ export function WorkflowsView(props: { info: Info; agents: AgentDef[]; liveRun?:
 
   return (
     <div className="page two-col">
+      <Splitter cssVar="--page-side-w" pane="left" fallback={320} min={240} max={() => Math.min(520, window.innerWidth - 480)} label="Resize list" className="page-split" />
       <aside className="page-side">
         <div className="page-title">
           <h2>Workflows</h2>

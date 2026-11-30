@@ -1,9 +1,10 @@
+import { Splitter } from "./Splitter";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, THINKING_LEVELS, type AgentDef, type AgentDetail, type AgentDraft, type Info, type Project, type ToolPolicy } from "./api";
 import { Icon } from "./icons";
 import { AgentAvatar, THINKING_LABELS } from "./Pickers";
 
-const COLORS = ["#111111", "#5b5b5b", "#1f4fd1", "#0f7b5f", "#b4232a", "#a35c00", "#6b3fb8", "#0e7490"];
+const COLORS = ["#111111", "#2e2e2e", "#4a4a4a", "#5b5b5b"];
 const STYLES: { id: NonNullable<AgentDef["style"]>; label: string }[] = [
   { id: "auto", label: "Natural" },
   { id: "brief", label: "Brief" },
@@ -62,6 +63,7 @@ export function AgentsView(props: { info: Info; onChat: (id: string) => void; on
 
   return (
     <div className="page two-col">
+      <Splitter cssVar="--page-side-w" pane="left" fallback={320} min={240} max={() => Math.min(520, window.innerWidth - 480)} label="Resize list" className="page-split" />
       <aside className="page-side">
         <div className="page-title">
           <h2>Agents</h2>
