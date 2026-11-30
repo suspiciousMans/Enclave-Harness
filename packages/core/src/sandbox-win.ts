@@ -272,7 +272,7 @@ export function windowsLauncher(): string | undefined {
     return undefined;
   }
   fs.mkdirSync(path.dirname(exe), { recursive: true });
-  const src = path.join(path.dirname(exe), `box-${HASH}.cs`);
+  const src = path.join(path.dirname(exe), `box-${HASH}.${process.pid}.cs`);
   fs.writeFileSync(src, LAUNCHER_CS);
   const tmpExe = `${exe}.${process.pid}.tmp`;
   const r = spawnSync(compiler, ["/nologo", "/optimize+", "/target:exe", "/platform:anycpu", `/out:${tmpExe}`, src], { encoding: "utf8", windowsHide: true, timeout: 60_000 });
@@ -282,7 +282,13 @@ export function windowsLauncher(): string | undefined {
     fs.rmSync(tmpExe, { force: true });
     return undefined;
   }
-  fs.renameSync(tmpExe, exe);
+  try {
+    fs.renameSync(tmpExe, exe);
+  } catch (e) {
+    // Another process (a parallel test, a second window) built and is running it: use theirs.
+    fs.rmSync(tmpExe, { force: true });
+    if (!fs.existsSync(exe)) throw e;
+  }
   return (launcher = exe);
 }
 
