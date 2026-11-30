@@ -190,7 +190,9 @@ export async function analysisWorkerMain(): Promise<void> {
 /** How to start the worker: the CLI binary sets this to itself with `__analyze`. */
 let workerCommand: { file: string; args: string[] } = {
   file: process.execPath,
-  args: [path.join(path.dirname(fileURLToPath(import.meta.url)), "analysis-worker.js")],
+  // Node resolves the real path of its script by checking every folder above it, which a sandbox
+  // may hide (the Windows AppContainer cannot see the drive root); the paths here are already real.
+  args: ["--preserve-symlinks", "--preserve-symlinks-main", path.join(path.dirname(fileURLToPath(import.meta.url)), "analysis-worker.js")],
 };
 /**
  * The folders the worker's own code lives in, which the sandbox must still let it read even when
@@ -217,6 +219,13 @@ function workerCode(): string[] {
 
 export function setAnalysisWorker(file: string, args: string[]) {
   workerCommand = { file, args };
+}
+
+/** The line that names the error (Node prints it under the stack), else the last lines. */
+function errSummary(err: string) {
+  const lines = err.trim().split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const named = lines.find((l) => /^(\w*Error|Error)\b|^error\b|EPERM|EACCES|ENOENT/.test(l));
+  return (named ? [named, ...lines.slice(-2)] : lines.slice(-3)).join(" ").slice(0, 600);
 }
 
 export async function runAnalysis(
@@ -255,7 +264,7 @@ export async function runAnalysis(
       try {
         resolve({ ...(JSON.parse(out) as AnalysisResult), sandbox: sb?.label ?? "separate process" });
       } catch {
-        reject(new Error(o.signal?.aborted ? "Stopped" : `The analysis process ended without a result (${codeNum ?? "killed"}). ${err.trim().split("\n").slice(-3).join(" ")}`.trim()));
+        reject(new Error(o.signal?.aborted ? "Stopped" : `The analysis process ended without a result (${codeNum ?? "killed"}). ${errSummary(err)}`.trim()));
       }
     });
     p.stdin.end(input);

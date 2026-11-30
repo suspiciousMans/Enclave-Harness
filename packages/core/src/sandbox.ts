@@ -2,13 +2,14 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { appContainerArgs, appContainerSupported, windowsLauncher, windowsLauncherError } from "./sandbox-win.js";
 
 /**
  * Runs shell commands inside the operating system's own sandbox, so a command can only write to
  * the workspace (and temp), cannot read the user's home folder outside it, and has no network
- * unless allowed. Linux uses bubblewrap, macOS uses the built-in sandbox-exec. Windows has no
- * equivalent that works without admin rights, so there "auto" runs unsandboxed and says so,
- * and "required" refuses.
+ * unless allowed. Linux uses bubblewrap, macOS uses the built-in sandbox-exec, Windows uses an
+ * AppContainer with a job object (see sandbox-win.ts). Where none is available, "auto" runs
+ * unsandboxed and says so, and "required" refuses.
  */
 export type SandboxMode = "auto" | "required" | "off";
 
@@ -39,9 +40,10 @@ export function bubblewrapAvailable(): boolean {
   return bwrapOk;
 }
 
-export function sandboxKind(): "bubblewrap" | "sandbox-exec" | undefined {
+export function sandboxKind(): "bubblewrap" | "sandbox-exec" | "appcontainer" | undefined {
   if (process.platform === "linux") return bubblewrapAvailable() ? "bubblewrap" : undefined;
   if (process.platform === "darwin") return fs.existsSync("/usr/bin/sandbox-exec") ? "sandbox-exec" : undefined;
+  if (process.platform === "win32") return appContainerSupported() && windowsLauncher() ? "appcontainer" : undefined;
   return undefined;
 }
 
@@ -68,13 +70,15 @@ export function sandboxCommand(
     if (mode === "required")
       throw new Error(
         process.platform === "win32"
-          ? "Shell commands must run in a sandbox here, and Windows has none available. Ask your IT team, or use the file tools instead."
+          ? `Shell commands must run in a sandbox here, and the Windows sandbox is not available (${windowsLauncherError() || "this Windows version has no AppContainers"}). Ask your IT team, or use the file tools instead.`
           : "Shell commands must run in a sandbox here, but bubblewrap is not installed or not permitted (install the bubblewrap package).",
       );
     return undefined;
   }
-  const ws = fs.realpathSync(o.workspace);
+  // On Windows the long form (no 8.3 names like RUNNER~1): a container cannot list the parent folders to expand them.
+  const ws = process.platform === "win32" ? fs.realpathSync.native(o.workspace) : fs.realpathSync(o.workspace);
   const label = `${kind}, ${network ? "network on" : "no network"}`;
+  if (kind === "appcontainer") return { file: windowsLauncher()!, args: appContainerArgs(shell, args, { workspace: ws, network, readOnly: o.readOnly }), label };
   if (kind === "bubblewrap") {
     const a = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"];
     for (const h of hidden(o.dataDir)) a.push("--tmpfs", h);

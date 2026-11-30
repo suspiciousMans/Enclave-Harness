@@ -1455,7 +1455,7 @@ const sandboxNote = (s: Info["sandbox"]) =>
   !s || s.mode === "off"
     ? "Runs without a sandbox, with your permissions."
     : s.kind
-      ? `Runs in the ${s.kind} sandbox: it can change only the workspace, cannot read your home folder${s.network ? "" : ", and has no network"}.`
+      ? `Runs in the ${s.kind === "appcontainer" ? "Windows AppContainer" : s.kind} sandbox: it can change only the workspace, cannot read your home folder${s.network ? "" : ", and has no network"}.`
       : "No sandbox on this computer: runs with your permissions.";
 
 function ToolCall(props: {
