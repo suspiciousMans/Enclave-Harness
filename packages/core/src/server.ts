@@ -92,6 +92,24 @@ export async function startServer(opts: ServerOptions) {
   };
   await loadHarness(opts.template ?? cfg.defaultTemplate ?? "default");
 
+  /** Make `w` the workspace (as the folder picker does). Returns false when it already is. Throws if the policy or the folder refuses it. */
+  const useWorkspace = async (w: string) => {
+    if (path.resolve(w).toLowerCase() === path.resolve(harness!.workspace).toLowerCase()) return false;
+    const prev = cfg;
+    const prevForced = forcedWorkspace;
+    forcedWorkspace = undefined;
+    cfg = { ...cfg, workspace: w, recentWorkspaces: [w, ...(cfg.recentWorkspaces ?? []).filter((x) => x !== w)].slice(0, 8) };
+    try {
+      await loadHarness(templateRef);
+    } catch (e) {
+      cfg = prev;
+      forcedWorkspace = prevForced;
+      throw new HttpError(400, (e as Error).message);
+    }
+    writeConfig(cfg, base);
+    return true;
+  };
+
   // Background events for the app (scheduled runs starting and finishing), over one SSE stream.
   const listeners = new Set<http.ServerResponse>();
   const broadcast = (e: unknown) => {
@@ -799,8 +817,14 @@ export async function startServer(opts: ServerOptions) {
         }
         const p = b ? ps.get(b) : undefined;
         if (!p) return send(res, 404, { error: "project not found" });
-        if (!c && req.method === "GET") return send(res, 200, { ...p, files: ps.files(p.id), chats: counts()[p.id] ?? 0 });
-        if (!c && req.method === "PUT") return send(res, 200, ps.update(p.id, await body(req)));
+        if (!c && req.method === "GET") return send(res, 200, { ...p, files: ps.files(p.id), chats: counts()[p.id] ?? 0, memories: ps.memory(p.id).list().length });
+        if (!c && req.method === "PUT") {
+          try {
+            return send(res, 200, ps.update(p.id, await body(req)));
+          } catch (e) {
+            throw new HttpError(400, (e as Error).message);
+          }
+        }
         if (!c && req.method === "DELETE") {
           // The chats stay; they just leave the project.
           for (const x of store.list()) if (x.project === p.id) {
@@ -809,6 +833,26 @@ export async function startServer(opts: ServerOptions) {
           }
           ps.remove(p.id);
           return send(res, 200, { ok: true });
+        }
+        if (c === "memory") {
+          // The project's own memory: facts that apply to this project only.
+          const mem = ps.memory(p.id);
+          const view = () => ({ entries: mem.list(), globalMemory: p.globalMemory !== false });
+          if (!d && req.method === "GET") return send(res, 200, view());
+          try {
+            if (!d && req.method === "POST") {
+              const { text } = await body(req);
+              mem.add(String(text ?? ""), { source: "user" });
+            } else if (d && req.method === "PUT") {
+              const { text } = await body(req);
+              mem.update(decodeURIComponent(d), { text: String(text ?? "") });
+            } else if (d && req.method === "DELETE") mem.remove(decodeURIComponent(d));
+            else if (!d && req.method === "DELETE") mem.clear();
+            else return send(res, 404, { error: "not found" });
+          } catch (e) {
+            throw new HttpError(400, (e as Error).message);
+          }
+          return send(res, 200, view());
         }
         if (c === "files" && !d && req.method === "POST") {
           const { name, data } = await body(req);
@@ -1021,6 +1065,10 @@ export async function startServer(opts: ServerOptions) {
           const { text, model, files, thinking, maxRounds } = await body(req);
           if (running.has(s.id)) return send(res, 409, { error: "already running" });
           if (c === "goal" && !String(text ?? "").trim()) return send(res, 400, { error: "Say what the goal is." });
+          // A chat in a project with a working folder runs in that folder (when nothing else is mid-run).
+          let movedTo: string | undefined;
+          const pr = s.project ? harness!.projects.get(s.project) : undefined;
+          if (pr?.folder && running.size === 0 && fs.statSync(pr.folder, { throwIfNoEntry: false })?.isDirectory() && (await useWorkspace(pr.folder))) movedTo = pr.folder;
           if (model) s.model = model;
           if (isThinkingLevel(thinking)) s.thinking = thinking;
           if (!s.messages.length) s.title = titleFrom(text);
@@ -1039,6 +1087,7 @@ export async function startServer(opts: ServerOptions) {
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
           const emit = (e: AgentEvent | { type: "session"; session: unknown }) => res.write(`data: ${JSON.stringify(e)}\n\n`);
           emit({ type: "session", session: { id: s.id, title: s.title } });
+          if (movedTo) emit({ type: "notice", text: `Working in ${movedTo} for the project ${harness!.projects.get(s.project!)?.name ?? ""}.` });
           const ac = new AbortController();
           running.set(s.id, ac);
           req.on("close", () => {
@@ -1076,7 +1125,7 @@ export async function startServer(opts: ServerOptions) {
             store.save(s);
             res.end();
             // Pick up lasting facts for the Memory page, after the reply is complete.
-            if (!ac.signal.aborted && !s.agent && !s.source) void harness!.learn(s.messages, { model: s.model });
+            if (!ac.signal.aborted && !s.agent && !s.source) void harness!.learn(s.messages, { model: s.model, project: s.project });
           }
           return;
         }

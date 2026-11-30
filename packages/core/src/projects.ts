@@ -3,17 +3,23 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { extractText, isDocument } from "./documents.js";
 import { SearchIndex } from "./search-index.js";
+import { MemoryBook } from "./memory.js";
 import type { Tool } from "./tools/builtin.js";
 
 /**
- * A project groups chats around one piece of work: standing instructions and a shelf of files
- * every chat in it can read (briefs, style guides, price lists). It lives in the app data folder,
- * apart from the workspace, so the same project works whichever folder is open.
+ * A project groups chats around one piece of work: standing instructions, a shelf of files every chat
+ * in it can read (briefs, style guides, price lists), an optional working folder the chats run in, and
+ * its own memory (facts about this project only). It lives in the app data folder, apart from the
+ * workspace, so the same project works whichever folder is open.
  */
 export interface Project {
   id: string;
   name: string;
   instructions: string;
+  /** The folder chats in this project work in. Opening the project switches to it. */
+  folder?: string;
+  /** Also use what the assistant remembers about the person everywhere (default true). Off keeps the project sealed. */
+  globalMemory?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -27,6 +33,13 @@ export interface ProjectFile {
 /** Small text files go into every chat's prompt whole; the rest are read on request. */
 const INLINE_BUDGET = 24_000;
 const TEXT_EXT = /\.(md|markdown|txt|csv|tsv|json|ya?ml|html?|xml|ini|toml|log)$/i;
+
+/** A working folder must exist; it is stored as an absolute path. */
+function checkFolder(folder: string): string {
+  const f = path.resolve(folder.trim());
+  if (!fs.statSync(f, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`There is no folder at ${f}.`);
+  return f;
+}
 
 const safeName = (name: string) => {
   const n = path.basename(String(name)).replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").trim();
@@ -45,18 +58,18 @@ export class ProjectStore {
     return path.join(this.folder(id), "files");
   }
 
-  list(): (Project & { files: number; chats?: number })[] {
+  list(): (Project & { files: number; memories: number; chats?: number })[] {
     if (!fs.existsSync(this.dir)) return [];
     return fs
       .readdirSync(this.dir)
       .map((id) => {
         try {
-          return { ...this.get(id)!, files: this.files(id).length };
+          return { ...this.get(id)!, files: this.files(id).length, memories: this.memory(id).list().length };
         } catch {
           return undefined;
         }
       })
-      .filter((p): p is Project & { files: number } => !!p?.id)
+      .filter((p): p is Project & { files: number; memories: number } => !!p?.id)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
@@ -65,7 +78,7 @@ export class ProjectStore {
     return fs.existsSync(f) ? (JSON.parse(fs.readFileSync(f, "utf8")) as Project) : undefined;
   }
 
-  create(p: { name: string; instructions?: string }): Project {
+  create(p: { name: string; instructions?: string; folder?: string; globalMemory?: boolean }): Project {
     const name = String(p.name ?? "").trim().slice(0, 80);
     if (!name) throw new Error("a project needs a name");
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "project";
@@ -73,22 +86,33 @@ export class ProjectStore {
     while (fs.existsSync(this.folder(id))) id = `${slug}-${randomBytes(2).toString("hex")}`;
     const now = new Date().toISOString();
     const proj: Project = { id, name, instructions: String(p.instructions ?? ""), createdAt: now, updatedAt: now };
+    if (typeof p.folder === "string" && p.folder.trim()) proj.folder = checkFolder(p.folder);
+    if (p.globalMemory === false) proj.globalMemory = false;
     fs.mkdirSync(this.filesDir(id), { recursive: true });
     this.write(proj);
     return proj;
   }
 
-  update(id: string, patch: Partial<Pick<Project, "name" | "instructions">>): Project {
+  /** `folder: ""` (or null) removes the working folder. */
+  update(id: string, patch: { name?: string; instructions?: string; folder?: string | null; globalMemory?: boolean }): Project {
     const p = this.get(id);
     if (!p) throw new Error("project not found");
     if (typeof patch.name === "string" && patch.name.trim()) p.name = patch.name.trim().slice(0, 80);
     if (typeof patch.instructions === "string") p.instructions = patch.instructions;
+    if (patch.folder === null || patch.folder === "") delete p.folder;
+    else if (typeof patch.folder === "string") p.folder = checkFolder(patch.folder);
+    if (typeof patch.globalMemory === "boolean") p.globalMemory = patch.globalMemory ? undefined : false;
     this.write(p);
     return p;
   }
 
   remove(id: string) {
     fs.rmSync(this.folder(id), { recursive: true, force: true });
+  }
+
+  /** The project's own memory: facts that apply to this project only. All its entries are "global" within this book. */
+  memory(id: string): MemoryBook {
+    return new MemoryBook(path.join(this.folder(id), "memory.md"));
   }
 
   private write(p: Project) {
@@ -157,6 +181,8 @@ export class ProjectStore {
       s += `\n\nProject files (read any with the project_files tool):\n${files.map((f) => `- ${f.name} (${Math.max(1, Math.round(f.size / 1024))} KB)`).join("\n")}`;
       if (inline.length) s += `\n\n${inline.join("\n")}`;
     }
+    const facts = this.memory(id).items();
+    if (facts.length) s += `\n\n<project_memory>\nThings you remember about this project from earlier chats:\n${facts.map((f) => `- ${f}`).join("\n")}\n</project_memory>`;
     return s + "\n</project>";
   }
 

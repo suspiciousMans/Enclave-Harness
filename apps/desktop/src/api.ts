@@ -25,6 +25,11 @@ export interface Project {
   id: string;
   name: string;
   instructions: string;
+  /** Working folder: opening the project switches to it. */
+  folder?: string;
+  /** False = sealed: the project does not see what the assistant remembers about the person. */
+  globalMemory?: boolean;
+  memories?: number;
   updatedAt: string;
   files: number | { name: string; size: number; updatedAt: string }[];
   chats?: number;
@@ -47,6 +52,10 @@ export interface Goal {
   summary?: string;
   blocker?: string;
   checks: { at: string; ok: boolean; text: string }[];
+}
+export interface ProjectMemory {
+  entries: { id: string; text: string; source: "user" | "assistant" | "learned"; at: string }[];
+  globalMemory: boolean;
 }
 export interface Session extends SessionSummary {
   goal?: Goal;
@@ -475,8 +484,12 @@ export const api = {
   moveSession: (id: string, project: string | null) => req<Session>("PUT", `/api/sessions/${id}`, { project }),
   projects: () => req<Project[]>("GET", "/api/projects"),
   project: (id: string) => req<Project & { files: { name: string; size: number; updatedAt: string }[] }>("GET", `/api/projects/${id}`),
-  createProject: (name: string, instructions = "") => req<Project>("POST", "/api/projects", { name, instructions }),
-  updateProject: (id: string, patch: { name?: string; instructions?: string }) => req<Project>("PUT", `/api/projects/${id}`, patch),
+  createProject: (name: string, instructions = "", folder?: string) => req<Project>("POST", "/api/projects", { name, instructions, folder }),
+  updateProject: (id: string, patch: { name?: string; instructions?: string; folder?: string | null; globalMemory?: boolean }) => req<Project>("PUT", `/api/projects/${id}`, patch),
+  projectMemory: (id: string) => req<ProjectMemory>("GET", `/api/projects/${id}/memory`),
+  addProjectMemory: (id: string, text: string) => req<ProjectMemory>("POST", `/api/projects/${id}/memory`, { text }),
+  updateProjectMemory: (id: string, entry: string, text: string) => req<ProjectMemory>("PUT", `/api/projects/${id}/memory/${encodeURIComponent(entry)}`, { text }),
+  deleteProjectMemory: (id: string, entry: string) => req<ProjectMemory>("DELETE", `/api/projects/${id}/memory/${encodeURIComponent(entry)}`),
   deleteProject: (id: string) => req<{ ok: true }>("DELETE", `/api/projects/${id}`),
   async addProjectFile(id: string, file: File) {
     const buf = new Uint8Array(await file.arrayBuffer());

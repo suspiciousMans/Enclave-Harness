@@ -3,6 +3,7 @@ import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
 import { goalNow, goalProgress, isThinkingLevel, newGoal, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore, writeConfig } from "@enclave/core";
 import { goalLines, goalStatusLine } from "./goal-cli.js";
+import { projectLines } from "./project-cli.js";
 import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 import { memoryLines } from "./memory-cli.js";
@@ -124,6 +125,7 @@ const COMMANDS: [string, string][] = [
   ["/git", "changes · diff [file] · commit [msg] · review · branch <n> · undo"],
   ["/usage", "tokens and cost by model · days"],
   ["/routing", "smart routing · on|off|small <m>|large <m>"],
+  ["/project", "projects: /project <name> moves this chat into one · /project off"],
   ["/memory", "show memory · add [--folder] <fact> · edit <n> <text> · remove <n> · auto on|off"],
   ["/log", "tool calls in this chat"],
   ["/changes", "files changed in this chat"],
@@ -737,7 +739,17 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         notice("Smart routing", routingLines(harness, rest));
         return true;
       case "memory": {
-        notice("Memory", memoryLines(harness, rest, (on) => writeConfig({ ...readConfig(), memoryAuto: on })));
+        const lines = memoryLines(harness, rest, (on) => writeConfig({ ...readConfig(), memoryAuto: on }));
+        const facts = session.project && harness.projects.get(session.project) ? harness.projects.memory(session.project).items() : [];
+        if (facts.length) lines.push("", ui.label("this project"), ...facts.map((f) => ` ${ui.ink("■")} ${f}`));
+        notice("Memory", lines);
+        return true;
+      }
+      case "project":
+      case "projects": {
+        const lines = projectLines(harness, session, rest);
+        store.save(session);
+        notice("Project", lines);
         return true;
       }
       case "log": {

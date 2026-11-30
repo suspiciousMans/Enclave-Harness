@@ -16,6 +16,7 @@ import {
   type ShelfItem,
   type Goal,
   type Project,
+  type ProjectMemory,
   type VoiceSettings,
   type VoiceStatus,
   type ArtifactSummary,
@@ -355,6 +356,14 @@ export default function App() {
   const openSession = async (id: string) => {
     if (busy) return;
     const s = await api.session(id);
+    // A chat in a project with a working folder is shown in that folder.
+    const pf = s.project ? projects.find((x) => x.id === s.project)?.folder : undefined;
+    if (pf && info && pf.toLowerCase() !== info.workspace.toLowerCase()) {
+      await api.saveConfig({ workspace: pf }).then(
+        () => loadInfo(),
+        (e) => setNotice((e as Error).message),
+      );
+    }
     setView("chat");
     setCurrent(s.id);
     setGoal(s.goal);
@@ -487,6 +496,8 @@ export default function App() {
         break;
       case "notice":
         setNotice(e.text);
+        // The engine moved to the project's working folder for this chat.
+        if (/^Working in /.test(e.text)) loadInfo();
         break;
       case "guard":
         // The engine caught a loop or a made-up tool, file or claim: note it on the reply.
@@ -743,8 +754,14 @@ export default function App() {
             <ProjectPicker
               projects={projects}
               current={project}
-              onPick={(id) => (setProject(id), newChat())}
-              onOpen={(id) => setProjectOpen(id)}
+              onPick={async (id) => {
+                setProject(id);
+                // A project with a working folder opens in it.
+                const f = projects.find((x) => x.id === id)?.folder;
+                if (f && f.toLowerCase() !== info.workspace.toLowerCase() && !busy) return switchWorkspace(f);
+                newChat();
+              }}
+              onOpen={(id) => (setDrawer(false), setProjectOpen(id))}
               onCreate={async (name) => {
                 const p = await api.createProject(name).catch((e) => (setNotice((e as Error).message), undefined));
                 if (!p) return;
@@ -788,6 +805,24 @@ export default function App() {
                   >
                     <Icon.Pin />
                   </button>
+                  {!!projects.length && (
+                    <span className="del move" title="Move to a project">
+                      <Icon.Folder />
+                      <select
+                        aria-label={`Move ${s.title} to a project`}
+                        value={s.project ?? ""}
+                        onClick={(ev) => ev.stopPropagation()}
+                        onChange={(ev) => api.moveSession(s.id, ev.target.value || null).then(() => (refreshSessions(), refreshProjects()), (e) => setNotice((e as Error).message))}
+                      >
+                        <option value="">No project</option>
+                        {projects.map((x) => (
+                          <option key={x.id} value={x.id}>
+                            {x.name}
+                          </option>
+                        ))}
+                      </select>
+                    </span>
+                  )}
                   <button
                     className="del exp"
                     title="Export as Markdown into the workspace (Ctrl+Shift+E)"
@@ -962,6 +997,7 @@ export default function App() {
       {projectOpen && (
         <ProjectPanel
           id={projectOpen}
+          workspace={info.workspace}
           onClose={() => (setProjectOpen(undefined), refreshProjects())}
           onDeleted={() => {
             setProjectOpen(undefined);
@@ -2506,7 +2542,10 @@ function ProjectPicker(props: { projects: Project[]; current: string; onPick: (i
           <button key={p.id} className={`proj-row ${p.id === props.current ? "on" : ""}`} onClick={() => props.onPick(p.id)} onDoubleClick={() => props.onOpen(p.id)} title={p.instructions || p.name}>
             <span className="sq" />
             <span className="grow">{p.name}</span>
-            <span className="mono small muted">{typeof p.files === "number" ? p.files : p.files.length}f · {p.chats ?? 0}c</span>
+            <span className="mono small muted" title={`${typeof p.files === "number" ? p.files : p.files.length} files · ${p.chats ?? 0} chats${p.memories ? ` · ${p.memories} remembered` : ""}${p.folder ? ` · works in ${p.folder}` : ""}`}>
+              {p.folder ? "▸ " : ""}
+              {typeof p.files === "number" ? p.files : p.files.length}f · {p.chats ?? 0}c
+            </span>
           </button>
         ))}
         {adding ? (
@@ -2528,23 +2567,32 @@ function ProjectPicker(props: { projects: Project[]; current: string; onPick: (i
       </div>
       {cur && (
         <button className="link-btn mono small proj-edit" onClick={() => props.onOpen(cur.id)}>
-          Instructions and files for {cur.name} →
+          Instructions, folder, memory and files for {cur.name} →
         </button>
       )}
     </div>
   );
 }
 
-/** A project's name, standing instructions and shared files. */
-function ProjectPanel(props: { id: string; onClose: () => void; onDeleted: () => void }) {
+/** A project's name, standing instructions, working folder, own memory and shared files. */
+function ProjectPanel(props: { id: string; workspace: string; onClose: () => void; onDeleted: () => void }) {
   const [p, setP] = useState<Project & { files: { name: string; size: number; updatedAt: string }[] }>();
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState("");
+  const [folder, setFolder] = useState("");
+  const [sealed, setSealed] = useState(false);
+  const [mem, setMem] = useState<ProjectMemory["entries"]>([]);
+  const [fact, setFact] = useState("");
+  const [choosing, setChoosing] = useState(false);
   const [msg, setMsg] = useState("");
   const [drag, setDrag] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    api.project(props.id).then((x) => (setP(x), setName(x.name), setInstructions(x.instructions))).catch((e) => setMsg((e as Error).message));
+    api
+      .project(props.id)
+      .then((x) => (setP(x), setName(x.name), setInstructions(x.instructions), setFolder(x.folder ?? ""), setSealed(x.globalMemory === false)))
+      .catch((e) => setMsg((e as Error).message));
+    api.projectMemory(props.id).then((m) => setMem(m.entries)).catch(() => {});
   }, [props.id]);
   const add = async (list: FileList | File[]) => {
     for (const f of Array.from(list)) {
@@ -2553,18 +2601,20 @@ function ProjectPanel(props: { id: string; onClose: () => void; onDeleted: () =>
       if (files) setP((x) => x && { ...x, files }), setMsg("");
     }
   };
+  const memory = (run: Promise<ProjectMemory>) => run.then((m) => (setMem(m.entries), setMsg("")), (e) => setMsg((e as Error).message));
   const save = async () => {
-    await api.updateProject(props.id, { name, instructions }).then(
+    await api.updateProject(props.id, { name, instructions, folder: folder.trim() || null, globalMemory: !sealed }).then(
       () => props.onClose(),
       (e) => setMsg((e as Error).message),
     );
   };
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
+      {choosing && <FolderPicker start={folder || props.workspace} current={folder || props.workspace} onPick={(d) => (setFolder(d), setChoosing(false))} onClose={() => setChoosing(false)} />}
+      <div className="modal project-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h2>Project</h2>
-          <button className="icon-btn" onClick={props.onClose}>
+          <button className="icon-btn" aria-label="Close" onClick={props.onClose}>
             <Icon.X />
           </button>
         </div>
@@ -2581,7 +2631,51 @@ function ProjectPanel(props: { id: string; onClose: () => void; onDeleted: () =>
             <section>
               <h3>Instructions</h3>
               <p className="muted small">Every chat in this project follows these: who it is for, tone, what to always or never do.</p>
-              <textarea className="input" rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="For the Acme rebrand. Write in Acme's voice: plain, warm, no jargon. Prices are in the price list file." />
+              <textarea className="input" rows={4} value={instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="For the Acme rebrand. Write in Acme's voice: plain, warm, no jargon. Prices are in the price list file." />
+            </section>
+            <section>
+              <h3>Working folder</h3>
+              <p className="muted small">Chats in this project work in this folder. Opening the project switches to it. Leave empty to use whichever folder is open.</p>
+              <div className="folder-row">
+                <input className="input mono" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="No folder: uses the open one" aria-label="Working folder" />
+                <button className="btn ghost" onClick={() => setChoosing(true)}>
+                  <Icon.Folder /> Choose…
+                </button>
+                {folder && (
+                  <button className="link-btn mono small" onClick={() => setFolder("")}>
+                    Clear
+                  </button>
+                )}
+              </div>
+            </section>
+            <section>
+              <h3>Memory</h3>
+              <p className="muted small">Facts the assistant keeps for this project only. It adds them as you work; edit or remove any.</p>
+              <div className="ruled tool-list">
+                {mem.map((e) => (
+                  <ProjectFact key={e.id} e={e} onSave={(text) => memory(api.updateProjectMemory(props.id, e.id, text))} onDelete={() => memory(api.deleteProjectMemory(props.id, e.id))} />
+                ))}
+                {!mem.length && <div className="muted small pad">Nothing yet.</div>}
+              </div>
+              <form
+                className="folder-row"
+                onSubmit={(ev) => {
+                  ev.preventDefault();
+                  if (fact.trim()) memory(api.addProjectMemory(props.id, fact.trim())).then(() => setFact(""));
+                }}
+              >
+                <input className="input" value={fact} onChange={(e) => setFact(e.target.value)} placeholder="Add a fact, e.g. The client prefers email over calls" aria-label="Add a fact" />
+                <button className="btn ghost" type="submit" disabled={!fact.trim()}>
+                  Add
+                </button>
+              </form>
+              <label className="check-row">
+                <input type="checkbox" checked={!sealed} onChange={(e) => setSealed(!e.target.checked)} />
+                <span>
+                  Also use what the assistant remembers about me everywhere
+                  <span className="muted small"> · turn off to keep this project sealed (client work, confidential topics)</span>
+                </span>
+              </label>
             </section>
             <section
               className={drag ? "drop-on" : ""}
@@ -2597,7 +2691,7 @@ function ProjectPanel(props: { id: string; onClose: () => void; onDeleted: () =>
                     <span className="grow">
                       <Icon.File /> <span className="mono">{f.name}</span> <span className="muted small mono">{Math.max(1, Math.round(f.size / 1024))} KB</span>
                     </span>
-                    <button className="icon-btn" title="Remove from the project" onClick={() => api.removeProjectFile(p.id, f.name).then((files) => setP({ ...p, files }))}>
+                    <button className="icon-btn" title="Remove from the project" aria-label={`Remove ${f.name}`} onClick={() => api.removeProjectFile(p.id, f.name).then((files) => setP({ ...p, files }))}>
                       <Icon.Trash />
                     </button>
                   </div>
@@ -2622,6 +2716,33 @@ function ProjectPanel(props: { id: string; onClose: () => void; onDeleted: () =>
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+/** One remembered fact: click the text to edit it. */
+function ProjectFact(props: { e: ProjectMemory["entries"][number]; onSave: (text: string) => void; onDelete: () => void }) {
+  const [editing, setEditing] = useState(false);
+  return (
+    <div className="tool-row">
+      {editing ? (
+        <input
+          className="input grow"
+          autoFocus
+          defaultValue={props.e.text}
+          aria-label="Edit fact"
+          onBlur={(ev) => (ev.currentTarget.value.trim() && ev.currentTarget.value !== props.e.text && props.onSave(ev.currentTarget.value), setEditing(false))}
+          onKeyDown={(ev) => (ev.key === "Enter" && ev.currentTarget.blur()) || (ev.key === "Escape" && setEditing(false))}
+        />
+      ) : (
+        <button className="grow fact-text" title="Click to edit" onClick={() => setEditing(true)}>
+          {props.e.text}
+          {props.e.source === "learned" && <span className="tag learned">Learned</span>}
+        </button>
+      )}
+      <button className="icon-btn" title="Forget this" aria-label="Forget this fact" onClick={props.onDelete}>
+        <Icon.Trash />
+      </button>
     </div>
   );
 }
