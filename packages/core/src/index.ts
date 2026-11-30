@@ -13,7 +13,7 @@ export * from "./server.js";
 export { AnthropicProvider } from "./providers/anthropic.js";
 export { OpenAICompatProvider } from "./providers/openai-compat.js";
 export { BUILTIN_TOOLS, confine, globToRegExp, type Tool } from "./tools/builtin.js";
-export { McpManager, serveToolsOverStdio } from "./tools/mcp.js";
+export { McpManager, mcpToolName, serveToolsOverStdio, testMcpServer, type McpToolInfo } from "./tools/mcp.js";
 export * from "./policy.js";
 export * from "./sandbox.js";
 export * from "./changes.js";

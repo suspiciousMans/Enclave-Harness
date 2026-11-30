@@ -13,14 +13,15 @@ import { listFolders, listTree } from "./folders.js";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createSkill, deleteSkill } from "./skills.js";
-import { listTemplates, loadTemplate } from "./template.js";
+import { listTemplates, loadTemplate, type McpServerConfig } from "./template.js";
+import { mcpToolName, testMcpServer } from "./tools/mcp.js";
 import { sandboxKind } from "./sandbox.js";
 import { Scheduler, TaskStore, describeSchedule, type ScheduledTask } from "./scheduler.js";
 import { loadPolicy, policySummary, templateAllowed } from "./policy.js";
 import { priceLabel } from "./models.js";
 import { NoticeCenter, type UpdateSettings } from "./notices.js";
 import { VERSION } from "./version.js";
-import { BUILTIN_CONNECTORS, detectDriveFolders, emailPreset, testConnector, type BuiltinConnector } from "./connectors/index.js";
+import { CATALOG, fromCatalog, BUILTIN_CONNECTORS, detectDriveFolders, emailPreset, testConnector, type BuiltinConnector } from "./connectors/index.js";
 import { connectorAllowed } from "./policy.js";
 import { downloadWhisperModel, speak, stopSpeaking, transcribe, voiceStatus, WHISPER_MODELS, type VoiceSettings } from "./voice.js";
 import { newTeamCode, readFolder, Shelf, TeamSharing, writeFolder, type ShareKind, type SharePayload } from "./sharing.js";
@@ -534,6 +535,92 @@ export async function startServer(opts: ServerOptions) {
         if (e instanceof HttpError) throw e;
         const m = (e as Error).message;
         throw new HttpError(m === "task not found" ? 404 : 400, m);
+      }
+      if (a === "mcp") {
+        const secretKey = /token|key|secret|pass|auth/i;
+        const mask = (v: string) => `…${v.slice(-4)}`;
+        const maskCfg = (c: McpServerConfig): McpServerConfig => ({
+          ...c,
+          ...(c.env ? { env: Object.fromEntries(Object.entries(c.env).map(([k, v]) => [k, secretKey.test(k) && v ? mask(v) : v])) } : {}),
+          ...(c.headers ? { headers: Object.fromEntries(Object.entries(c.headers).map(([k, v]) => [k, v ? mask(v) : v])) } : {}),
+          args: c.args?.map((x) => (/^[a-z]+:\/\/[^/]*:[^/]*@/i.test(x) ? x.replace(/:\/\/([^:/]*):[^@]*@/, "://$1:…@") : x)),
+        });
+        const view = () => {
+          const h = harness!;
+          const names = Object.keys(h.template.mcp);
+          // A server switched off is dropped by the admin policy filter only if not allowed; it stays in cfg.mcp.
+          for (const n of Object.keys(cfg.mcp ?? {})) if (!names.includes(n) && cfg.mcp![n].disabled) names.push(n);
+          return {
+            catalog: CATALOG,
+            servers: names.map((name) => {
+              const c = h.template.mcp[name] ?? cfg.mcp![name];
+              const offered = h.mcpOffered[name] ?? [];
+              return {
+                name,
+                config: maskCfg(c),
+                source: cfg.mcp?.[name] ? "user" : "template",
+                status: c.disabled ? "off" : h.mcpErrors[name] ? "error" : h.mcpOffered[name] ? "on" : "off",
+                error: h.mcpErrors[name],
+                tools: offered.map((t) => ({ ...t, policy: h.tools.get(mcpToolName(name, t.name))?.policy ?? c.tools?.[t.name] ?? c.policy ?? "ask" })),
+              };
+            }),
+          };
+        };
+        // Real secrets for a config the person edited: a masked value ("…abcd") keeps what was saved.
+        const unmask = (name: string, c: McpServerConfig): McpServerConfig => {
+          const old = cfg.mcp?.[name] ?? harness!.template.mcp[name];
+          const fix = (now?: Record<string, string>, was?: Record<string, string>) => now && Object.fromEntries(Object.entries(now).map(([k, v]) => [k, v.startsWith("…") && was?.[k] ? was[k] : v]));
+          return { ...c, ...(c.env ? { env: fix(c.env, old?.env) } : {}), ...(c.headers ? { headers: fix(c.headers, old?.headers) } : {}), ...(c.args && old?.args ? { args: c.args.map((x, i) => (x.includes(":…@") && old.args![i] ? old.args![i] : x)) } : {}) };
+        };
+        const apply = async () => {
+          writeConfig(cfg, base);
+          await loadHarness(templateRef);
+          return send(res, 200, view());
+        };
+        if (!b && req.method === "GET") return send(res, 200, view());
+        if (b === "test" && req.method === "POST") {
+          const { config, name, catalog } = await body(req);
+          try {
+            const c = catalog ? fromCatalog(CATALOG.find((e) => e.id === catalog.id) ?? (() => { throw new Error("unknown catalog entry"); })(), catalog.values ?? {}) : unmask(String(name ?? ""), config ?? {});
+            return send(res, 200, { ok: true, tools: await testMcpServer(c) });
+          } catch (e) {
+            return send(res, 200, { ok: false, error: (e as Error).message });
+          }
+        }
+        if (b && b !== "test") {
+          const name = b.replace(/[^\w-]/g, "_");
+          if (req.method === "PUT") {
+            const { config, catalog } = await body(req);
+            let c: McpServerConfig;
+            try {
+              c = catalog ? fromCatalog(CATALOG.find((e) => e.id === catalog.id) ?? (() => { throw new Error("unknown catalog entry"); })(), catalog.values ?? {}) : unmask(name, config ?? {});
+            } catch (e) {
+              throw new HttpError(400, (e as Error).message);
+            }
+            if (!c.url && !c.command) throw new HttpError(400, "Give a command to run or an address (https://…).");
+            if (policy?.mcp === false || (Array.isArray(policy?.mcp) && !policy!.mcp.includes(name))) throw new HttpError(403, "Your organisation's policy does not allow this connector.");
+            cfg = { ...cfg, mcp: { ...(cfg.mcp ?? {}), [name]: { ...(cfg.mcp?.[name]?.tools ? { tools: cfg.mcp[name].tools } : {}), ...c } } };
+            return apply();
+          }
+          if (req.method === "PATCH") {
+            // Switch off or on, or set what the assistant may do with a tool. A template's server is copied to the user's list first.
+            const cur = cfg.mcp?.[name] ?? harness!.template.mcp[name];
+            if (!cur) throw new HttpError(404, "no such connector");
+            const { disabled, policy: pol, tool } = await body(req);
+            const next: McpServerConfig = { ...cur };
+            if (typeof disabled === "boolean") next.disabled = disabled || undefined;
+            if (tool && typeof tool.name === "string" && ["allow", "ask", "deny"].includes(tool.policy)) next.tools = { ...(cur.tools ?? {}), [tool.name]: tool.policy };
+            else if (["allow", "ask", "deny"].includes(pol)) (next.policy = pol), delete next.tools;
+            cfg = { ...cfg, mcp: { ...(cfg.mcp ?? {}), [name]: next } };
+            return apply();
+          }
+          if (req.method === "DELETE") {
+            if (!cfg.mcp?.[name]) throw new HttpError(404, "Only connectors you added can be removed. Switch a template's connector off instead.");
+            const { [name]: _gone, ...rest } = cfg.mcp;
+            cfg = { ...cfg, mcp: rest };
+            return apply();
+          }
+        }
       }
       if (a === "connectors") {
         if (b === "detect" && req.method === "GET") {

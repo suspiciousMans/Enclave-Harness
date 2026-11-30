@@ -81,6 +81,7 @@ import * as ui from "./ui.js";
 import { runTui } from "./tui.js";
 import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
+import { mcpConnectorsCommand, CONNECTOR_HELP } from "./connectors-cli.js";
 import { memoryLines } from "./memory-cli.js";
 import { agentsCommand, workflowsCommand } from "./studio-cli.js";
 import { noticeLines } from "./tui.js";
@@ -150,6 +151,7 @@ ${ui.label("usage")}
   enclave projects                    Projects · new "<name>" · add <id> <files…> · show <id>
               [--project <id>]         Chat or run inside a project (its instructions and files)
   enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
+${CONNECTOR_HELP}
   enclave mcp serve <name>            Serve a built-in connector over MCP (stdio) to other apps
   enclave voice [download <model>]    Voice input and read-aloud on this machine
   enclave say "<text>"                Read text aloud with this computer's voice
@@ -462,6 +464,7 @@ async function projectsCommand(harness: Harness) {
 }
 
 async function connectorsCommand(harness: Harness) {
+  if (await mcpConnectorsCommand(harness, positional, flags)) return;
   const [, sub, name] = positional;
   if (sub === "test") {
     if (!BUILTIN_CONNECTORS.includes(name as BuiltinConnector)) throw new Error(`usage: enclave connectors test <${BUILTIN_CONNECTORS.join("|")}>`);
@@ -482,8 +485,8 @@ async function connectorsCommand(harness: Harness) {
     const found = detectDriveFolders();
     if (found.length) console.log(mute(`   drive folders on this machine: ${found.map((f) => f.name).join(", ")} (turn on in the app's Settings)`));
   }
-  for (const [n, c] of Object.entries(harness.template.mcp)) console.log(` ${harness.mcpErrors[n] ? red("■") : ui.ink("■")} ${ui.pad(bold(n), 12)} ${mute(c.url ?? [c.command, ...(c.args ?? [])].join(" "))}${harness.mcpErrors[n] ? red(` ${harness.mcpErrors[n]}`) : ""}`);
-  console.log(mute(" Set up in the app (Settings > Connectors) or in config.json under \"connectors\". enclave connectors test <name> checks one."));
+  for (const [n, c] of Object.entries(harness.template.mcp)) console.log(` ${c.disabled ? mute("□") : harness.mcpErrors[n] ? red("■") : ui.ink("■")} ${ui.pad(bold(n), 12)}${c.disabled ? mute("off  ") : ""} ${mute(c.url ?? [c.command, ...(c.args ?? [])].join(" "))}${harness.mcpErrors[n] ? red(` ${harness.mcpErrors[n]}`) : ""}`);
+  console.log(mute(" Set up in the app (Connectors) or with enclave connectors catalog / add. enclave connectors test <name> checks one."));
 }
 
 async function readStdin(): Promise<string> {

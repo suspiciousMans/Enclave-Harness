@@ -190,6 +190,37 @@ export interface MemoryState {
   auto: boolean;
 }
 
+export interface CatalogField {
+  key: string;
+  label: string;
+  as: "arg" | "env" | "header";
+  placeholder?: string;
+  secret?: boolean;
+  optional?: boolean;
+}
+export interface CatalogEntry {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  runner: "npx" | "uvx";
+  fields: CatalogField[];
+  policy: "ask" | "allow";
+  note?: string;
+}
+export interface McpServerView {
+  name: string;
+  config: McpServer;
+  source: "user" | "template";
+  status: "on" | "off" | "error";
+  error?: string;
+  tools: { name: string; description: string; policy: ToolPolicy }[];
+}
+export interface McpState {
+  catalog: CatalogEntry[];
+  servers: McpServerView[];
+}
+
 export interface McpServer {
   command?: string;
   args?: string[];
@@ -197,6 +228,9 @@ export interface McpServer {
   headers?: Record<string, string>;
   env?: Record<string, string>;
   policy?: "allow" | "ask" | "deny";
+  disabled?: boolean;
+  catalog?: string;
+  tools?: Record<string, ToolPolicy>;
 }
 export interface ScheduledTask {
   id: string;
@@ -441,6 +475,11 @@ export const api = {
   removeMemory: (id: string) => req<MemoryState>("DELETE", `/api/memory/${id}`),
   clearMemory: () => req<MemoryState>("DELETE", "/api/memory"),
   memoryAuto: (on: boolean) => req<MemoryState>("PATCH", "/api/memory/auto", { on }),
+  mcp: () => req<McpState>("GET", "/api/mcp"),
+  testMcp: (b: { catalog?: { id: string; values: Record<string, string> }; config?: McpServer; name?: string }) => req<{ ok: boolean; tools?: { name: string; description: string }[]; error?: string }>("POST", "/api/mcp/test", b),
+  saveMcp: (name: string, b: { catalog?: { id: string; values: Record<string, string> }; config?: McpServer }) => req<McpState>("PUT", `/api/mcp/${encodeURIComponent(name)}`, b),
+  patchMcp: (name: string, b: { disabled?: boolean; policy?: ToolPolicy; tool?: { name: string; policy: ToolPolicy } }) => req<McpState>("PATCH", `/api/mcp/${encodeURIComponent(name)}`, b),
+  removeMcp: (name: string) => req<McpState>("DELETE", `/api/mcp/${encodeURIComponent(name)}`),
   audit: (session?: string, limit = 300) => req<AuditEntry[]>("GET", `/api/audit?limit=${limit}${session ? `&session=${session}` : ""}`),
   /** Upload a file into the workspace's attachments/ folder; returns its workspace path. */
   async upload(file: File): Promise<string> {

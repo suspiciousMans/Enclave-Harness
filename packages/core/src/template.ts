@@ -45,6 +45,10 @@ export interface McpServerConfig {
   url?: string;
   headers?: Record<string, string>;
   policy?: ToolPolicy;
+  /** Switched off: kept in the list but not connected. */
+  disabled?: boolean;
+  /** The catalog entry this was added from, for the icon and the fields shown when editing. */
+  catalog?: string;
   /** Per-tool override, e.g. { delete_record: deny } */
   tools?: Record<string, ToolPolicy>;
 }
