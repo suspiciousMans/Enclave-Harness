@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { cleanSubagentSettings } from "./subagents.js";
 import path from "node:path";
 import { appDataDir, configFile } from "./paths.js";
 
@@ -28,6 +29,8 @@ export interface UserConfig {
   updates?: import("./notices.js").UpdateSettings;
   /** The guard that catches loops and made-up tools, files and claims (on by default). */
   guard?: import("./guard.js").GuardSettings;
+  /** Subagents: on or off, and their limits. */
+  subagents?: import("./subagents.js").SubagentSettings;
   /** Thinking level for new chats, and the loading animation style. */
   thinking?: import("./types.js").ThinkingLevel;
   animation?: "shred" | "ledger" | "seal" | "minimal";
@@ -68,6 +71,7 @@ export function cleanConfig(raw: unknown): UserConfig {
   if (["off", "low", "medium", "high", "max"].includes(raw.thinking as string)) c.thinking = raw.thinking as UserConfig["thinking"];
   if (["shred", "ledger", "seal", "minimal"].includes(raw.animation as string)) c.animation = raw.animation as UserConfig["animation"];
   if (isObject(raw.guard)) c.guard = { ...(typeof raw.guard.enabled === "boolean" ? { enabled: raw.guard.enabled } : {}), ...(typeof raw.guard.maxNudges === "number" && raw.guard.maxNudges >= 1 && raw.guard.maxNudges <= 20 ? { maxNudges: Math.round(raw.guard.maxNudges) } : {}) };
+  if (isObject(raw.subagents)) c.subagents = cleanSubagentSettings(raw.subagents);
   if (isObject(raw.routing)) c.routing = { ...(typeof raw.routing.enabled === "boolean" ? { enabled: raw.routing.enabled } : {}), ...(isText(raw.routing.small) ? { small: raw.routing.small } : {}), ...(isText(raw.routing.large) ? { large: raw.routing.large } : {}) };
   if (typeof raw.memoryAuto === "boolean") c.memoryAuto = raw.memoryAuto;
   if (isObject(raw.voice)) c.voice = raw.voice as UserConfig["voice"];

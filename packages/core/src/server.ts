@@ -81,6 +81,7 @@ export async function startServer(opts: ServerOptions) {
       connectors: cfg.connectors,
       browser: cfg.browser,
       guard: cfg.guard,
+      subagents: cfg.subagents,
       memoryAuto: cfg.memoryAuto,
       routing: cfg.routing,
     });
@@ -1070,6 +1071,12 @@ export async function startServer(opts: ServerOptions) {
         if (c === "stop" && req.method === "POST") {
           running.get(s.id)?.abort();
           return send(res, 200, { ok: true });
+        }
+        if (c === "stop-subagent" && req.method === "POST") {
+          // One subagent only: the run that started it carries on with a note that it was stopped.
+          if (!running.has(s.id)) return send(res, 409, { error: "nothing is running" });
+          const { id } = await body(req);
+          return send(res, 200, { ok: harness!.stopSubagent(String(id ?? "")) });
         }
         if ((c === "messages" || c === "goal") && req.method === "POST") {
           const { text, model, files, thinking, maxRounds } = await body(req);

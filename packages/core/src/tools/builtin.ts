@@ -13,6 +13,8 @@ export interface ToolContext {
   dataDir?: string;
   /** The chat this call belongs to, for tools that keep per-chat state (artifacts). */
   sessionId?: string;
+  /** The id of this tool call. */
+  callId?: string;
   /** Index in the chat of the assistant message that made this call. */
   messageIndex?: number;
   signal?: AbortSignal;

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { cleanSubagentSettings } from "./subagents.js";
 import path from "node:path";
 import YAML from "yaml";
 export { loadSkills, type Skill } from "./skills.js";
@@ -82,6 +83,8 @@ export interface HarnessTemplate {
   maxTurns?: number;
   /** Seconds of silence from a model before it is cut off and asked again (before the first token, and mid-reply). */
   stallSeconds?: { first?: number; stream?: number };
+  /** Subagents: switch off, or set limits for this client. */
+  subagents?: import("./subagents.js").SubagentSettings;
   /** Where a client build looks for its updates (owner/repo on GitHub). */
   updates?: { repo?: string };
   /** Embedding model for search by meaning, e.g. { provider: ollama, model: nomic-embed-text }. Optional. */
@@ -159,6 +162,7 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     workspace: raw.workspace,
     maxTurns: raw.maxTurns ?? 50,
     stallSeconds: raw.stallSeconds,
+    subagents: raw.subagents ? cleanSubagentSettings(raw.subagents) : undefined,
     embeddings: raw.embeddings,
     sandbox: raw.sandbox,
     sandboxNetwork: raw.sandboxNetwork,
