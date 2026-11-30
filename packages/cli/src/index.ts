@@ -788,7 +788,15 @@ function speakReplies(harness: Harness, emit: (e: AgentEvent) => void): (e: Agen
   };
 }
 
-async function confirm(rl: readline.Interface, name: string, input: Record<string, unknown>) {
+/** Permits asked at the same moment are put to the person one at a time, so none is dropped. */
+let confirmChain: Promise<unknown> = Promise.resolve();
+function confirm(rl: readline.Interface, name: string, input: Record<string, unknown>): Promise<boolean> {
+  const turn = confirmChain.then(() => confirmOne(rl, name, input));
+  confirmChain = turn.catch(() => {});
+  return turn;
+}
+
+async function confirmOne(rl: readline.Interface, name: string, input: Record<string, unknown>) {
   console.log(`\n${ui.approvalBox(name, input)}`);
   const a = (await rl.question(`${amber("┃")} ${ui.bold("y")} allow  ${ui.bold("n")} decline ${amber("›")} `)).trim().toLowerCase();
   const ok = a === "y" || a === "yes";

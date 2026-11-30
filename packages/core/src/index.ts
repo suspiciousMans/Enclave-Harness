@@ -37,3 +37,5 @@ export * from "./folders.js";
 export * from "./router.js";
 export * from "./usage.js";
 export * from "./git.js";
+export * from "./aside.js";
+export * from "./queue.js";

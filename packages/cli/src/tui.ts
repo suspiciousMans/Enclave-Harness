@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
-import { goalNow, goalProgress, isThinkingLevel, newGoal, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore, writeConfig } from "@enclave/core";
+import { goalNow, goalProgress, isThinkingLevel, newGoal, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, PromptQueue, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore, writeConfig } from "@enclave/core";
 import { goalLines, goalStatusLine } from "./goal-cli.js";
 import { projectLines } from "./project-cli.js";
 import * as ui from "./ui.js";
@@ -133,6 +133,8 @@ const COMMANDS: [string, string][] = [
   ["/artifacts", "artifacts in this chat · /artifacts save <id> writes one to the workspace"],
   ["/export", "save this chat as Markdown in the workspace"],
   ["/attach", "attach a file: /attach <path> (or drop a file on the terminal)"],
+  ["/btw", "ask a quick side question while it works: /btw <question>"],
+  ["/queue", "waiting prompts · rm|up|down|edit <n> · clear · resume"],
   ["/new", "new chat"],
   ["/speak", "read replies aloud on this computer: /speak on|off"],
   ["/agent", "talk to a custom agent: /agent <name> · /agent off"],
@@ -167,6 +169,9 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   let histIdx = -1;
   let scroll = 0; // lines scrolled up from the bottom
   let running: AbortController | undefined;
+  const queue = new PromptQueue();
+  /** Permits are answered one at a time, in the order they were asked. */
+  let approvalChain: Promise<unknown> = Promise.resolve();
   let tick = 0;
   /** Ctrl+T: show every line of the model's reasoning instead of the folded view. */
   let showThinking = false;
@@ -284,7 +289,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   function blockLines(b: Block, w: number): string[] {
     // Running tools and live reasoning animate, so they are drawn fresh each frame.
     const running = (b.kind === "tool" && b.result === undefined) || (b.kind === "thinking" && !b.end);
-    const key = `${w}|${b.kind === "tool" ? `${b.result !== undefined}|${b.decision}|${b.isError}|${approval?.id === b.id}` : b.kind === "notice" ? b.lines.length : b.kind === "thinking" ? `${b.text.length}|${showThinking}` : (b as { text: string }).text.length}`;
+    const key = `${w}|${b.kind === "tool" ? `${b.result !== undefined}|${b.decision}|${b.isError}|${approval?.id === b.id}` : b.kind === "notice" ? `${b.lines.length}|${b.lines.join("").length}` : b.kind === "thinking" ? `${b.text.length}|${showThinking}` : (b as { text: string }).text.length}`;
     if (!running) {
       const hit = cache.get(b);
       if (hit && hit.key === key) return hit.lines;
@@ -497,8 +502,13 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const text = input;
     const prompt = ui.bold(ui.ink("›"));
     const att = pendingFiles.length ? [`  ${ui.blue("▤")} ${ui.mute(pendingFiles.map((f) => f.replace(/^attachments\//, "")).join("   "))}`] : [];
+    if (queue.items.length) {
+      const shown = queue.items.slice(0, 3).map((q, i) => `  ${ui.amber("▸")} ${ui.mute(`${i + 1}`)} ${ui.short(q.text.replace(/\s+/g, " "), w - 12)}`);
+      if (queue.items.length > 3) shown.push(ui.mute(`    + ${queue.items.length - 3} more · /queue`));
+      att.unshift(ui.mute(`  ${queue.paused ? "QUEUE PAUSED · /queue resume" : "UP NEXT"}`), ...shown);
+    }
     if (!text) {
-      const ph = running ? (approval ? "Answer the permit: y, a or n" : "Working… esc to stop") : `Message ${product}…  / for commands and skills`;
+      const ph = running ? (approval ? "Answer the permit: y, a or n" : "Working… type to queue a prompt, /btw to ask aside, esc to stop") : `Message ${product}…  / for commands and skills`;
       return { lines: [...att, `  ${prompt} ${ui.mute(ph)}`], row: att.length, col: 4 };
     }
     // Hard wrap so the cursor maps cleanly to a row and column.
@@ -624,6 +634,42 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         stopSpeaking();
         quit();
         return true;
+      case "btw": {
+        const q = rest.join(" ").trim();
+        if (!q) {
+          notice("btw", [ui.mute("Usage: /btw <question>. Answered on the side; your task is not interrupted.")]);
+          return true;
+        }
+        const block = { kind: "notice" as const, title: "btw · " + q.slice(0, 60), lines: [ui.mute("thinking…")] };
+        blocks.push(block);
+        harness
+          .aside(session.messages, q, { model: modelRef })
+          .then((a) => (block.lines = a.split("\n").map((l) => l)))
+          .catch((e) => (block.lines = [ui.red((e as Error).message)]))
+          .finally(draw);
+        return true;
+      }
+      case "queue": {
+        const [sub, arg] = rest;
+        const n = Number(arg) - 1;
+        const it = queue.items[n];
+        if (!sub) {
+          notice("Queue", queue.items.length ? [...queue.items.map((q, i) => `${ui.mute(String(i + 1))} ${ui.short(q.text.replace(/\s+/g, " "), 90)}`), ui.mute(queue.paused ? "Paused · /queue resume" : "Runs in order after the current reply. /queue rm|up|down|edit <n> · clear")] : [ui.mute("Nothing waiting. Type while it works to add prompts.")]);
+        } else if (sub === "clear") (queue.clear(), notice("Queue", [ui.mute("Cleared.")]));
+        else if (sub === "resume") {
+          queue.paused = false;
+          if (!running) startNext();
+        } else if (!it) notice("Queue", [ui.red("No such item. See /queue")]);
+        else if (sub === "rm") queue.remove(it.id);
+        else if (sub === "up") queue.move(it.id, n - 1);
+        else if (sub === "down") queue.move(it.id, n + 1);
+        else if (sub === "edit") {
+          input = it.text;
+          cursor = input.length;
+          queue.remove(it.id);
+        } else notice("Queue", [ui.red("Try /queue rm|up|down|edit <n>, clear or resume")]);
+        return true;
+      }
       case "speak":
         speaking = rest[0] === "on" ? true : rest[0] === "off" ? false : !speaking;
         if (!speaking) stopSpeaking();
@@ -828,6 +874,39 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   }
 
   // ---------- sending ----------
+  /** Hold one permit for the person; resolves false at once if Stop was pressed. */
+  function ask(call: { id: string; name: string; input: Record<string, unknown> }): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      if (!running || running.signal.aborted) return resolve(false);
+      const sig = running.signal;
+      process.stdout.write("\x07");
+      const onAbort = () => approval?.id === call.id && approval.resolve(false);
+      approval = {
+        id: call.id,
+        name: call.name,
+        input: call.input,
+        resolve: (ok) => {
+          sig.removeEventListener("abort", onAbort);
+          const t = blocks.find((b): b is ToolBlock => b.kind === "tool" && b.id === call.id);
+          if (t) t.decision = ok ? "approved" : "declined";
+          const a = [...activity].reverse().find((x) => x.name === call.name && x.ok === undefined);
+          if (a) a.decision = ok ? "approved" : "declined";
+          approval = undefined;
+          resolve(ok);
+          draw();
+        },
+      };
+      sig.addEventListener("abort", onAbort, { once: true });
+      draw();
+    });
+  }
+
+  /** Run the next waiting prompt, unless the queue is paused or empty. */
+  function startNext() {
+    const next = queue.next();
+    if (next) void send(next.text);
+  }
+
   async function send(text: string) {
     if (/^\d$/.test(text) && !blocks.length) {
       const s = harness.template.brand.suggestions?.[Number(text) - 1];
@@ -962,30 +1041,17 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         emit: onEvent,
         approve: (call: { id: string; name: string; input: Record<string, unknown> }) => {
           if (alwaysAllow.has(call.name)) return Promise.resolve(true);
-          return new Promise<boolean>((resolve) => {
-            approval = {
-              id: call.id,
-              name: call.name,
-              input: call.input,
-              resolve: (ok) => {
-                const t = blocks.find((b): b is ToolBlock => b.kind === "tool" && b.id === call.id);
-                if (t) t.decision = ok ? "approved" : "declined";
-                const a = [...activity].reverse().find((x) => x.name === call.name && x.ok === undefined);
-                if (a) a.decision = ok ? "approved" : "declined";
-                approval = undefined;
-                resolve(ok);
-                draw();
-              },
-            };
-            running?.signal.addEventListener("abort", () => approval?.resolve(false), { once: true });
-            draw();
-          });
+          // Several calls can ask at once; show them one by one so none is lost.
+          const turn = approvalChain.then(() => ask(call));
+          approvalChain = turn.catch(() => {});
+          return turn;
         },
       };
       if (session.goal && (isGoal || resume)) await harness.runGoal(session.messages, session.goal, runOpts);
       else await harness.run(session.messages, runOpts);
     } catch (e) {
       blocks.push({ kind: "error", text: running?.signal.aborted ? "Stopped." : `Error: ${(e as Error).message}` });
+      if (!running?.signal.aborted) queue.paused = queue.items.length > 0;
     } finally {
       clearInterval(timer);
       const stopped = running?.signal.aborted;
@@ -997,6 +1063,13 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       running = undefined;
       approval = undefined;
       store.save(session);
+      if (stopped) {
+        // Stop means stop: whatever is waiting stays waiting until the person says so.
+        if (queue.items.length) {
+          queue.paused = true;
+          notice("Stopped", [ui.mute(`${queue.items.length} prompt${queue.items.length === 1 ? "" : "s"} waiting. /queue resume to continue, /queue clear to drop them.`)]);
+        }
+      } else startNext();
       draw();
       // Pick up lasting facts for later chats once the reply is complete.
       if (!stopped && !session.agent)
@@ -1056,7 +1129,15 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       }
       const text = input.trim();
       if (!text) return;
-      if (running && !text.startsWith("/")) return; // one run at a time
+      if (running && !text.startsWith("/")) {
+        // One run at a time: anything typed meanwhile waits its turn.
+        queue.add(text, []);
+        history.unshift(text);
+        histIdx = -1;
+        input = "";
+        cursor = 0;
+        return draw();
+      }
       history.unshift(text);
       histIdx = -1;
       input = "";

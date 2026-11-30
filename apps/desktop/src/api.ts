@@ -544,6 +544,7 @@ export const api = {
       ctl?.abort();
     };
   },
+  btw: (id: string, question: string, model?: string) => req<{ answer: string; running: boolean }>("POST", `/api/sessions/${id}/btw`, { question, model }),
   stop: (id: string) => req<{ ok: true }>("POST", `/api/sessions/${id}/stop`),
   skills: () => req<SkillInfo[]>("GET", "/api/skills"),
   skill: (name: string) => req<SkillInfo>("GET", `/api/skills/${encodeURIComponent(name)}`),
