@@ -4304,6 +4304,9 @@ select.input:disabled {
   }
   .goal-card.closed .goal-ask p:not(:first-of-type) {
     display: none;
+  }
+}
+
 /* ---------- prompt queue, btw answers, held banner ---------- */
 .queue,
 .aside {
