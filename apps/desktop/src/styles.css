@@ -4509,6 +4509,8 @@ select.input:disabled {
 }
 .check-row input {
   margin-top: 3px;
+}
+
 /* A chat that is still working while another is open */
 .run-dot {
   flex: none;
