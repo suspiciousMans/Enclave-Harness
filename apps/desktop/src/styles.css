@@ -3924,3 +3924,91 @@ select.input:disabled {
   min-width: 118px;
   padding-right: 30px;
 }
+
+/* ---------- Usage page ---------- */
+.usage-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.usage-title .seg {
+  flex: none;
+}
+.usage-stats {
+  margin-top: 8px;
+}
+.usage-page section {
+  margin-top: 28px;
+}
+.usage-page h3 {
+  margin: 0 0 10px;
+}
+.bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 140px;
+  border-bottom: 2px solid var(--rule);
+}
+.bar {
+  flex: 1 1 0;
+  min-width: 2px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+.bar.hot {
+  background: var(--tint);
+}
+.bar-cloud {
+  background: var(--ink);
+  display: block;
+}
+.bar-local {
+  background: var(--inside);
+  display: block;
+}
+.bars-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 6px;
+}
+.bars-axis .legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin: 0 4px 0 10px;
+}
+.usage-table td,
+.usage-table th {
+  padding: 8px 10px 8px 0;
+}
+.routing-card .memory-auto {
+  margin-top: 12px;
+}
+.route-pick {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 20px;
+  margin-top: 6px;
+}
+.route-pick .field {
+  grid-template-columns: 1fr;
+  gap: 4px;
+}
+@media (max-width: 760px) {
+  .usage-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .usage-stats > div:nth-child(3) {
+    border-left: 0;
+    padding-left: 0;
+  }
+  .route-pick {
+    grid-template-columns: 1fr;
+  }
+}

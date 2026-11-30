@@ -34,6 +34,8 @@ export interface Session extends SessionSummary {
 }
 export interface ModelInfo {
   id: string;
+  /** The pseudo-model "Auto": smart routing picks between the small and the large model. */
+  auto?: boolean;
   provider: string;
   label?: string;
   local?: boolean;
@@ -57,6 +59,7 @@ export interface TreeEntry {
 }
 export interface Info {
   version?: string;
+  routing?: RoutingView;
   template: {
     id: string;
     name: string;
@@ -173,6 +176,22 @@ export interface DriveRoot {
   name: string;
   path: string;
   kind: string;
+}
+export interface RoutingView {
+  /** On and usable: smart routing is switched on and a small and a large model exist. */
+  enabled: boolean;
+  wanted: boolean;
+  small?: string;
+  large?: string;
+  settings: { enabled?: boolean; small?: string; large?: string };
+}
+export interface UsageSummary {
+  days: number;
+  totals: { calls: number; inputTokens: number; outputTokens: number; cost: number; unpriced: number; localTokens: number; saved: number };
+  byDay: { date: string; cost: number; tokens: number; localTokens: number }[];
+  byModel: { model: string; local: boolean; calls: number; inputTokens: number; outputTokens: number; cost: number; priced: boolean }[];
+  routed: { small: number; large: number; manual: number };
+  routing: RoutingView;
 }
 export interface MemoryEntry {
   id: string;
@@ -480,6 +499,8 @@ export const api = {
   saveMcp: (name: string, b: { catalog?: { id: string; values: Record<string, string> }; config?: McpServer }) => req<McpState>("PUT", `/api/mcp/${encodeURIComponent(name)}`, b),
   patchMcp: (name: string, b: { disabled?: boolean; policy?: ToolPolicy; tool?: { name: string; policy: ToolPolicy } }) => req<McpState>("PATCH", `/api/mcp/${encodeURIComponent(name)}`, b),
   removeMcp: (name: string) => req<McpState>("DELETE", `/api/mcp/${encodeURIComponent(name)}`),
+  usage: (days: number) => req<UsageSummary>("GET", `/api/usage?days=${days}`),
+  setRouting: (r: { enabled: boolean; small?: string; large?: string }) => req<RoutingView>("PUT", "/api/routing", r),
   audit: (session?: string, limit = 300) => req<AuditEntry[]>("GET", `/api/audit?limit=${limit}${session ? `&session=${session}` : ""}`),
   /** Upload a file into the workspace's attachments/ folder; returns its workspace path. */
   async upload(file: File): Promise<string> {

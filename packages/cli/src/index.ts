@@ -81,6 +81,7 @@ import * as ui from "./ui.js";
 import { runTui } from "./tui.js";
 import { BUILTIN_HASH, BUILTIN_TEMPLATES } from "./builtin-templates.js";
 import { attachFiles } from "./attach.js";
+import { routingLines, usageLines } from "./usage-cli.js";
 import { mcpConnectorsCommand, CONNECTOR_HELP } from "./connectors-cli.js";
 import { memoryLines } from "./memory-cli.js";
 import { agentsCommand, workflowsCommand } from "./studio-cli.js";
@@ -150,6 +151,8 @@ ${ui.label("usage")}
   enclave notices                     Updates and problems worth knowing about · enclave update
   enclave projects                    Projects · new "<name>" · add <id> <files…> · show <id>
               [--project <id>]         Chat or run inside a project (its instructions and files)
+  enclave usage [--days 30]           Tokens and cost by model, and what auto routing saved
+  enclave routing [on|off|small|large <model>]   Easy tasks on a small model, hard ones on a large one
   enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
 ${CONNECTOR_HELP}
   enclave mcp serve <name>            Serve a built-in connector over MCP (stdio) to other apps
@@ -308,6 +311,8 @@ async function main() {
     connectors: cfg.connectors,
     browser: cfg.browser,
     guard: cfg.guard,
+    memoryAuto: cfg.memoryAuto,
+    routing: cfg.routing,
   });
   for (const [name, err] of Object.entries(harness.mcpErrors)) console.error(red(`MCP ${name} failed: ${err}`));
 
@@ -358,6 +363,14 @@ async function main() {
     }
     if (cmd === "skills") return skillsCommand(harness);
     if (cmd === "connectors") return await connectorsCommand(harness);
+    if (cmd === "usage") {
+      console.log(ui.rule(bold("Usage")));
+      return console.log(usageLines(harness, Number(str("days")) || 30).join("\n"));
+    }
+    if (cmd === "routing") {
+      console.log(ui.rule(bold("Smart routing")));
+      return console.log(routingLines(harness, positional.slice(1)).join("\n"));
+    }
     if (cmd === "projects" || cmd === "project") return await projectsCommand(harness);
     if (cmd === "say" || cmd === "transcribe" || cmd === "voice") {
       const vs = { ...(harness.template.voice ?? {}), ...(cfg.voice ?? {}) };
@@ -639,7 +652,7 @@ async function runOnce(harness: Harness, prompt: string) {
   try {
     await harness.run(messages, {
       project: projectFlag(harness),
-      model: str("model"),
+      model: str("model") ?? (harness.routingOn ? "auto" : undefined),
       agent: agentFlag(harness),
       thinking: thinkFlag(),
       emit: speakReplies(harness, renderer()),
@@ -772,6 +785,7 @@ const COMMANDS: [string, string][] = [
   ["/<skill> [details]", "run a skill"],
   ["/model <ref>", "switch model · /models to list"],
   ["/tools", "tools and their approval policy"],
+  ["/usage", "tokens and cost · /routing on|off|small <m>|large <m>"],
   ["/memory", "what is remembered · add [--folder] <fact> · edit <n> <text> · remove <n> · auto on|off"],
   ["/log", "recent tool calls in this chat"],
   ["/new", "start a new chat"],
@@ -781,7 +795,7 @@ const COMMANDS: [string, string][] = [
 async function chat(harness: Harness) {
   const store = new SessionStore(sessionsDir());
   let model = str("model") ? harness.model(str("model")) : harness.model();
-  let modelRef = `${model.provider}/${model.id}`;
+  let modelRef = harness.routingOn && !str("model") ? "auto" : `${model.provider}/${model.id}`;
   const resume = str("resume");
   let session = resume ? store.get(resume) : undefined;
   if (resume && !session) throw new Error(`No saved chat ${resume}`);
@@ -865,13 +879,18 @@ async function chat(harness: Harness) {
       if (cmd === "help") {
         console.log(ui.rule(bold("Commands")));
         for (const [c, d] of COMMANDS) console.log(` ${ui.pad(bold(c), 22)} ${mute(d)}`);
+      } else if (cmd === "usage") {
+        console.log(usageLines(harness, Number(rest[0]) || 30).join("\n"));
+      } else if (cmd === "routing") {
+        console.log(routingLines(harness, rest).join("\n"));
       } else if (cmd === "models") {
+        if (harness.routingOn) console.log(` ${modelRef === "auto" ? ui.ink("■") : " "} ${ui.pad("auto", 36)} ${mute("small model for easy tasks, large for hard ones")}`);
         for (const m of harness.template.models)
           console.log(` ${`${m.provider}/${m.id}` === modelRef ? ui.ink("■") : " "} ${ui.pad(`${m.provider}/${m.id}`, 36)} ${mute(m.label ?? "")}${m.local ? cyan("  local") : ""}  ${mute([priceLabel(m), speedLabel(harness.stats.speed(`${m.provider}/${m.id}`))].filter(Boolean).join(" · "))}`);
       } else if (cmd === "model" && rest[0]) {
         try {
           model = harness.model(rest[0]);
-          modelRef = `${model.provider}/${model.id}`;
+          modelRef = rest[0] === "auto" ? "auto" : `${model.provider}/${model.id}`;
           console.log(`${ui.label("model")} ${modelRef} ${model.local ? cyan("local") : amber("cloud")}`);
         } catch (e) {
           console.log(red((e as Error).message));

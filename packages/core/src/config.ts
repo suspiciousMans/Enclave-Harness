@@ -31,6 +31,8 @@ export interface UserConfig {
   /** Thinking level for new chats, and the loading animation style. */
   thinking?: import("./types.js").ThinkingLevel;
   animation?: "shred" | "ledger" | "seal" | "minimal";
+  /** Smart routing between a small and a large model. */
+  routing?: import("./router.js").RoutingSettings;
   /** Pick up lasting facts from chats by itself (default on). */
   memoryAuto?: boolean;
   /** Workspaces opened recently, newest first. */
@@ -66,6 +68,7 @@ export function cleanConfig(raw: unknown): UserConfig {
   if (["off", "low", "medium", "high", "max"].includes(raw.thinking as string)) c.thinking = raw.thinking as UserConfig["thinking"];
   if (["shred", "ledger", "seal", "minimal"].includes(raw.animation as string)) c.animation = raw.animation as UserConfig["animation"];
   if (isObject(raw.guard)) c.guard = { ...(typeof raw.guard.enabled === "boolean" ? { enabled: raw.guard.enabled } : {}), ...(typeof raw.guard.maxNudges === "number" && raw.guard.maxNudges >= 1 && raw.guard.maxNudges <= 20 ? { maxNudges: Math.round(raw.guard.maxNudges) } : {}) };
+  if (isObject(raw.routing)) c.routing = { ...(typeof raw.routing.enabled === "boolean" ? { enabled: raw.routing.enabled } : {}), ...(isText(raw.routing.small) ? { small: raw.routing.small } : {}), ...(isText(raw.routing.large) ? { large: raw.routing.large } : {}) };
   if (typeof raw.memoryAuto === "boolean") c.memoryAuto = raw.memoryAuto;
   if (isObject(raw.voice)) c.voice = raw.voice as UserConfig["voice"];
   if (isObject(raw.mcp)) c.mcp = Object.fromEntries(Object.entries(raw.mcp).filter(([, v]) => isObject(v))) as UserConfig["mcp"];

@@ -79,6 +79,7 @@ export async function startServer(opts: ServerOptions) {
       browser: cfg.browser,
       guard: cfg.guard,
       memoryAuto: cfg.memoryAuto,
+      routing: cfg.routing,
     });
     const old = harness;
     harness = next;
@@ -245,17 +246,28 @@ export async function startServer(opts: ServerOptions) {
   const pendingApprovals = new Map<string, (ok: boolean) => void>();
   const running = new Map<string, AbortController>();
 
+  const routingView = () => {
+    const h = harness!;
+    const t = h.tiers;
+    const ref = (m?: { provider: string; id: string }) => (m ? `${m.provider}/${m.id}` : undefined);
+    return { enabled: h.routingOn, wanted: !!cfg.routing?.enabled, small: ref(t.small), large: ref(t.large), settings: cfg.routing ?? {} };
+  };
+
   const info = () => {
     const h = harness!;
     const t = h.template;
     return {
       version: VERSION,
       template: { id: t.id, name: t.name, description: t.description, brand: { ...t.brand, logo: t.brand.logo ? "/api/logo" : undefined } },
-      models: t.models.map((m) => {
-        const ref = `${m.provider}/${m.id}`;
-        return { ...m, ref, speed: h.stats.speed(ref), priceLabel: priceLabel(m) };
-      }),
-      defaultModel: `${h.model().provider}/${h.model().id}`,
+      models: [
+        ...(h.routingOn ? [{ id: "auto", provider: "auto", label: "Auto", ref: "auto", auto: true, priceLabel: "easy tasks on the small model, hard ones on the large" }] : []),
+        ...t.models.map((m) => {
+          const ref = `${m.provider}/${m.id}`;
+          return { ...m, ref, speed: h.stats.speed(ref), priceLabel: priceLabel(m) };
+        }),
+      ],
+      defaultModel: h.routingOn ? "auto" : `${h.model().provider}/${h.model().id}`,
+      routing: routingView(),
       tools: [...h.tools.values()].map((x) => ({ name: x.spec.name, description: x.spec.description, policy: x.policy })),
       skills: h.skills.map((s) => ({ name: s.name, description: s.description, source: s.source, enabled: s.enabled })),
       mcpErrors: h.mcpErrors,
@@ -535,6 +547,21 @@ export async function startServer(opts: ServerOptions) {
         if (e instanceof HttpError) throw e;
         const m = (e as Error).message;
         throw new HttpError(m === "task not found" ? 404 : 400, m);
+      }
+      if (a === "usage" && req.method === "GET") {
+        const days = Math.min(365, Math.max(1, Number(url.searchParams.get("days")) || 30));
+        return send(res, 200, { ...harness!.usage.summary(days), routing: routingView() });
+      }
+      if (a === "routing") {
+        if (req.method === "GET") return send(res, 200, routingView());
+        if (req.method === "PUT") {
+          const { enabled, small, large } = await body(req);
+          const ok = (v: unknown) => typeof v === "string" && v.length < 200;
+          cfg = { ...cfg, routing: { enabled: !!enabled, ...(ok(small) && small ? { small } : {}), ...(ok(large) && large ? { large } : {}) } };
+          writeConfig(cfg, base);
+          harness!.routing = cfg.routing!;
+          return send(res, 200, routingView());
+        }
       }
       if (a === "mcp") {
         const secretKey = /token|key|secret|pass|auth/i;
