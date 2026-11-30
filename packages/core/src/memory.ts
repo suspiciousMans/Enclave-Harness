@@ -70,28 +70,54 @@ const samePath = (a?: string, b?: string) => (!a && !b) || (!!a && !!b && path.r
 export class MemoryBook implements MemoryLike {
   readonly file: string;
   private entries: MemoryEntry[] = [];
+  private mtime = -1;
   constructor(file: string) {
     this.file = file.replace(/\.md$/, ".json");
+    this.load(file);
+  }
+
+  /** Reads the file (or the old bullet list next to it). */
+  private load(legacy: string) {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, "utf8"));
-      if (Array.isArray(raw)) this.entries = raw.filter((e) => e && typeof e.text === "string" && typeof e.id === "string");
+      this.entries = Array.isArray(raw) ? raw.filter((e) => e && typeof e.text === "string" && typeof e.id === "string") : [];
+      this.mtime = fs.statSync(this.file).mtimeMs;
     } catch {
-      const old = file.replace(/\.json$/, ".md");
+      this.entries = [];
+      this.mtime = -1;
+      const old = legacy.replace(/\.json$/, ".md");
       if (fs.existsSync(old)) {
-        const legacy = new MemoryStore(old).items();
-        this.entries = legacy.map((text) => ({ id: newId(), text, scope: "global", source: "user", at: new Date().toISOString() }));
-        if (legacy.length) this.save();
+        const items = new MemoryStore(old).items();
+        this.entries = items.map((text) => ({ id: newId(), text, scope: "global", source: "user", at: new Date().toISOString() }));
+        if (items.length) this.save();
       }
     }
+  }
+
+  /** The app's engine and the command line share this file: pick up the other one's changes before reading or writing. */
+  private fresh() {
+    let m = -1;
+    try {
+      m = fs.statSync(this.file).mtimeMs;
+    } catch {
+      /* no file yet */
+    }
+    if (m !== this.mtime) this.load(this.file);
   }
 
   private save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(this.file, JSON.stringify(this.entries, null, 2));
+    try {
+      this.mtime = fs.statSync(this.file).mtimeMs;
+    } catch {
+      /* ignore */
+    }
   }
 
   /** Every entry, or those that apply in `folder`: the global ones plus that folder's own. */
   list(folder?: string): MemoryEntry[] {
+    this.fresh();
     return folder ? this.entries.filter((e) => e.scope === "global" || samePath(e.folder, folder)) : [...this.entries];
   }
 
@@ -100,6 +126,7 @@ export class MemoryBook implements MemoryLike {
   }
 
   add(fact: string, o: { scope?: "global" | "folder"; folder?: string; source?: MemoryEntry["source"] } = {}): MemoryEntry {
+    this.fresh();
     const text = norm(fact).slice(0, 500);
     if (!text) throw new Error("text is required");
     const scope = o.scope === "folder" && o.folder ? "folder" : "global";
@@ -113,6 +140,7 @@ export class MemoryBook implements MemoryLike {
   }
 
   update(id: string, patch: { text?: string; scope?: "global" | "folder"; folder?: string }): MemoryEntry {
+    this.fresh();
     const e = this.entries.find((x) => x.id === id);
     if (!e) throw new Error("no such memory");
     if (patch.text !== undefined) {
@@ -129,6 +157,7 @@ export class MemoryBook implements MemoryLike {
 
   /** Removes by id, or every entry whose text contains `match`. Returns how many went. */
   remove(match: string): number {
+    this.fresh();
     const byId = this.entries.filter((e) => e.id === match);
     const gone = byId.length ? byId : this.entries.filter((e) => e.text.toLowerCase().includes(match.toLowerCase()));
     if (!gone.length) throw new Error(`no memory matches "${match}"`);
@@ -138,6 +167,7 @@ export class MemoryBook implements MemoryLike {
   }
 
   clear() {
+    this.fresh();
     this.entries = [];
     this.save();
   }
@@ -149,6 +179,7 @@ export class MemoryBook implements MemoryLike {
 
   /** Replaces the global entries with these lines (folder entries stay); lines that were already there keep their details. */
   write(text: string) {
+    this.fresh();
     const lines = text.split("\n").map((l) => norm(l.replace(/^\s*[-*]\s+/, ""))).filter(Boolean);
     const keep = this.entries.filter((e) => e.scope === "folder");
     const old = this.entries.filter((e) => e.scope === "global");
