@@ -49,6 +49,8 @@ export interface GenerateRequest {
   onEvent?: (e: StreamEvent) => void;
 }
 
+export type SubagentStatus = "done" | "stopped" | "error" | "limit";
+
 export type ThinkingLevel = "off" | "low" | "medium" | "high" | "max";
 export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high", "max"];
 export const isThinkingLevel = (x: unknown): x is ThinkingLevel => THINKING_LEVELS.includes(x as ThinkingLevel);
@@ -70,9 +72,24 @@ export type AgentEvent =
   | { type: "guard"; kind: import("./guard.js").GuardKind; text: string }
   /** A custom agent handed work to another agent. */
   | { type: "agent_call"; agent: string; name: string; phase: "start" | "end" }
-  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
-  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown>; change?: ProposedChange }
-  | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
+  /** A subagent started, made progress or finished. `id` is the id of the spawn_subagent call that started it. */
+  | {
+      type: "subagent";
+      id: string;
+      phase: "start" | "progress" | "end";
+      kind?: string;
+      label?: string;
+      task?: string;
+      /** Waiting for a free slot, or running. */
+      queued?: boolean;
+      turns?: number;
+      status?: SubagentStatus;
+      ms?: number;
+    }
+  /** Tool events from inside a subagent carry `sub`: the id of its spawn_subagent call. */
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown>; sub?: string }
+  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown>; change?: ProposedChange; sub?: string }
+  | { type: "tool_result"; id: string; name: string; content: string; isError: boolean; sub?: string }
   | { type: "message"; message: Message }
   | { type: "artifact"; artifact: ArtifactSummary }
   /** Goal mode: the goal changed (plan, round, status). */

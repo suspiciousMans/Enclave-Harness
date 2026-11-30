@@ -48,6 +48,7 @@ import { ConnectorsView } from "./Connectors";
 import { UsageView } from "./Usage";
 import { ChangesView } from "./Changes";
 import { GoalCard } from "./Goal";
+import { applySubEvent, SubagentCard, SubagentContext, type Subs } from "./Subagents";
 import { Splitter } from "./Splitter";
 import { AsideCards, QueuePanel, type Aside, type QueuedPrompt } from "./Queue";
 import { FileTree, FolderPicker } from "./Folders";
@@ -166,6 +167,7 @@ export default function App() {
   // Goal mode: the goal of the open chat, and whether the next message starts one.
   const [goal, setGoal] = useState<Goal>();
   const [goalNext, setGoalNext] = useState(false);
+  const [subs, setSubs] = useState<Subs>({});
   const [trace, setTrace] = useState<{ id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[]>([]);
   const [tokens, setTokens] = useState<{ in: number; out: number; cost?: number }>({ in: 0, out: 0, cost: 0 });
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -351,6 +353,7 @@ export default function App() {
   };
 
   const resetRun = () => {
+    setSubs({});
     setApprovals({});
     setPlan([]);
     setTrace([]);
@@ -540,6 +543,7 @@ export default function App() {
 
   const handleEvent = (e: AgentEvent) => {
     if (e.type !== "text_delta" && e.type !== "thinking_delta") flush();
+    if (e.type === "subagent" || ((e.type === "tool_call" || e.type === "tool_result" || e.type === "approval_required") && e.sub)) setSubs((x) => applySubEvent(x, e));
     switch (e.type) {
       case "session":
         refreshSessions();
@@ -565,6 +569,10 @@ export default function App() {
         break;
       case "agent_call":
         activity.set(e.phase === "start" ? `${e.name} is working on it` : "Thinking");
+        break;
+      case "subagent":
+        if (e.phase === "start") activity.set(`${e.label ?? "A subagent"} is working on it`);
+        else if (e.phase === "end") activity.set("Thinking");
         break;
       case "text_delta":
       case "thinking_delta":
@@ -645,6 +653,20 @@ export default function App() {
     if (always) setAlwaysAllow((s) => new Set(s).add(always));
     await api.approve(id, ok).catch((e) => setNotice((e as Error).message));
   };
+
+  const subCtx = useMemo(
+    () => ({
+      subs,
+      stop: (id: string) => {
+        if (current) api.stopSubagent(current, id).catch((e) => setNotice((e as Error).message));
+      },
+      renderStep: (call: Extract<Part, { type: "tool_call" }>, result?: Extract<Part, { type: "tool_result" }>) => <ToolCall call={call} result={result} approval={approvals[call.id]} decide={decide} />,
+      pending: (id: string) => approvals[id] === "pending",
+    }),
+    // decide only reads state through setters and refs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [subs, approvals, current],
+  );
 
   const results = useMemo(() => {
     const map: Record<string, Extract<Part, { type: "tool_result" }>> = {};
@@ -922,6 +944,7 @@ export default function App() {
               <Welcome info={info} model={currentModel?.label ?? model} local={local} auto={!!currentModel?.auto} onPick={send} onSkill={runSkill} agent={agents.find((a) => a.id === agentId)} />
             ) : (
               <ChatActions.Provider value={chatActions}>
+              <SubagentContext.Provider value={subCtx}>
               <Thread
                 messages={messages}
                 results={results}
@@ -931,6 +954,7 @@ export default function App() {
                 productName={brand.productName}
                 skills={enabledSkills}
               />
+              </SubagentContext.Provider>
               </ChatActions.Provider>
             )}
             <div className="composer-dock">
@@ -1498,6 +1522,8 @@ const Entry = memo(
                   </div>
                 ) : p.type === "tool_call" && p.name === "artifact" ? (
                   <ArtifactCard key={j} call={p} result={results[p.id]} />
+                ) : p.type === "tool_call" && p.name === "spawn_subagent" ? (
+                  <SubagentCard key={j} call={p} result={results[p.id]} />
                 ) : p.type === "tool_call" && p.name !== "update_plan" && !p.name.startsWith("goal_") ? (
                   <ToolCall key={j} call={p} result={results[p.id]} approval={approvals[p.id]} decide={decide} />
                 ) : null,
@@ -3230,6 +3256,9 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [think, setThink] = useState<ThinkingLevel>("medium");
   const [updateCheck, setUpdateCheck] = useState(true);
   const [guardOn, setGuardOn] = useState(true);
+  const [subOn, setSubOn] = useState(true);
+  const [subParallel, setSubParallel] = useState(3);
+  const [subMax, setSubMax] = useState(8);
   const [notes, setNotes] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
@@ -3249,6 +3278,9 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setThink(c.thinking ?? "medium");
       setUpdateCheck(c.updates?.check !== false);
       setGuardOn(c.guard?.enabled !== false);
+      setSubOn(c.subagents?.enabled !== false);
+      setSubParallel(c.subagents?.maxParallel ?? 3);
+      setSubMax(c.subagents?.maxPerRun ?? 8);
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -3257,7 +3289,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser, animation: anim, thinking: think, updates: { ...cfg?.updates, check: updateCheck }, guard: { ...cfg?.guard, enabled: guardOn } });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser, animation: anim, thinking: think, updates: { ...cfg?.updates, check: updateCheck }, guard: { ...cfg?.guard, enabled: guardOn }, subagents: { ...cfg?.subagents, enabled: subOn, maxParallel: subParallel, maxPerRun: subMax } });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -3367,6 +3399,24 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
           <label className="check">
             <input type="checkbox" checked={guardOn} onChange={(e) => setGuardOn(e.target.checked)} /> Watch for loops and made-up answers
           </label>
+        </section>
+
+        <section>
+          <h3>Subagents</h3>
+          <p className="muted small">The assistant can hand a broad search, a long read or an independent part of a job to a helper with its own fresh context, then use only its short report. Helpers that only read can run side by side. Each one shows in the chat with its own Stop button, and anything that asks your permission still asks.</p>
+          <label className="check">
+            <input type="checkbox" checked={subOn} onChange={(e) => setSubOn(e.target.checked)} /> Let the assistant start subagents by itself
+          </label>
+          <div className="row" style={{ gap: 16, marginTop: 8, opacity: subOn ? 1 : 0.5 }}>
+            <label className="small">
+              At the same time{" "}
+              <input type="number" min={1} max={8} value={subParallel} disabled={!subOn} onChange={(e) => setSubParallel(Math.max(1, Math.min(8, Number(e.target.value) || 1)))} style={{ width: 56 }} />
+            </label>
+            <label className="small">
+              Most per request{" "}
+              <input type="number" min={1} max={40} value={subMax} disabled={!subOn} onChange={(e) => setSubMax(Math.max(1, Math.min(40, Number(e.target.value) || 1)))} style={{ width: 56 }} />
+            </label>
+          </div>
         </section>
 
         <section>

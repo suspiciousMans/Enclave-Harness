@@ -26,7 +26,20 @@ import { sandboxKind, stricterMode, type SandboxSettings } from "./sandbox.js";
 import { applyPolicy, auditExporter, connectorAllowed, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
 import { BUILTIN_CONNECTORS, connectorConfigured, connectorTools, type BuiltinConnector, type ConnectorSettings } from "./connectors/index.js";
 import { deepMerge, type HarnessTemplate, type McpServerConfig, type ModelConfig, type ToolPolicy } from "./template.js";
-import type { AgentEvent, Message, ModelTurn, Part, Provider, StopReason, ThinkingLevel } from "./types.js";
+import {
+  MAIN_ONLY_TOOLS,
+  SUBAGENT_TYPES,
+  acquireSlot,
+  clipReport,
+  newBudget,
+  resolveSubagentSettings,
+  spawnToolDescription,
+  subagentGuidance,
+  subagentType,
+  type SubagentBudget,
+  type SubagentSettings,
+} from "./subagents.js";
+import type { AgentEvent, Message, ModelTurn, Part, Provider, StopReason, SubagentStatus, ThinkingLevel } from "./types.js";
 
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
 
@@ -55,6 +68,8 @@ export interface HarnessOptions {
   policy?: LoadedPolicy | null;
   /** The loop and hallucination guard (on by default). */
   guard?: GuardSettings;
+  /** Subagents: whether the assistant may start them, and the limits. */
+  subagents?: SubagentSettings;
   /** Let the assistant pick up lasting facts from chats by itself (default true). */
   memoryAuto?: boolean;
   /** Smart routing: which models handle easy and hard tasks. */
@@ -73,6 +88,10 @@ export class Harness {
   readonly workspace: string;
   /** Loop and hallucination guard settings; can be changed between runs. */
   guardSettings: GuardSettings = {};
+  /** Subagent switches and limits; can be changed between runs. */
+  subagentSettings: SubagentSettings = {};
+  /** Running subagents by the id of the call that started them, so one can be stopped alone. */
+  private readonly subagents = new Map<string, AbortController>();
   readonly dataDir: string;
   readonly memory: MemoryBook;
   /** Learn lasting facts from finished chats (on by default; the person can switch it off). */
@@ -118,6 +137,7 @@ export class Harness {
     this.starterSkills = opts.starterSkills;
     this.instructions = opts.instructions?.trim() || undefined;
     this.guardSettings = opts.guard ?? {};
+    this.subagentSettings = opts.subagents ?? {};
     this.memory = new MemoryBook(path.join(this.dataDir, "memory", `${template.id}.md`));
     this.memoryAuto = opts.memoryAuto !== false;
     this.routing = opts.routing ?? {};
@@ -629,6 +649,19 @@ export class Harness {
     await this.mcp.close();
   }
 
+  /** Subagent limits in force: defaults, then the template's, then the person's. */
+  get subagentLimits() {
+    return resolveSubagentSettings(this.template.subagents, this.subagentSettings);
+  }
+
+  /** Stops one running subagent, leaving the run that started it going. */
+  stopSubagent(id: string): boolean {
+    const ac = this.subagents.get(id);
+    if (!ac) return false;
+    ac.abort();
+    return true;
+  }
+
   /** The models behind "auto" (smart routing), and whether routing is on. */
   get tiers() {
     return resolveTiers(this.template.models, this.template.defaultModel, this.routing);
@@ -667,11 +700,12 @@ export class Harness {
     return this.projects.index(id, this.dataDir, embed, e ? `${e.provider}/${e.model}` : undefined);
   }
 
-  systemPrompt(project?: string, o: { agent?: AgentDef; memory?: MemoryLike; callable?: AgentDef[]; hasSkills?: boolean } = {}): string {
+  systemPrompt(project?: string, o: { agent?: AgentDef; memory?: MemoryLike; callable?: AgentDef[]; hasSkills?: boolean; subagents?: boolean } = {}): string {
     let s = this.template.system.trim();
     s += `\n\nWorkspace folder: ${this.workspace}\nOperating system: ${process.platform}\nToday's date: ${new Date().toISOString().slice(0, 10)}`;
     if (this.instructions) s += `\n\n<user_instructions>\nThe user asks you to always keep to these:\n${this.instructions}\n</user_instructions>`;
     if (o.agent) s += this.agents.prompt(o.agent, o.callable);
+    if (o.subagents) s += subagentGuidance(this.subagentLimits, this.agents.list().filter((a) => a.id !== o.agent?.id).map((a) => ({ id: a.id, name: a.name, role: a.role })));
     if (project) s += this.projects.prompt(project);
     const notes = projectNotes(this.workspace);
     if (notes) s += `\n\n<project_notes file="ENCLAVE.md">\n${notes.trim()}\n</project_notes>`;
@@ -732,6 +766,108 @@ export class Harness {
   }
 
   /**
+   * The spawn_subagent tool: starts a helper with its own context, the narrowest tools that fit the job and
+   * its own limits. It never has more than the run that starts it, and the guard and every permit still apply.
+   */
+  private spawnSubagentTool(callerTools: () => Map<string, { policy: ToolPolicy }>, parent: RunOptions, depth: number, budget: SubagentBudget, agentId?: string): Tool {
+    const lim = this.subagentLimits;
+    const custom = this.agents.list().filter((a) => a.id !== agentId);
+    const types = [...SUBAGENT_TYPES.map((t) => t.id as string), ...custom.map((a) => `agent:${a.id}`)];
+    return {
+      spec: {
+        name: "spawn_subagent",
+        description: spawnToolDescription(lim) + (custom.length ? ` Your saved agents can be used as "agent:<id>": ${custom.map((a) => `${a.id} (${a.name}${a.role ? `: ${a.role}` : ""})`).join("; ")}.` : ""),
+        inputSchema: {
+          type: "object",
+          properties: {
+            type: { type: "string", enum: types, description: "explore, research and review are read-only; general has your tools" },
+            task: { type: "string", description: "The complete brief: goal, where to look, what you know, and what to return. The subagent cannot see this chat." },
+            label: { type: "string", description: "A few words for what it does, shown to the person" },
+          },
+          required: ["type", "task"],
+          additionalProperties: false,
+        },
+      },
+      run: async (input, ctx) => {
+        const callId = ctx.callId ?? `sub-${budget.started}`;
+        const task = String(input.task ?? "").trim();
+        if (!task) throw new Error("task is required: tell the subagent what to do.");
+        const typeId = String(input.type ?? "general");
+        const custom1 = typeId.startsWith("agent:") ? this.agents.get(typeId.slice(6)) : undefined;
+        const kind = custom1 ? undefined : subagentType(typeId);
+        if (!custom1 && !kind) throw new Error(`Unknown subagent type "${typeId}". Types: ${types.join(", ")}`);
+        if (budget.started >= lim.maxPerRun) return `Not started: this request has already used its ${lim.maxPerRun} subagents. Do the rest yourself, or work from the reports you have.`;
+        if (budget.spent >= lim.maxTotalCostUsd) return `Not started: this request's subagents have already cost $${budget.spent.toFixed(2)}, over the limit of $${lim.maxTotalCostUsd}. Work from the reports you have.`;
+        budget.started++;
+        const label = String(input.label ?? "").trim().slice(0, 60) || (custom1 ? custom1.name : kind!.label);
+        const kindName = custom1 ? `agent:${custom1.id}` : kind!.id;
+        const ac = new AbortController();
+        this.subagents.set(callId, ac);
+        const onParentAbort = () => ac.abort();
+        parent.signal?.addEventListener("abort", onParentAbort, { once: true });
+        if (parent.signal?.aborted) ac.abort();
+        const t0 = Date.now();
+        let turns = 0;
+        let status = "done" as SubagentStatus;
+        const note = (e: Omit<Extract<AgentEvent, { type: "subagent" }>, "type" | "id">) => parent.emit({ type: "subagent", id: callId, ...e });
+        note({ phase: "start", kind: kindName, label, task, queued: budget.active >= lim.maxParallel });
+        let release: (() => void) | undefined;
+        const msgs: Message[] = [this.userMessage(task)];
+        try {
+          release = await acquireSlot(budget, lim.maxParallel, ac.signal);
+          note({ phase: "progress", turns: 0, queued: false });
+          // Never more than the caller has: its tools at its policies, narrowed to what this type needs.
+          const ceiling = new Map([...callerTools()].filter(([k]) => k !== "spawn_subagent").map(([k, t]) => [k, t.policy]));
+          const allow = kind?.tools ? new Set(kind.tools) : undefined;
+          const exclude = new Set([...MAIN_ONLY_TOOLS].filter((n) => n !== "spawn_subagent"));
+          // "Explore" is cheap work: use the small model when smart routing has one.
+          const small = this.routingOn ? this.tiers.small : undefined;
+          const model = kind?.id === "explore" && small ? `${small.provider}/${small.id}` : parent.model === "auto" ? undefined : parent.model;
+          await this.run(msgs, {
+            model: model ?? (kind?.id === "explore" ? undefined : parent.model),
+            approve: parent.approve,
+            signal: ac.signal,
+            sessionId: parent.sessionId,
+            project: parent.project,
+            agent: custom1?.id,
+            depth: depth + 1,
+            ceiling,
+            allow,
+            exclude: custom1 ? undefined : exclude,
+            budget,
+            limits: { maxTurns: lim.maxTurns, maxMinutes: lim.maxMinutes, maxCostUsd: lim.maxCostUsd },
+            subagent: { label, kind: kindName, brief: kind?.brief ?? "" },
+            emit: (e) => {
+              // The person sees its tool activity and permits inside its card; its text stays with it.
+              if (e.type === "tool_call" || e.type === "tool_result" || e.type === "approval_required") parent.emit({ ...e, sub: callId });
+              else if (e.type === "artifact" || e.type === "usage") parent.emit(e);
+              else if (e.type === "turn_start") note({ phase: "progress", turns: ++turns });
+              else if (e.type === "error") {
+                if (/time limit|budget|turns/.test(e.error)) status = "limit";
+              }
+            },
+          });
+        } catch (e) {
+          status = ac.signal.aborted ? "stopped" : "error";
+          if (status === "error") msgs.push({ role: "assistant", content: [{ type: "text", text: `The subagent failed: ${(e as Error).message}` }] });
+        } finally {
+          release?.();
+          this.subagents.delete(callId);
+          parent.signal?.removeEventListener("abort", onParentAbort);
+        }
+        if (ac.signal.aborted && status === "done") status = "stopped";
+        const ms = Date.now() - t0;
+        note({ phase: "end", status, ms, turns });
+        const last = [...msgs].reverse().find((m) => m.role === "assistant");
+        const text = last?.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").trim();
+        const head = `Subagent "${label}" (${kindName}) ${status === "done" ? "finished" : status === "stopped" ? "was stopped by the person" : status === "limit" ? "hit its limit and stopped" : "failed"} after ${turns} turn${turns === 1 ? "" : "s"}, ${Math.max(1, Math.round(ms / 1000))}s.`;
+        if (status === "stopped") return `${head} ${text ? `What it had so far:\n${clipReport(text)}` : "It had no report yet. Do this part yourself or tell the person it is missing."}`;
+        return `${head}\n\n${text ? clipReport(text) : "(no report)"}`;
+      },
+    };
+  }
+
+  /**
    * Run the agent loop from the given history until the model stops calling tools.
    * Appends new messages to `messages` in place and streams events to `emit`.
    */
@@ -739,6 +875,7 @@ export class Harness {
     const agent = opts.agent ? this.agents.get(opts.agent) : undefined;
     if (opts.agent && !agent) throw new Error(`No agent named ${opts.agent}.`);
     const depth = opts.depth ?? 0;
+    const budget = opts.budget ?? newBudget();
     // The models to try, in order: the one asked for (or the agent's), then the agent's fallbacks.
     const candidates = [opts.model ?? agent?.model, ...(agent?.fallbackModels ?? [])].filter((m, i, a) => i === 0 || (m && a.indexOf(m) === i));
     let ci = 0;
@@ -790,11 +927,19 @@ export class Harness {
     if (projMemory && tools.has("memory")) tools.set("memory", { ...tools.get("memory")!, ...projectMemoryTool(memory, projMemory, sealed, this.workspace) });
     const callable = agent && depth < 3 ? (agent.canCall ?? []).map((id) => this.agents.get(id)).filter((a): a is AgentDef => !!a && a.id !== agent.id) : [];
     if (callable.length) tools.set("call_agent", { ...this.callAgentTool(callable, () => tools, opts, depth), policy: "allow" });
+    // Subagents: offered while there is depth left, unless the admin or the agent switched the tool off.
+    const subs = this.subagentLimits;
+    const spawnPolicy = stricterPolicy(toolPolicy(this.policy, "spawn_subagent", this.template.tools.spawn_subagent ?? "allow"), agent?.tools.policies.spawn_subagent);
+    if (subs.enabled && depth < subs.maxDepth && spawnPolicy !== "deny" && (!agent || agent.tools.mode === "inherit" || agent.tools.policies.spawn_subagent) && !opts.subagent?.noSpawn)
+      tools.set("spawn_subagent", { ...this.spawnSubagentTool(() => tools, opts, depth, budget, agent?.id), policy: spawnPolicy });
     if (opts.ceiling) {
       // A called agent never gets a tool its caller lacked, nor a looser policy for it.
       const ceiling = opts.ceiling;
-      tools = new Map([...tools].filter(([k]) => ceiling.has(k) || k === "agent_knowledge" || k === "call_agent").map(([k, t]) => [k, { ...t, policy: stricterPolicy(t.policy, ceiling.get(k)) }]));
+      tools = new Map([...tools].filter(([k]) => ceiling.has(k) || k === "agent_knowledge" || k === "call_agent" || k === "spawn_subagent").map(([k, t]) => [k, { ...t, policy: stricterPolicy(t.policy, ceiling.get(k)) }]));
     }
+    // A subagent of a narrow type gets only the tools that type needs.
+    if (opts.allow) tools = new Map([...tools].filter(([k]) => opts.allow!.has(k)));
+    if (opts.exclude) tools = new Map([...tools].filter(([k]) => !opts.exclude!.has(k)));
     if (opts.goal) {
       // Goal mode: the goal's own tools, and anything that acts on the outside world asks first.
       tools = new Map([...tools].map(([k, t]) => [k, { ...t, policy: goalToolPolicy(k, t.policy) }]));
@@ -815,10 +960,19 @@ export class Harness {
       messages.push(m);
       opts.emit({ type: "message", message: m });
     };
-    const system = this.systemPrompt(project, { agent, memory, callable, hasSkills: tools.has("load_skill") }) + (opts.goal ? goalPrompt(opts.goal) : "");
+    const system =
+      this.systemPrompt(project, { agent, memory, callable, hasSkills: tools.has("load_skill"), subagents: tools.has("spawn_subagent") }) +
+      (opts.subagent ? `\n\n<subagent label=${JSON.stringify(opts.subagent.label)}>\nYou are a subagent: another assistant started you for one task and cannot talk to the person for you. You cannot see their conversation, and the person will not read your messages, only the report you finish with.\n${opts.subagent.brief}\nDo not ask questions; if something is missing or unclear, make the best assumption and say so in the report. Finish with the report itself: the answer or result first, then the evidence, kept short.\n</subagent>` : "") +
+      (opts.goal ? goalPrompt(opts.goal) : "");
 
-    const maxTurns = Math.min(this.template.maxTurns ?? 50, agent?.limits?.maxTurns ?? Infinity);
-    const deadline = agent?.limits?.maxMinutes ? Date.now() + agent.limits.maxMinutes * 60_000 : Infinity;
+    const lim = {
+      maxTurns: Math.min(agent?.limits?.maxTurns ?? Infinity, opts.limits?.maxTurns ?? Infinity),
+      maxMinutes: Math.min(agent?.limits?.maxMinutes ?? Infinity, opts.limits?.maxMinutes ?? Infinity),
+      maxCostUsd: Math.min(agent?.limits?.maxCostUsd ?? Infinity, opts.limits?.maxCostUsd ?? Infinity),
+    };
+    const who = agent?.name ?? (opts.subagent ? `The subagent "${opts.subagent.label}"` : "This run");
+    const maxTurns = Math.min(this.template.maxTurns ?? 50, lim.maxTurns);
+    const deadline = isFinite(lim.maxMinutes) ? Date.now() + lim.maxMinutes * 60_000 : Infinity;
     let spent = 0;
     /** Stop means stop: checked between every step, because a signal that already fired never fires its listeners again. */
     const stopIfAsked = () => {
@@ -827,7 +981,7 @@ export class Harness {
     for (let turn = 0; turn < maxTurns; turn++) {
       stopIfAsked();
       if (Date.now() > deadline) {
-        opts.emit({ type: "error", error: `${agent!.name} reached its time limit of ${agent!.limits!.maxMinutes} min and stopped.` });
+        opts.emit({ type: "error", error: `${who} reached its time limit of ${lim.maxMinutes} min and stopped.` });
         opts.emit({ type: "done", stopReason: "max_tokens" });
         return "max_tokens";
       }
@@ -904,7 +1058,10 @@ export class Harness {
       messages.push(result.message);
       if (result.usage) opts.emit({ type: "usage", ...result.usage });
       opts.emit({ type: "message", message: result.message });
-      spent += tokenCost(mc, result.usage?.inputTokens, result.usage?.outputTokens) ?? 0;
+      const turnCostUsd = tokenCost(mc, result.usage?.inputTokens, result.usage?.outputTokens) ?? 0;
+      spent += turnCostUsd;
+      // Subagents' spending counts against the request that started them.
+      if (opts.budget || depth > 0) budget.spent += turnCostUsd;
       if (result.usage) {
         const inT = result.usage.inputTokens ?? 0;
         const outT = result.usage.outputTokens ?? 0;
@@ -943,8 +1100,8 @@ export class Harness {
         opts.emit({ type: "done", stopReason: result.stopReason });
         return result.stopReason;
       }
-      if (agent?.limits?.maxCostUsd && spent >= agent.limits.maxCostUsd) {
-        opts.emit({ type: "error", error: `${agent.name} reached its budget of $${agent.limits.maxCostUsd} for one run and stopped.` });
+      if (isFinite(lim.maxCostUsd) && spent >= lim.maxCostUsd) {
+        opts.emit({ type: "error", error: `${who} reached its budget of $${lim.maxCostUsd} for one run and stopped.` });
         opts.emit({ type: "done", stopReason: "max_tokens" });
         return "max_tokens";
       }
@@ -987,7 +1144,7 @@ export class Harness {
                   /* the tool reports a bad path itself */
                 }
               }
-              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir, sessionId: opts.sessionId, messageIndex: messages.length - 1 });
+              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir, sessionId: opts.sessionId, callId: c.id, messageIndex: messages.length - 1 });
             } catch (e) {
               content = `Error: ${(e as Error).message}`;
               isError = true;
@@ -1223,6 +1380,13 @@ export interface RunOptions {
   depth?: number;
   /** Tools and policies of the agent that called this one: a ceiling it cannot rise above. */
   ceiling?: Map<string, ToolPolicy>;
+  /** Subagent runs: only these tools, never these tools, tighter limits, and what the request's subagents share. */
+  allow?: Set<string>;
+  exclude?: Set<string>;
+  limits?: { maxTurns?: number; maxMinutes?: number; maxCostUsd?: number };
+  budget?: SubagentBudget;
+  /** This run is a subagent: its label, type and instructions. */
+  subagent?: { label: string; kind: string; brief: string; noSpawn?: boolean };
 }
 
 /** The memory tool's behaviour over a given memory file (shared, or an agent's own). */

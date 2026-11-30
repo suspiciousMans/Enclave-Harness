@@ -136,6 +136,7 @@ export interface Config {
   animation?: AnimationStyle;
   updates?: { check?: boolean; repo?: string };
   guard?: { enabled?: boolean; maxNudges?: number };
+  subagents?: { enabled?: boolean; maxParallel?: number; maxPerRun?: number; maxDepth?: number; maxTurns?: number; maxMinutes?: number; maxCostUsd?: number; maxTotalCostUsd?: number };
   defaultTemplate?: string;
   workspace?: string;
   keys?: Record<string, string>;
@@ -393,9 +394,10 @@ export type AgentEvent =
   | { type: "turn_start" }
   | { type: "text_delta"; text: string }
   | { type: "thinking_delta"; text: string }
-  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown> }
-  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown>; change?: ProposedChange }
-  | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
+  | { type: "tool_call"; id: string; name: string; input: Record<string, unknown>; sub?: string }
+  | { type: "approval_required"; id: string; name: string; input: Record<string, unknown>; change?: ProposedChange; sub?: string }
+  | { type: "tool_result"; id: string; name: string; content: string; isError: boolean; sub?: string }
+  | { type: "subagent"; id: string; phase: "start" | "progress" | "end"; kind?: string; label?: string; task?: string; queued?: boolean; turns?: number; status?: "done" | "stopped" | "error" | "limit"; ms?: number }
   | { type: "message"; message: Message }
   | { type: "plan"; steps: PlanStep[] }
   | { type: "goal"; goal: Goal }
@@ -546,6 +548,7 @@ export const api = {
   },
   btw: (id: string, question: string, model?: string) => req<{ answer: string; running: boolean }>("POST", `/api/sessions/${id}/btw`, { question, model }),
   stop: (id: string) => req<{ ok: true }>("POST", `/api/sessions/${id}/stop`),
+  stopSubagent: (id: string, sub: string) => req<{ ok: boolean }>("POST", `/api/sessions/${id}/stop-subagent`, { id: sub }),
   skills: () => req<SkillInfo[]>("GET", "/api/skills"),
   skill: (name: string) => req<SkillInfo>("GET", `/api/skills/${encodeURIComponent(name)}`),
   createSkill: (s: { name: string; description: string; body: string }) => req<SkillInfo[]>("POST", "/api/skills", s),

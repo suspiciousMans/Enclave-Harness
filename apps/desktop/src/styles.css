@@ -4510,3 +4510,23 @@ select.input:disabled {
 .check-row input {
   margin-top: 3px;
 }
+
+/* ---------- Subagents ---------- */
+.tool.subagent { border-left: 3px solid var(--ink); }
+.tool.subagent.wait { border-left-color: var(--warn); }
+.tool.subagent.err { border-left-color: var(--danger); }
+.tool-body.sub-body { color: var(--ink); border-top: 1px solid var(--line); margin: 0; padding: 10px 12px 12px; }
+.tool-body.sub-body .label { color: var(--mute); }
+.sub-kind { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; border: 1px solid var(--line); border-radius: var(--r); padding: 1px 6px; flex: none; }
+.sub-count { font-size: 11px; color: var(--mute); flex: none; }
+.sub-stop { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 11px; text-transform: uppercase; padding: 3px 8px; border: 1px solid var(--ink); border-radius: var(--r); background: var(--surface); color: var(--ink); cursor: pointer; }
+.sub-stop:hover { background: var(--ink); color: var(--on-ink); }
+.sub-task { font-size: 13px; line-height: 1.5; margin: 4px 0 10px; white-space: pre-wrap; word-break: break-word; max-height: 160px; overflow: auto; color: var(--mute); }
+.sub-steps { margin: 4px 0 10px; padding-left: 10px; border-left: 1px dashed var(--line); }
+.sub-steps .tool { margin: 6px 0; }
+.sub-report { margin: 4px 0 4px; font-size: 14px; max-height: 420px; overflow: auto; }
+@media (max-width: 900px) {
+  .tool.subagent summary { flex-wrap: wrap; row-gap: 6px; }
+  .tool.subagent .tool-arg { flex: 1 1 100%; order: 5; }
+  .sub-stop { margin-left: auto; }
+}
