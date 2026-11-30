@@ -378,7 +378,7 @@ export const AGENT_STARTERS: Array<Omit<AgentDef, "id" | "createdAt" | "updatedA
   {
     name: "Researcher",
     role: "finds, reads and summarises sources, citing where each fact came from",
-    avatar: { glyph: "◉", color: "#2f5bd3" },
+    avatar: { glyph: "◉", color: "#111111" },
     persona: "Work from the documents in the workspace and any sources the user gives. Quote or cite the file and page for every fact. Say plainly when something is not in the sources. Finish with a short summary and open questions.",
     starters: ["Summarise the documents in this folder", "What do these files say about pricing?"],
     tools: { mode: "inherit", policies: { run_shell: "deny", write_file: "ask", edit_file: "ask" } },
@@ -388,7 +388,7 @@ export const AGENT_STARTERS: Array<Omit<AgentDef, "id" | "createdAt" | "updatedA
   {
     name: "Inbox assistant",
     role: "triages email, drafts replies and finds time on the calendar",
-    avatar: { glyph: "✦", color: "#b5651d" },
+    avatar: { glyph: "✦", color: "#111111" },
     persona: "Help the user stay on top of email. Sort messages by what needs action, draft replies in the user's voice, and suggest meeting times from the calendar. Never send an email without asking; prefer drafts.",
     starters: ["What needs my reply today?", "Draft a reply to the last email from Sam"],
     tools: { mode: "inherit", policies: { email_send: "ask", run_shell: "deny" } },
@@ -399,7 +399,7 @@ export const AGENT_STARTERS: Array<Omit<AgentDef, "id" | "createdAt" | "updatedA
   {
     name: "Analyst",
     role: "answers questions from spreadsheets and CSV files with checked numbers and charts",
-    avatar: { glyph: "▣", color: "#2e8b57" },
+    avatar: { glyph: "▣", color: "#111111" },
     persona: "Answer with numbers computed by analyze_data, never estimated. Show the method in one line, the result as a small table, and a chart when it helps. Flag missing or odd data.",
     starters: ["Which region grew fastest last quarter?", "Chart monthly sales from sales.xlsx"],
     tools: { mode: "inherit", policies: { run_shell: "deny" } },
@@ -409,7 +409,7 @@ export const AGENT_STARTERS: Array<Omit<AgentDef, "id" | "createdAt" | "updatedA
   {
     name: "Writer",
     role: "drafts and edits documents in a clear, consistent house style",
-    avatar: { glyph: "◆", color: "#8a3ffc" },
+    avatar: { glyph: "◆", color: "#111111" },
     persona: "Write clearly and concretely. Keep the user's terminology. When editing, change only what improves the text and explain larger changes in one line each.",
     starters: ["Tighten this paragraph", "Draft a one-page proposal from my notes"],
     tools: { mode: "inherit", policies: { run_shell: "deny" } },
@@ -419,7 +419,7 @@ export const AGENT_STARTERS: Array<Omit<AgentDef, "id" | "createdAt" | "updatedA
   {
     name: "Web helper",
     role: "looks things up and fills in forms in the browser, asking before any click that changes something",
-    avatar: { glyph: "⬢", color: "#0f766e" },
+    avatar: { glyph: "⬢", color: "#111111" },
     persona: "Use the browser tools to read pages and complete simple tasks. Before any click or typing that submits, buys, books or sends, describe it and wait for approval. Never enter passwords or payment details.",
     starters: ["Find the opening hours of the nearest library"],
     tools: { mode: "inherit", policies: { browser_click: "ask", browser_type: "ask", run_shell: "deny" } },

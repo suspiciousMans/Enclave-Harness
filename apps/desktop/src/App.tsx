@@ -41,6 +41,7 @@ import { Icon } from "./icons";
 import { checkForUpdate, type UpdateState } from "./updates";
 import { activity, animation, Anim, AnimationPicker, LiveWorking } from "./Working";
 import { ScheduleView } from "./Schedules";
+import { Splitter } from "./Splitter";
 import { notify, onQuickEntry } from "./desktop";
 import { blobToBase64, startRecording, type Recording } from "./voice";
 
@@ -204,7 +205,6 @@ export default function App() {
   const currentRef = useRef<string | undefined>(undefined);
   const followRef = useRef(follow);
   followRef.current = follow;
-  const [previewW, setPreviewW] = useState(() => Number(store.get("enclave-preview-w")) || 520);
   const [theme, setTheme] = useState<Theme>(() => {
     try {
       return (localStorage.getItem("enclave-theme") as Theme) || "system";
@@ -658,7 +658,8 @@ export default function App() {
 
       {view === "chat" && (
         <PreviewContext.Provider value={paneApi}>
-        <div className={`chat-layout ${previewPath || artifactId ? "with-preview" : railOpen ? "" : "no-rail"}`} style={{ "--preview-w": `${previewW}px` } as CSSProperties}>
+        <div className={`chat-layout ${previewPath || artifactId ? "with-preview" : railOpen ? "" : "no-rail"}`}>
+          <Splitter cssVar="--side-w" pane="left" fallback={250} min={190} max={() => Math.min(440, window.innerWidth - 640)} label="Resize chat list" className="side-split" />
           <aside className="sidebar">
             <button className="btn primary block" onClick={newChat}>
               <Icon.Plus /> New chat
@@ -810,7 +811,7 @@ export default function App() {
 
           {artifactId && current ? (
             <>
-              <Resizer width={previewW} setWidth={(w) => (setPreviewW(w), store.set("enclave-preview-w", String(w)))} />
+              <Splitter cssVar="--preview-w" pane="right" fallback={520} min={320} max={() => Math.max(320, window.innerWidth - 250 - 400)} label="Resize preview" className="right-split" />
               <ArtifactPane
                 session={current}
                 id={artifactId}
@@ -824,7 +825,7 @@ export default function App() {
             </>
           ) : previewPath ? (
             <>
-              <Resizer width={previewW} setWidth={(w) => (setPreviewW(w), store.set("enclave-preview-w", String(w)))} />
+              <Splitter cssVar="--preview-w" pane="right" fallback={520} min={320} max={() => Math.max(320, window.innerWidth - 250 - 400)} label="Resize preview" className="right-split" />
               <PreviewPane
                 path={previewPath}
                 session={current}
@@ -839,7 +840,10 @@ export default function App() {
               />
             </>
           ) : railOpen ? (
+            <>
+            <Splitter cssVar="--rail-w" pane="right" fallback={320} min={240} max={() => Math.min(560, window.innerWidth - 250 - 400)} label="Resize plan and trace" className="right-split rail-split" />
             <Rail plan={plan} trace={trace} local={local} model={currentModel?.label ?? model} changes={changes} onOpen={openPreview} onUndo={undo} onClose={() => setRailOpen(false)} />
+            </>
           ) : (
             <button className="rail-toggle icon-btn" title="Show plan and trace" onClick={() => setRailOpen(true)}>
               <Icon.Panel />
@@ -1411,26 +1415,6 @@ const MD_COMPONENTS = {
   ),
 };
 
-/** Drag handle between the chat and the preview pane. */
-function Resizer({ width, setWidth }: { width: number; setWidth: (w: number) => void }) {
-  return (
-    <div
-      className="resizer"
-      role="separator"
-      aria-orientation="vertical"
-      onPointerDown={(e) => {
-        const x0 = e.clientX;
-        const w0 = width;
-        const move = (ev: PointerEvent) => setWidth(Math.max(320, Math.min(window.innerWidth - 520, w0 + x0 - ev.clientX)));
-        const up = () => (window.removeEventListener("pointermove", move), window.removeEventListener("pointerup", up));
-        window.addEventListener("pointermove", move);
-        window.addEventListener("pointerup", up);
-      }}
-    />
-  );
-}
-
-
 /** Where a tool's data goes. Only traffic that leaves the machine is called out in colour. */
 const custody = (name: string): { label: string; out: boolean } =>
   name === "fetch_url" || name.startsWith("browser_")
@@ -1941,6 +1925,7 @@ function SkillsView(props: { onRun: (name: string) => void; onChanged: () => voi
 
   return (
     <div className="page two-col">
+      <Splitter cssVar="--page-side-w" pane="left" fallback={320} min={240} max={() => Math.min(520, window.innerWidth - 480)} label="Resize list" className="page-split" />
       <aside className="page-side">
         <div className="page-title">
           <h2>Skills</h2>

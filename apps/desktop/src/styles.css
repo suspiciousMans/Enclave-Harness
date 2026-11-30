@@ -20,6 +20,10 @@
   --warn-bg: oklch(0.96 0.03 80);
   --scrim: oklch(0.1 0 0 / 0.55);
   --r: 2px;
+  --side-w: 250px;
+  --rail-w: 320px;
+  --preview-w: 520px;
+  --page-side-w: 320px;
   --display: "Archivo Variable", system-ui, sans-serif;
   --sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
@@ -375,12 +379,62 @@ textarea.input {
 
 /* ---------- chat layout ---------- */
 .chat-layout {
+  --right-w: var(--rail-w);
+  position: relative;
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr) 320px;
+  grid-template-columns: min(var(--side-w), 36vw) minmax(0, 1fr) var(--right-w);
   min-height: 0;
 }
 .chat-layout.no-rail {
-  grid-template-columns: 250px minmax(0, 1fr) 0;
+  --right-w: 0px;
+}
+.chat-layout.with-preview {
+  --right-w: var(--preview-w);
+}
+/* Drag handles: a wide invisible hit area with a hairline that turns to ink on hover, focus and drag. */
+.splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.splitter::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: transparent;
+  transition: background 120ms, width 120ms, left 120ms;
+}
+.splitter:hover::after,
+.splitter:focus-visible::after,
+.splitter.dragging::after {
+  left: 3px;
+  width: 3px;
+  background: var(--ink);
+}
+.side-split {
+  left: calc(min(var(--side-w), 36vw) - 4px);
+}
+.right-split {
+  right: calc(var(--right-w) - 5px);
+}
+.page-split {
+  left: calc(var(--page-side-w) - 4px);
+}
+body.resizing {
+  cursor: col-resize;
+  -webkit-user-select: none;
+  user-select: none;
+}
+body.resizing iframe {
+  pointer-events: none;
 }
 .sidebar {
   display: flex;
@@ -1343,8 +1397,9 @@ textarea.input {
   padding-bottom: 16px;
 }
 .two-col {
+  position: relative;
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: min(var(--page-side-w), 45vw) minmax(0, 1fr);
   gap: 0;
   padding: 0;
 }
@@ -1614,9 +1669,14 @@ table.audit .num {
 @media (max-width: 1100px) {
   .chat-layout,
   .chat-layout.no-rail {
-    grid-template-columns: 220px minmax(0, 1fr) 0;
+    --right-w: 0px;
+    grid-template-columns: min(var(--side-w), 28vw) minmax(0, 1fr) 0;
   }
-  .rail {
+  .side-split {
+    left: calc(min(var(--side-w), 28vw) - 4px);
+  }
+  .rail,
+  .rail-split {
     display: none;
   }
   .rail-toggle {
@@ -1649,11 +1709,15 @@ table.audit .num {
   .chat-layout.no-rail {
     grid-template-columns: minmax(0, 1fr);
   }
-  .sidebar {
+  .sidebar,
+  .splitter {
     display: none;
   }
   .two-col {
     grid-template-columns: 1fr;
+  }
+  .page-split {
+    display: none;
   }
   .seg button {
     padding: 4px 8px;
@@ -1820,17 +1884,6 @@ table.audit .num {
 }
 
 /* ---------- Preview pane ---------- */
-.chat-layout.with-preview {
-  grid-template-columns: 250px minmax(360px, 1fr) 6px var(--preview-w, 520px);
-}
-.resizer {
-  cursor: col-resize;
-  border-left: 1px solid var(--line);
-  background: transparent;
-}
-.resizer:hover {
-  background: var(--tint);
-}
 .preview {
   display: flex;
   flex-direction: column;
@@ -2311,13 +2364,18 @@ table.audit .num {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The sidebar is hidden here, so it takes no grid column: chat, resizer, pane. */
+/* The sidebar is hidden here, so it takes no grid column: chat, splitter, pane. */
 @media (max-width: 1100px) {
   .chat-layout.with-preview {
-    grid-template-columns: minmax(300px, 1fr) 6px min(var(--preview-w, 460px), 55vw);
+    --right-w: min(var(--preview-w), 62vw);
+    grid-template-columns: minmax(0, 1fr) var(--right-w);
   }
-  .chat-layout.with-preview .sidebar {
+  .chat-layout.with-preview .sidebar,
+  .chat-layout.with-preview .side-split {
     display: none;
+  }
+  .chat-layout.with-preview .right-split {
+    display: block;
   }
 }
 /* Too narrow for both: the pane takes the window until it is closed. */
@@ -2326,7 +2384,7 @@ table.audit .num {
     grid-template-columns: minmax(0, 1fr);
   }
   .chat-layout.with-preview > .main,
-  .chat-layout.with-preview > .resizer {
+  .chat-layout.with-preview > .splitter {
     display: none;
   }
 }
@@ -2936,10 +2994,10 @@ section.drop-on {
 .anim-shred i {
   width: 2.5px;
   height: 100%;
-  animation: shred 1.1s cubic-bezier(0.5, 0, 0.5, 1) infinite;
+  animation: shred-feed 1.1s cubic-bezier(0.5, 0, 0.5, 1) infinite;
   animation-delay: calc(var(--i) * -0.17s);
 }
-@keyframes shred {
+@keyframes shred-feed {
   0% {
     transform: translateY(-105%);
   }
@@ -3331,6 +3389,7 @@ section.drop-on {
   .stats { grid-template-columns: repeat(2, 1fr); }
   .stats > div:nth-child(3) { border-left: 0; padding-left: 0; }
   .two-col { grid-template-columns: minmax(0, 1fr); }
+  .page-split { display: none; }
   .page-side { border-right: 0; border-bottom: 1px solid var(--line); }
 }
 @media (max-width: 1100px) {
@@ -3350,4 +3409,21 @@ section.drop-on {
 .md td { min-width: 8ch; }
 @container (max-width: 440px) {
   .composer-row > .model-switch ~ * .model-picker > .mono { display: none; }
+}
+
+/* ---------- Polish pass ---------- */
+/* Selects: same box as every other field, with a plain ink chevron instead of the system arrow. */
+select.input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 32px;
+  cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, var(--ink) 50%), linear-gradient(135deg, var(--ink) 50%, transparent 50%);
+  background-position: calc(100% - 17px) 52%, calc(100% - 12px) 52%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+select.input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
