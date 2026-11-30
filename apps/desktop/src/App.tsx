@@ -156,9 +156,23 @@ export default function App() {
   const [current, setCurrent] = useState<string>();
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   const [model, setModel] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [queue, setQueue] = useState<QueuedPrompt[]>([]);
-  const [queuePaused, setQueuePaused] = useState(false);
+  // Runs belong to chats, not to the screen: any number can be going, and switching chats leaves them running.
+  const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
+  const busyRef = useRef(new Set<string>());
+  const [starting, setStarting] = useState(false);
+  const [needs, setNeeds] = useState<Set<string>>(new Set());
+  const markBusy = (id: string, on: boolean) => {
+    if (on) busyRef.current.add(id);
+    else busyRef.current.delete(id);
+    setBusyIds(new Set(busyRef.current));
+  };
+  /** Waiting prompts per chat (key "" is a chat that has no id yet). */
+  const [queues, setQueues] = useState<Record<string, { items: QueuedPrompt[]; paused: boolean }>>({});
+  const queuesRef = useRef(queues);
+  const updateQueue = (key: string, fn: (q: { items: QueuedPrompt[]; paused: boolean }) => { items: QueuedPrompt[]; paused: boolean }) => {
+    queuesRef.current = { ...queuesRef.current, [key]: fn(queuesRef.current[key] ?? { items: [], paused: false }) };
+    setQueues(queuesRef.current);
+  };
   const [asides, setAsides] = useState<Aside[]>([]);
   const asideNo = useRef(0);
   const [approvals, setApprovals] = useState<Record<string, "pending" | "allowed" | "denied">>({});
@@ -283,6 +297,13 @@ export default function App() {
     api.changes(id).then(setChanges).catch(() => {});
   }, []);
   currentRef.current = current;
+  const busy = starting || (!!current && busyIds.has(current));
+  const anyBusy = starting || busyIds.size > 0;
+  const curKey = current ?? "";
+  const queue = queues[curKey]?.items ?? [];
+  const queuePaused = queues[curKey]?.paused ?? false;
+  const setQueue = (items: QueuedPrompt[]) => updateQueue(curKey, (q) => ({ ...q, items }));
+  const setQueuePaused = (paused: boolean, key = curKey) => updateQueue(key, (q) => ({ ...q, paused }));
   messagesRef.current = messages;
 
   // Scheduled runs finish in the background: refresh the chat list and say so.
@@ -361,11 +382,66 @@ export default function App() {
     setAlwaysAllow(new Set());
   };
 
+  const latest = useRef({
+    messages: [] as ViewMessage[],
+    approvals: {} as Record<string, "pending" | "allowed" | "denied">,
+    plan: [] as PlanStep[],
+    trace: [] as { id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[],
+    tokens: { in: 0, out: 0, cost: 0 } as { in: number; out: number; cost?: number },
+    goal: undefined as Goal | undefined,
+    always: new Set<string>(),
+    model: "",
+    agentId: "",
+    thinking: "medium" as ThinkingLevel,
+  });
+  latest.current = { messages, approvals, plan, trace, tokens, goal, always: alwaysAllow, model, agentId, thinking };
+  type Snap = typeof latest.current;
+  const bgRuns = useRef(new Map<string, { snap: Snap; events: AgentEvent[] }>());
+
+  /** Leaving a chat that is still working: keep its screen state, and collect what it does meanwhile. */
+  const leave = () => {
+    const id = currentRef.current;
+    if (!id || !busyRef.current.has(id) || bgRuns.current.has(id)) return;
+    cancelAnimationFrame(frame.current);
+    frame.current = 0;
+    const { text, thinking } = pending.current;
+    pending.current = { text: "", thinking: "" };
+    const events: AgentEvent[] = [];
+    if (thinking) events.push({ type: "thinking_delta", text: thinking });
+    if (text) events.push({ type: "text_delta", text });
+    bgRuns.current.set(id, { snap: { ...latest.current, always: new Set(latest.current.always) }, events });
+    if (Object.values(latest.current.approvals).includes("pending")) setNeeds((n) => new Set(n).add(id));
+  };
+
   const openSession = async (id: string) => {
-    if (busy) return;
-    setQueue([]);
-    setQueuePaused(false);
+    if (id === currentRef.current && view === "chat" && busyRef.current.has(id)) return;
+    leave();
     setAsides([]);
+    const bg = bgRuns.current.get(id);
+    if (bg) {
+      // Still working in the background: put its screen back and replay what it did while away.
+      bgRuns.current.delete(id);
+      const sn = bg.snap;
+      setView("chat");
+      currentRef.current = id;
+      setCurrent(id);
+      setGoal(sn.goal);
+      setMessages(sn.messages);
+      setApprovals(sn.approvals);
+      setPlan(sn.plan);
+      setTrace(sn.trace);
+      setTokens(sn.tokens);
+      setAlwaysAllow(sn.always);
+      alwaysRef.current = sn.always;
+      setAgentId(sn.agentId);
+      setThinking(sn.thinking);
+      if (sn.model) setModel(sn.model);
+      setNeeds((n) => (n.has(id) ? new Set([...n].filter((x) => x !== id)) : n));
+      refreshChanges(id);
+      api.artifacts(id).then(setArtifacts).catch(() => setArtifacts([]));
+      for (const e of bg.events) handleEvent(e);
+      return;
+    }
     const s = await api.session(id);
     // A chat in a project with a working folder is shown in that folder.
     const pf = s.project ? projects.find((x) => x.id === s.project)?.folder : undefined;
@@ -401,11 +477,10 @@ export default function App() {
   };
 
   const newChat = () => {
-    if (busy) return;
-    setQueue([]);
-    setQueuePaused(false);
+    leave();
     setAsides([]);
     setView("chat");
+    currentRef.current = undefined;
     setCurrent(undefined);
     setGoal(undefined);
     setMessages([]);
@@ -444,30 +519,30 @@ export default function App() {
     }
   };
 
-  const send = async (text: string, files: string[] = []) => {
+  const send = async (text: string, files: string[] = [], fromQueue = false) => {
     const btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/i);
     if (btw) {
       if (!btw[1]?.trim()) return setNotice("Ask after /btw, for example: /btw which file did you just change?");
       return void askAside(btw[1].trim());
     }
-    if ((!text.trim() && !files.length)) return;
-    if (busy) {
+    if (!text.trim() && !files.length) return;
+    if (busy && !fromQueue) {
       // A run is going: the prompt waits its turn in the queue.
-      setQueue((q) => [...q, { id: `q${Date.now()}${q.length}`, text, files }]);
+      updateQueue(curKey, (q) => ({ ...q, items: [...q.items, { id: `q${Date.now()}${q.items.length}`, text, files }] }));
       return;
     }
     if (!queue.length) setQueuePaused(false);
     if (!text.trim()) text = files.length === 1 ? "Summarize this file." : "Summarize these files.";
     setView("chat");
-    setBusy(true);
+    setStarting(true);
     setNotice("");
     // Goal mode: "/goal <outcome>", or the Goal switch on. Anything else is a normal message (or a reply to a goal that stopped to ask).
     const gm = text.match(/^\/goal\s+([\s\S]+)$/i);
     const asGoal = !!gm || goalNext;
     const goalText = (gm ? gm[1] : text).trim() + (asGoal && files.length ? `\n\nAttached files: ${files.join(", ")}` : "");
     if (asGoal) setGoalNext(false);
+    let id = current;
     try {
-      let id = current;
       if (id && editing) {
         // Editing an earlier message: drop it and everything after, then send the new text.
         await api.truncate(id, editing.keep);
@@ -478,34 +553,88 @@ export default function App() {
       if (!id) {
         const s = await api.createSession(model, project, agentId || undefined, thinking);
         id = s.id;
+        currentRef.current = id;
         setCurrent(id);
       }
       setMessages((m) => [...m, { role: "user", content: [...(files.length && !asGoal ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text: asGoal ? `/goal ${goalText}` : text }] }]);
       lastReply.current = "";
-      if (asGoal) await api.sendGoal(id, goalText, model, (e) => handleEvent(e), thinking);
-      else await api.send(id, text, model, (e) => handleEvent(e), files, thinking);
-      if (autoSpeak.get() && lastReply.current) speech.say(`auto-${id}-${Date.now()}`, lastReply.current).catch(() => {});
+      markBusy(id, true);
     } catch (e) {
       setNotice((e as Error).message);
       setQueuePaused(true);
-    } finally {
-      flush();
-      setBusy(false);
-      setMessages((m) => m.filter((x) => !(x.streaming && !x.content.length && !x.thinking)).map((x) => ({ ...x, streaming: false })));
-      refreshSessions();
+      setStarting(false);
+      return;
     }
+    setStarting(false);
+    await runStream(id, asGoal ? { goal: goalText } : { text, files });
+  };
+
+  /** One run in one chat. Events reach the screen only while that chat is open; otherwise they are collected for when it is. */
+  const runStream = async (id: string, what: { text: string; files: string[] } | { goal: string }) => {
+    const onEvent = (e: AgentEvent) => {
+      const bg = bgRuns.current.get(id);
+      if (!bg) return currentRef.current === id ? handleEvent(e) : undefined;
+      const last = bg.events[bg.events.length - 1];
+      if (last && (e.type === "text_delta" || e.type === "thinking_delta") && last.type === e.type) last.text += e.text;
+      else bg.events.push(e.type === "text_delta" || e.type === "thinking_delta" ? { ...e } : e);
+      if (e.type === "approval_required") {
+        if (bg.snap.always.has(e.name)) api.approve(e.id, true).catch(() => {});
+        else {
+          setNeeds((n) => new Set(n).add(id));
+          notify("Needs your OK", `${e.name.replace(/_/g, " ")} is waiting for you in another chat.`);
+        }
+      }
+    };
+    try {
+      if ("goal" in what) await api.sendGoal(id, what.goal, model, onEvent, thinking);
+      else await api.send(id, what.text, model, onEvent, what.files, thinking);
+      if (autoSpeak.get() && lastReply.current && currentRef.current === id) speech.say(`auto-${id}-${Date.now()}`, lastReply.current).catch(() => {});
+    } catch (e) {
+      if (currentRef.current === id && !bgRuns.current.has(id)) setNotice((e as Error).message);
+      setQueuePaused(true, id);
+    } finally {
+      markBusy(id, false);
+      if (bgRuns.current.has(id)) {
+        // It finished while another chat was open: the saved chat is complete, so opening it later just loads it.
+        bgRuns.current.delete(id);
+        setNeeds((n) => (n.has(id) ? new Set([...n].filter((x) => x !== id)) : n));
+        notify("Chat finished", "A chat you left running has finished.");
+      } else if (currentRef.current === id) {
+        flush();
+        setMessages((m) => m.filter((x) => !(x.streaming && !x.content.length && !x.thinking)).map((x) => ({ ...x, streaming: false })));
+      }
+      refreshSessions();
+      drain(id);
+    }
+  };
+
+  /** Start the next waiting prompt of a chat, unless Stop or an error paused its queue. */
+  const drain = (id: string) => {
+    const q = queuesRef.current[id];
+    if (!q || q.paused || !q.items.length || busyRef.current.has(id)) return;
+    const [next, ...rest] = q.items;
+    updateQueue(id, (x) => ({ ...x, items: rest }));
+    if (currentRef.current === id) return void sendRef.current(next.text, next.files, true);
+    // The chat is not on screen: run it there, from its saved state.
+    void (async () => {
+      try {
+        const s = await api.session(id);
+        const user: ViewMessage = { role: "user", content: [...(next.files.length ? [{ type: "text" as const, text: "", hidden: true, files: next.files }] : []), { type: "text", text: next.text }] };
+        bgRuns.current.set(id, {
+          snap: { ...latest.current, messages: [...s.messages, user], approvals: {}, plan: [], trace: [], tokens: { in: 0, out: 0, cost: 0 }, goal: s.goal, always: new Set(), model: s.model, agentId: s.agent ?? "", thinking: s.thinking ?? latest.current.thinking },
+          events: [],
+        });
+        markBusy(id, true);
+        await runStream(id, { text: next.text, files: next.files });
+      } catch {
+        setQueuePaused(true, id);
+      }
+    })();
   };
 
   const lastReply = useRef("");
   const sendRef = useRef(send);
   sendRef.current = send;
-  // The next waiting prompt starts once the run has ended, unless Stop or an error paused the queue.
-  useEffect(() => {
-    if (busy || queuePaused || !queue.length || editing) return;
-    const [next, ...rest] = queue;
-    setQueue(rest);
-    void sendRef.current(next.text, next.files);
-  }, [busy, queue, queuePaused, editing]);
   const stopRun = () => {
     if (queue.length) setQueuePaused(true);
     // Anything still held for approval is declined with the run.
@@ -708,7 +837,7 @@ export default function App() {
 
   const switchWorkspace = async (w: string) => {
     setPicking(undefined);
-    if (busy) return setNotice("Wait for the current reply to finish before switching folders.");
+    if (anyBusy) return setNotice("Wait for running chats to finish before switching folders.");
     const ok = await api.saveConfig({ workspace: w }).then(
       () => true,
       (e) => (setNotice((e as Error).message), false),
@@ -856,6 +985,7 @@ export default function App() {
               {(found ?? sessions.filter((s) => !project || s.project === project)).map((s) => (
                 <div key={s.id} className={`recent ${s.id === current ? "active" : ""} ${s.pinned ? "pinned" : ""}`} onClick={() => renaming !== s.id && openSession(s.id)}>
                   {s.pinned && <span className="pin-mark" title="Pinned">■</span>}
+                  {busyIds.has(s.id) && <span className={`run-dot ${needs.has(s.id) ? "needs" : ""}`} title={needs.has(s.id) ? "Waiting for your OK" : "Working"} />}
                   <span className="title" onDoubleClick={(ev) => (ev.stopPropagation(), setRenaming(s.id))} title="Double-click to rename">
                     {renaming === s.id ? (
                       <input
@@ -970,7 +1100,7 @@ export default function App() {
               )}
               <HeldBanner approvals={approvals} />
               <AsideCards items={asides} onClose={(id) => setAsides((a) => a.filter((x) => x.id !== id))} />
-              <QueuePanel items={queue} paused={queuePaused} busy={busy} onChange={setQueue} onResume={() => setQueuePaused(false)} />
+              <QueuePanel items={queue} paused={queuePaused} busy={busy} onChange={setQueue} onResume={() => (setQueuePaused(false), setTimeout(() => drain(curKey), 0))} />
               <Composer
                 info={info}
                 model={model}

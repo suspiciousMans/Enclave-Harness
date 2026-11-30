@@ -81,6 +81,8 @@ export interface HarnessTemplate {
   /** Folder the file and shell tools are confined to. Defaults to the current directory. */
   workspace?: string;
   maxTurns?: number;
+  /** Seconds of silence from a model before it is cut off and asked again (before the first token, and mid-reply). */
+  stallSeconds?: { first?: number; stream?: number };
   /** Subagents: switch off, or set limits for this client. */
   subagents?: import("./subagents.js").SubagentSettings;
   /** Where a client build looks for its updates (owner/repo on GitHub). */
@@ -159,6 +161,7 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     skills: raw.skills,
     workspace: raw.workspace,
     maxTurns: raw.maxTurns ?? 50,
+    stallSeconds: raw.stallSeconds,
     subagents: raw.subagents ? cleanSubagentSettings(raw.subagents) : undefined,
     embeddings: raw.embeddings,
     sandbox: raw.sandbox,

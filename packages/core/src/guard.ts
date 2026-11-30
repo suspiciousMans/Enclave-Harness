@@ -149,11 +149,15 @@ function usage(spec: ToolSpec): string {
  */
 export function runawayRepeat(text: string, times = 4): string | undefined {
   const tail = text.slice(-1600);
-  for (let p = 8; p <= 300 && p * times <= tail.length; p++) {
+  for (let p = 8; p <= 300; p++) {
+    // Short units must repeat for a long stretch: table rules, dividers, HTML rows and CSV lines repeat legitimately.
+    const need = Math.max(times, times > 2 ? Math.ceil(240 / p) : times);
+    if (p * need > tail.length) break;
     const unit = tail.slice(-p);
-    if (!unit.trim() || unit.trim().length < 4) continue;
+    // A loop says something: a unit with no letters or digits (----, ====, |   |) is formatting.
+    if ((unit.match(/[\p{L}\p{N}]/gu) ?? []).length < 3) continue;
     let ok = true;
-    for (let k = 2; k <= times && ok; k++) ok = tail.slice(-p * k, -p * (k - 1)) === unit;
+    for (let k = 2; k <= need && ok; k++) ok = tail.slice(-p * k, -p * (k - 1)) === unit;
     if (ok) return unit;
   }
   return undefined;

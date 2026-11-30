@@ -4304,6 +4304,9 @@ select.input:disabled {
   }
   .goal-card.closed .goal-ask p:not(:first-of-type) {
     display: none;
+  }
+}
+
 /* ---------- prompt queue, btw answers, held banner ---------- */
 .queue,
 .aside {
@@ -4509,6 +4512,30 @@ select.input:disabled {
 }
 .check-row input {
   margin-top: 3px;
+}
+
+/* A chat that is still working while another is open */
+.run-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  background: var(--ink);
+  animation: run-pulse 1.4s ease-in-out infinite;
+}
+.run-dot.needs {
+  background: var(--warn);
+  animation-duration: 0.7s;
+}
+@keyframes run-pulse {
+  50% {
+    opacity: 0.25;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .run-dot {
+    animation: none;
+  }
 }
 
 /* ---------- Subagents ---------- */
