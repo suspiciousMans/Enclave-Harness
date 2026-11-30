@@ -62,7 +62,7 @@ test("git: init, see changes, diff, commit some files, branch, discard, undo a c
   assert.equal((await gitState(dir)).branch, "ai/tidy");
   fs.writeFileSync(path.join(dir, "b.txt"), "changed\n");
   assert.equal(await gitDiscard(dir, "b.txt"), "restored");
-  assert.equal(fs.readFileSync(path.join(dir, "b.txt"), "utf8"), "keep\n");
+  assert.equal(fs.readFileSync(path.join(dir, "b.txt"), "utf8").replace(/\r\n/g, "\n"), "keep\n");
   assert.equal(await gitDiscard(dir, "new.txt"), "deleted");
   assert.equal(fs.existsSync(path.join(dir, "new.txt")), false);
   await assert.rejects(gitDiscard(dir, "../x"), /outside/);
