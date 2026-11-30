@@ -44,6 +44,7 @@ import { ScheduleView } from "./Schedules";
 import { MemoryView } from "./Memory";
 import { ConnectorsView } from "./Connectors";
 import { UsageView } from "./Usage";
+import { ChangesView } from "./Changes";
 import { Splitter } from "./Splitter";
 import { FileTree, FolderPicker } from "./Folders";
 import { notify, onQuickEntry } from "./desktop";
@@ -75,7 +76,7 @@ const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean; guards?: string[]; thinkStart?: number; thinkEnd?: number };
-type View = "chat" | "agents" | "workflows" | "skills" | "connectors" | "usage" | "scheduled" | "activity" | "memory" | "team";
+type View = "chat" | "agents" | "workflows" | "skills" | "connectors" | "usage" | "changes" | "scheduled" | "activity" | "memory" | "team";
 type Theme = "system" | "light" | "dark";
 
 const VIEWS: { id: View; label: string }[] = [
@@ -86,6 +87,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "connectors", label: "Connectors" },
   { id: "scheduled", label: "Scheduled" },
   { id: "activity", label: "Activity" },
+  { id: "changes", label: "Changes" },
   { id: "usage", label: "Usage" },
   { id: "memory", label: "Memory" },
   { id: "team", label: "Team" },
@@ -904,6 +906,7 @@ export default function App() {
       {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
       {view === "activity" && <ActivityView currentSession={current} />}
       {view === "connectors" && <ConnectorsView />}
+      {view === "changes" && <ChangesView workspace={info.workspace} />}
       {view === "usage" && <UsageView info={info} onChanged={loadInfo} />}
       {view === "memory" && <MemoryView />}
       {view === "team" && (

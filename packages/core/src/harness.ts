@@ -499,6 +499,39 @@ export class Harness {
     }
   }
 
+  /** One plain question to a model, with no tools: the small model for quick jobs, the large one when quality matters. */
+  async complete(system: string, prompt: string, o: { quality?: boolean; model?: string; maxTokens?: number; signal?: AbortSignal } = {}): Promise<string> {
+    const tiers = this.routingOn ? this.tiers : undefined;
+    const mc = o.model ? this.model(o.model) : o.quality ? tiers?.large ?? this.model() : tiers?.small ?? this.model();
+    const provider = this.providers.get(mc.provider);
+    if (!provider) throw new Error(`Provider not configured: ${mc.provider}`);
+    const turn = await provider.generate({ model: mc.id, system, messages: [{ role: "user", content: [{ type: "text", text: prompt }] }], tools: [], maxTokens: o.maxTokens ?? 800, signal: o.signal });
+    if (turn.usage) {
+      const cost = tokenCost(mc, turn.usage.inputTokens, turn.usage.outputTokens);
+      this.usage.append({ ts: new Date().toISOString(), model: `${mc.provider}/${mc.id}`, local: !!mc.local, inputTokens: turn.usage.inputTokens ?? 0, outputTokens: turn.usage.outputTokens ?? 0, ...(cost !== undefined ? { cost } : {}), route: "manual" });
+    }
+    return turn.message.content.map((p) => (p.type === "text" ? p.text : "")).join("").trim();
+  }
+
+  /** A short commit message for a diff. */
+  async suggestCommitMessage(diff: string): Promise<string> {
+    const text = await this.complete(
+      "You write git commit messages. Reply with the message only: one summary line of at most 70 characters in the imperative mood (\"Add ...\", \"Fix ...\"), then, only if useful, a blank line and one or two short lines of detail. No quotes, no markdown.",
+      `Write the commit message for this change:\n\n${diff.slice(0, 24_000)}`,
+      { maxTokens: 200 },
+    );
+    return text.replace(/^["'`]+|["'`]+$/g, "").trim();
+  }
+
+  /** A read-through of a diff: what it does and what looks wrong, in plain language. */
+  async reviewDiff(diff: string): Promise<string> {
+    return this.complete(
+      "You review changes before they are committed. Be concrete and brief. Start with one sentence on what the change does. Then list real problems (bugs, missing cases, risky or unrelated edits, secrets or credentials, leftover debugging) as short bullets, each naming the file. If it looks fine, say so. Do not invent problems and do not restate the diff.",
+      `Review this change:\n\n${diff.slice(0, 40_000)}`,
+      { quality: true, maxTokens: 900 },
+    );
+  }
+
   get mcpOffered() {
     return this.mcp.offered;
   }
