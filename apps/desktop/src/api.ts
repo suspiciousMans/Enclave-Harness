@@ -29,7 +29,27 @@ export interface Project {
   files: number | { name: string; size: number; updatedAt: string }[];
   chats?: number;
 }
+export interface GoalStep {
+  step: string;
+  status: "pending" | "in_progress" | "done";
+}
+export interface Goal {
+  text: string;
+  criteria: string[];
+  status: "active" | "done" | "blocked" | "stopped" | "limit";
+  steps: GoalStep[];
+  round: number;
+  maxRounds: number;
+  maxMinutes: number;
+  startedAt: string;
+  updatedAt: string;
+  endedAt?: string;
+  summary?: string;
+  blocker?: string;
+  checks: { at: string; ok: boolean; text: string }[];
+}
 export interface Session extends SessionSummary {
+  goal?: Goal;
   messages: Message[];
 }
 export interface ModelInfo {
@@ -369,6 +389,7 @@ export type AgentEvent =
   | { type: "tool_result"; id: string; name: string; content: string; isError: boolean }
   | { type: "message"; message: Message }
   | { type: "plan"; steps: PlanStep[] }
+  | { type: "goal"; goal: Goal }
   | { type: "artifact"; artifact: ArtifactSummary }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: string }
@@ -580,33 +601,41 @@ export const api = {
   approve: (callId: string, approve: boolean) => req<{ ok: true }>("POST", `/api/approvals/${callId}`, { approve }),
 
   /** Send a message and stream agent events (SSE over fetch). */
-  async send(id: string, text: string, model: string, onEvent: (e: AgentEvent) => void, files: string[] = [], thinking?: ThinkingLevel): Promise<void> {
-    const res = await fetch(`${base}/api/sessions/${id}/messages`, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ text, model, files, thinking }),
-    });
-    if (!res.ok || !res.body) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error ?? `HTTP ${res.status}`);
-    }
-    const reader = res.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let i;
-      while ((i = buf.indexOf("\n\n")) >= 0) {
-        const chunk = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        const line = chunk.split("\n").find((l) => l.startsWith("data: "));
-        if (line) onEvent(JSON.parse(line.slice(6)));
-      }
-    }
-  },
+  send: (id: string, text: string, model: string, onEvent: (e: AgentEvent) => void, files: string[] = [], thinking?: ThinkingLevel) =>
+    stream(`/api/sessions/${id}/messages`, { text, model, files, thinking }, onEvent),
+  /** Start goal mode: the assistant plans and works toward the goal on its own, streaming the same events. */
+  sendGoal: (id: string, text: string, model: string, onEvent: (e: AgentEvent) => void, thinking?: ThinkingLevel) =>
+    stream(`/api/sessions/${id}/goal`, { text, model, thinking }, onEvent),
+  clearGoal: (id: string) => req<{ ok: true }>("DELETE", `/api/sessions/${id}/goal`),
 };
+
+/** POST and read the server-sent events of a run. */
+async function stream(path: string, body: unknown, onEvent: (e: AgentEvent) => void): Promise<void> {
+  const res = await fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error ?? `HTTP ${res.status}`);
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const chunk = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      const line = chunk.split("\n").find((l) => l.startsWith("data: "));
+      if (line) onEvent(JSON.parse(line.slice(6)));
+    }
+  }
+}
 
 export type ThinkingLevel = "off" | "low" | "medium" | "high" | "max";
 export const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high", "max"];

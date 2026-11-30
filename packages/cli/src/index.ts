@@ -607,13 +607,13 @@ function renderer() {
         tools++;
         calls.set(e.id, Date.now());
         // The plan renders as its own checklist; the call itself is noise.
-        if (e.name !== "update_plan") process.stdout.write(`\n${ui.toolLine(e.name, e.input)}\n`);
+        if (e.name !== "update_plan" && !e.name.startsWith("goal_")) process.stdout.write(`\n${ui.toolLine(e.name, e.input)}\n`);
         break;
       case "approval_required":
         stopSpin();
         break;
       case "tool_result": {
-        if (e.name === "update_plan" && !e.isError) break;
+        if ((e.name === "update_plan" || e.name.startsWith("goal_")) && !e.isError) break;
         const t = calls.get(e.id);
         const declined = e.content === "The user declined this action.";
         process.stdout.write(`${ui.toolResult(e.content, e.isError && !declined, declined ? "declined" : undefined, t ? Date.now() - t : undefined)}\n`);
@@ -845,6 +845,7 @@ function saveMemoryAuto(on: boolean) {
 // ---------- interactive chat ----------
 const COMMANDS: [string, string][] = [
   ["/help", "this list"],
+  ["/goal <outcome>", "goal mode: plans and works on its own, checks itself · /goal (status) · /goal clear"],
   ["/skills", "list skills · /skill <name> to read one"],
   ["/<skill> [details]", "run a skill"],
   ["/model <ref>", "switch model · /models to list"],
@@ -938,7 +939,23 @@ async function chat(harness: Harness) {
       break;
     }
     if (!line) continue;
-    if (line.startsWith("/") && !harness.userMessage(line).content.some((p) => p.type === "text" && p.hidden)) {
+    let goalText: string | undefined;
+    const gm = line.match(/^\/goal(?:\s+([\s\S]*))?$/i);
+    if (gm) {
+      const arg = (gm[1] ?? "").trim();
+      if (!arg) {
+        console.log(session.goal ? goalLines(session.goal).join("\n") : mute(" No goal set. Try: /goal reconcile the March invoices against the bank export"));
+        continue;
+      }
+      if (arg === "clear") {
+        delete session.goal;
+        store.save(session);
+        console.log(mute(" Goal cleared."));
+        continue;
+      }
+      goalText = arg;
+    }
+    if (!goalText && line.startsWith("/") && !harness.userMessage(line).content.some((p) => p.type === "text" && p.hidden)) {
       const [cmd, ...rest] = line.slice(1).split(/\s+/);
       if (cmd === "exit" || cmd === "quit") break;
       if (cmd === "help") {
@@ -985,8 +1002,12 @@ async function chat(harness: Harness) {
       continue;
     }
 
-    if (!session.messages.length) session.title = titleFrom(line);
-    const msg = harness.userMessage(line);
+    if (!session.messages.length) session.title = titleFrom(goalText ?? line);
+    // A goal that stopped to ask (or ran out of rounds, or was stopped) carries on with the person's reply.
+    const resume = !goalText && !!session.goal && ["blocked", "limit", "stopped"].includes(session.goal.status);
+    if (goalText) session.goal = newGoal(goalText);
+    else if (resume) session.goal!.maxRounds = session.goal!.round + 12;
+    const msg = goalText ? harness.goalMessage(session.goal!) : harness.userMessage(line);
     const skill = msg.content.find((p) => p.type === "text" && p.skill);
     if (skill && skill.type === "text") console.log(`${ui.label("skill")} ${bold(skill.skill!)}`);
     session.messages.push(msg);
@@ -995,7 +1016,7 @@ async function chat(harness: Harness) {
     const render = renderer();
     process.stdout.write("\n");
     try {
-      await harness.run(session.messages, {
+      const runOpts = {
         project: session.project,
         model: modelRef,
         thinking: session.thinking,
@@ -1004,13 +1025,20 @@ async function chat(harness: Harness) {
         sessionId: session.id,
         emit: speakReplies(harness, (e) => {
           render(e);
-          if (e.type === "message") store.save(session!);
+          if (e.type === "message" || e.type === "goal") store.save(session!);
         }),
-        approve: (call) => confirm(rl, call.name, call.input),
-      });
+        approve: (call: { name: string; input: Record<string, unknown> }) => confirm(rl, call.name, call.input),
+      };
+      if (session.goal && (goalText || resume)) await harness.runGoal(session.messages, session.goal, runOpts);
+      else await harness.run(session.messages, runOpts);
     } catch (e) {
       render({ type: "done", stopReason: "error" });
       console.log(red(`${ac?.signal.aborted ? "Stopped." : `Error: ${(e as Error).message}`}`));
+    }
+    if (session.goal?.status === "active") {
+      // The run ended without the goal closing (an error): keep it resumable.
+      session.goal.status = ac?.signal.aborted ? "stopped" : "blocked";
+      if (!ac?.signal.aborted) session.goal.blocker ??= "It stopped unexpectedly. Reply to let it carry on.";
     }
     // Pick up lasting facts for later chats once the reply is complete.
     if (ac && !ac.signal.aborted && !session.agent) await harness.learn(session.messages, { model: modelRef }).then((f) => f.length && console.log(mute(` remembered: ${f.join(" · ")}`)));

@@ -109,12 +109,18 @@ test("goal: the self-check can reject on the criteria, and gives up after two re
   assert.match(goal.checks.at(-1)!.text, /open issues/);
 });
 
-test("goal: going quiet twice means it is asking the person; running out of rounds stops it", async () => {
+test("goal: a question, or going quiet twice, means it needs the person; running out of rounds stops it", async () => {
   const a = await setup([say("Which folder do you mean?")]);
   const quiet = await run(a.h, "Tidy up");
   assert.equal(quiet.goal.status, "blocked");
   assert.equal(quiet.goal.blocker, "Which folder do you mean?");
-  assert.ok(quiet.goal.round >= 2);
+  assert.equal(quiet.goal.round, 1, "a question stops it right away");
+
+  const stuck = await setup([say("I looked at it."), say("Still looking.")]);
+  const twice = await run(stuck.h, "Tidy up");
+  assert.equal(twice.goal.status, "blocked");
+  assert.equal(twice.goal.round, 2, "no question, so it gets one nudge before it is called stuck");
+  assert.equal(twice.goal.blocker, "Still looking.");
 
   const b = await setup([calls(["read_file", { path: "a.txt" }]), say("looked"), calls(["read_file", { path: "b.txt" }]), say("looked again"), calls(["read_file", { path: "c.txt" }]), say("more")]);
   const limited = await run(b.h, "Never ends", () => true, { maxRounds: 2 });

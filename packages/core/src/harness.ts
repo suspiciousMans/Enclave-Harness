@@ -1063,10 +1063,11 @@ export class Harness {
       // The assistant stopped without reporting. Did it do anything this round, or is it waiting on the person?
       const worked = messages.slice(before).some((m) => m.content.some((p) => p.type === "tool_call" && p.name !== "update_plan" && !p.name.startsWith("goal_")));
       quiet = worked ? 0 : quiet + 1;
-      if (quiet >= 2) {
-        const last = [...messages].reverse().find((m) => m.role === "assistant");
+      const lastText = [...messages].reverse().find((m) => m.role === "assistant")?.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").trim() ?? "";
+      // A round with no tool use that ends in a question is the assistant asking the person; two quiet rounds in a row mean it is stuck.
+      if (!worked && (lastText.endsWith("?") || quiet >= 2)) {
         goal.status = "blocked";
-        goal.blocker = last?.content.map((p) => (p.type === "text" ? p.text : "")).join("\n").trim().slice(0, 600) || "It stopped without finishing.";
+        goal.blocker = lastText.slice(0, 600) || "It stopped without finishing.";
         break;
       }
       push(hiddenTurn(continueText(goal)));

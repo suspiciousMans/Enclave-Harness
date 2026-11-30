@@ -339,7 +339,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       case "guard":
         return [`${ui.amber("↺ back on track")}  ${ui.mute(b.text)}`];
       case "tool": {
-        if (b.name === "update_plan" && !b.isError) return [];
+        if ((b.name === "update_plan" || b.name.startsWith("goal_")) && !b.isError) return [];
         const done = b.result !== undefined;
         const held = approval?.id === b.id;
         const sq = held ? ui.amber("■") : !done ? ui.amber(SPIN[tick % SPIN.length]) : b.isError ? ui.red("■") : ui.ink("■");
