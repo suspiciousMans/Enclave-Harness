@@ -1946,11 +1946,15 @@ function SkillsView(props: { onRun: (name: string) => void; onChanged: () => voi
   const [sel, setSel] = useState<string>();
   const [detail, setDetail] = useState<SkillInfo>();
   const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState({ description: "", body: "" });
+  const [q, setQ] = useState("");
   const [form, setForm] = useState({ name: "", description: "", body: "" });
   const [err, setErr] = useState("");
 
   const load = useCallback(async () => {
-    const s = await api.skills();
+    const order = ["starter", "template", "user", "workspace"];
+    const s = (await api.skills()).sort((a, b) => order.indexOf(a.source) - order.indexOf(b.source) || (a.category ?? "~").localeCompare(b.category ?? "~") || a.name.localeCompare(b.name));
     setSkills(s);
     setSel((x) => x ?? s[0]?.name);
   }, []);
@@ -1958,6 +1962,7 @@ function SkillsView(props: { onRun: (name: string) => void; onChanged: () => voi
     load();
   }, [load]);
   useEffect(() => {
+    setEditing(false);
     if (sel) api.skill(sel).then(setDetail).catch(() => setDetail(undefined));
   }, [sel, skills]);
 
@@ -1972,10 +1977,14 @@ function SkillsView(props: { onRun: (name: string) => void; onChanged: () => voi
   };
 
   const groups: { src: SkillInfo["source"]; label: string }[] = [
+    { src: "starter", label: "Starter library" },
     { src: "template", label: "From the template" },
     { src: "user", label: "Yours" },
     { src: "workspace", label: "This workspace" },
   ];
+  const needle = q.trim().toLowerCase();
+  const shown = skills.filter((s) => !needle || s.name.includes(needle) || s.description.toLowerCase().includes(needle) || (s.category ?? "").toLowerCase().includes(needle));
+  const builtin = detail && (detail.source === "starter" || detail.source === "template");
 
   return (
     <div className="page two-col">
@@ -1992,24 +2001,34 @@ function SkillsView(props: { onRun: (name: string) => void; onChanged: () => voi
           <button className="btn ghost block" onClick={props.onAskToWrite}>
             Ask {""}the assistant to write one
           </button>
+          <input className="input" placeholder="Search skills" aria-label="Search skills" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         {groups.map((g) => {
-          const list = skills.filter((s) => s.source === g.src);
+          const list = shown.filter((s) => s.source === g.src);
           if (!list.length) return null;
+          const cats = [...new Set(list.map((s) => s.category ?? ""))].sort((a, b) => (a || "~").localeCompare(b || "~"));
           return (
             <div key={g.src}>
               <div className="label rule-top">{g.label}</div>
-              <div className="ruled">
-                {list.map((s) => (
-                  <button key={s.name} className={`skill-row ${sel === s.name && !creating ? "active" : ""} ${s.enabled ? "" : "off"}`} onClick={() => (setSel(s.name), setCreating(false))}>
-                    <span className="mono">/{s.name}</span>
-                    <span className={`switch ${s.enabled ? "on" : ""}`} aria-hidden="true" />
-                  </button>
-                ))}
-              </div>
+              {cats.map((c) => (
+                <div key={c}>
+                  {cats.length > 1 && c && <div className="label sub">{c}</div>}
+                  <div className="ruled">
+                    {list
+                      .filter((s) => (s.category ?? "") === c)
+                      .map((s) => (
+                        <button key={s.name} className={`skill-row ${sel === s.name && !creating ? "active" : ""} ${s.enabled ? "" : "off"}`} onClick={() => (setSel(s.name), setCreating(false))}>
+                          <span className="mono">/{s.name}</span>
+                          <span className={`switch ${s.enabled ? "on" : ""}`} aria-hidden="true" />
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              ))}
             </div>
           );
         })}
+        {!shown.length && <div className="muted small pad">No skills match.</div>}
       </aside>
       <section className="page-main">
         {err && <div className="notice">{err}</div>}
@@ -2051,39 +2070,77 @@ function SkillsView(props: { onRun: (name: string) => void; onChanged: () => voi
           </div>
         ) : detail ? (
           <div className="skill-detail">
-            <div className="label">{{ template: "From the template", user: "Yours", workspace: "This workspace" }[detail.source]}</div>
+            <div className="label">
+              {{ starter: "Starter library", template: "From the template", user: detail.overrides ? "Yours · replaces the built-in" : "Yours", workspace: "This workspace" }[detail.source]}
+              {detail.category ? ` · ${detail.category}` : ""}
+            </div>
             <h2 className="mono-head">/{detail.name}</h2>
-            <p className="lede">{detail.description}</p>
-            <div className="detail-actions">
-              <button className="btn primary" onClick={() => props.onRun(detail.name)} disabled={!detail.enabled}>
-                Run in chat <Icon.ArrowRight />
-              </button>
-              <button className="btn ghost" onClick={() => update(() => api.updateSkill(detail.name, { enabled: !detail.enabled }))}>
-                {detail.enabled ? "Turn off" : "Turn on"}
-              </button>
-              {detail.source !== "template" && (
-                <button className="btn ghost danger" onClick={() => update(async () => (setSel(undefined), api.deleteSkill(detail.name)))}>
-                  Delete
-                </button>
-              )}
-            </div>
-            <div className="instrument skill-body">
-              <div className="label">SKILL.md</div>
-              <div className="md">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{detail.body ?? ""}</ReactMarkdown>
+            {editing ? (
+              <div className="card form">
+                <label className="fieldset">
+                  <span className="label">When to use it</span>
+                  <input className="input" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+                </label>
+                <label className="fieldset">
+                  <span className="label">Steps</span>
+                  <textarea className="input mono" rows={14} value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+                </label>
+                <div className="form-foot">
+                  <button className="btn ghost" onClick={() => setEditing(false)}>
+                    Cancel
+                  </button>
+                  <button className="btn primary" disabled={!draft.description.trim()} onClick={() => update(async () => (setEditing(false), api.updateSkill(detail.name, draft)))}>
+                    Save changes
+                  </button>
+                </div>
               </div>
-            </div>
-            {!!detail.resources.length && (
+            ) : (
               <>
-                <div className="label rule-top">Resource files</div>
-                <ul className="ruled mono small plain">
-                  {detail.resources.map((r) => (
-                    <li key={r}>{r}</li>
-                  ))}
-                </ul>
+                <p className="lede">{detail.description}</p>
+                <div className="detail-actions">
+                  <button className="btn primary" onClick={() => props.onRun(detail.name)} disabled={!detail.enabled}>
+                    Run in chat <Icon.ArrowRight />
+                  </button>
+                  {builtin ? (
+                    <button className="btn ghost" title="Makes a copy of your own that you can change. It replaces the built-in one in your list; delete it to go back." onClick={() => update(async () => api.copySkill(detail.name))}>
+                      Edit a copy
+                    </button>
+                  ) : (
+                    <button className="btn ghost" onClick={() => (setDraft({ description: detail.description, body: detail.body ?? "" }), setEditing(true))}>
+                      Edit
+                    </button>
+                  )}
+                  <button className="btn ghost" title="Save under a new name, keeping this one as it is" onClick={() => update(async () => api.copySkill(detail.name, `${detail.name}-copy`).then((r) => (setSel(`${detail.name}-copy`), r)))}>
+                    Duplicate
+                  </button>
+                  <button className="btn ghost" onClick={() => update(() => api.updateSkill(detail.name, { enabled: !detail.enabled }))}>
+                    {detail.enabled ? "Turn off" : "Turn on"}
+                  </button>
+                  {!builtin && (
+                    <button className="btn ghost danger" onClick={() => update(async () => (setSel(undefined), api.deleteSkill(detail.name)))}>
+                      {detail.overrides ? "Restore original" : "Delete"}
+                    </button>
+                  )}
+                </div>
+                <div className="instrument skill-body">
+                  <div className="label">SKILL.md</div>
+                  <div className="md">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{detail.body ?? ""}</ReactMarkdown>
+                  </div>
+                </div>
+                {!!detail.resources.length && (
+                  <>
+                    <div className="label rule-top">Resource files</div>
+                    <ul className="ruled mono small plain">
+                      {detail.resources.map((r) => (
+                        <li key={r}>{r}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                <p className="muted small mono path">{detail.file}</p>
               </>
             )}
-            <p className="muted small mono path">{detail.file}</p>
           </div>
         ) : (
           <p className="muted">Pick a skill.</p>

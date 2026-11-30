@@ -300,7 +300,10 @@ export type BackgroundEvent =
 export interface SkillInfo {
   name: string;
   description: string;
-  source: "template" | "user" | "workspace";
+  category?: string;
+  source: "starter" | "template" | "user" | "workspace";
+  /** Yours, and replaces a skill that ships with the app; deleting it restores the original. */
+  overrides?: boolean;
   enabled: boolean;
   resources: string[];
   file: string;
@@ -513,6 +516,7 @@ export const api = {
   createSkill: (s: { name: string; description: string; body: string }) => req<SkillInfo[]>("POST", "/api/skills", s),
   updateSkill: (name: string, patch: Partial<Pick<SkillInfo, "enabled" | "description" | "body">>) =>
     req<SkillInfo[]>("PUT", `/api/skills/${encodeURIComponent(name)}`, patch),
+  copySkill: (name: string, as?: string) => req<SkillInfo[]>("POST", `/api/skills/${encodeURIComponent(name)}/copy`, { name: as }),
   deleteSkill: (name: string) => req<SkillInfo[]>("DELETE", `/api/skills/${encodeURIComponent(name)}`),
   memory: () => req<MemoryState>("GET", "/api/memory"),
   saveMemory: (text: string) => req<MemoryState>("PUT", "/api/memory", { text }),

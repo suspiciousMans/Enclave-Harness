@@ -1,6 +1,7 @@
 ---
 name: create-skill
 description: Turn a workflow the user describes (or one just done in this chat) into a reusable skill saved for future chats.
+category: Skills
 ---
 
 1. Work out the recurring task: what triggers it, the inputs, the steps, and what a good result looks like. If this chat just did the task, use what worked.

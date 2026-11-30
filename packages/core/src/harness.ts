@@ -6,7 +6,7 @@ import { OpenAICompatProvider } from "./providers/openai-compat.js";
 import { AuditLog, redact, type AuditDecision } from "./audit.js";
 import { MemoryBook, MemoryStore, projectNotes, type MemoryLike } from "./memory.js";
 import { appDataDir } from "./paths.js";
-import { collectSkills, createSkill, matchSkillCommand, readSkillResource, skillInstructions, type Skill } from "./skills.js";
+import { collectSkills, createSkill, loadSkills, matchSkillCommand, readSkillResource, skillInstructions, type Skill } from "./skills.js";
 import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
@@ -39,6 +39,8 @@ export interface HarnessOptions {
   dataDir?: string;
   /** Skill names the user switched off. */
   disabledSkills?: string[];
+  /** Folder of the starter skill library that ships with the app (the default template's skills). */
+  starterSkills?: string;
   /** The user's own standing instructions, added to every chat. */
   instructions?: string;
   /** Connectors the user added in Settings, on top of the template's. The admin policy still applies. */
@@ -89,6 +91,7 @@ export class Harness {
   readonly keyMissing = new Set<string>();
   private reach = new Map<string, { ok: boolean; at: number }>();
   private disabledSkills: string[];
+  private starterSkills?: string;
   private mcp = new McpManager();
   readonly template: HarnessTemplate;
   readonly instructions?: string;
@@ -110,6 +113,7 @@ export class Harness {
       throw new Error(`Your organisation's policy does not allow the workspace ${this.workspace}. Allowed: ${this.policy!.workspaceRoots!.join(", ")}`);
     this.dataDir = opts.dataDir ?? appDataDir();
     this.disabledSkills = opts.disabledSkills ?? [];
+    this.starterSkills = opts.starterSkills;
     this.instructions = opts.instructions?.trim() || undefined;
     this.guardSettings = opts.guard ?? {};
     this.memory = new MemoryBook(path.join(this.dataDir, "memory", `${template.id}.md`));
@@ -187,12 +191,19 @@ export class Harness {
 
   reloadSkills(disabled?: string[]) {
     if (disabled) this.disabledSkills = disabled;
+    const same = !!this.starterSkills && !!this.template.skills && path.resolve(this.starterSkills) === path.resolve(this.template.skills);
     this.skills = collectSkills({
-      template: this.template.skills,
+      starter: this.starterSkills,
+      template: same ? undefined : this.template.skills,
       user: this.policy?.skills?.userSkills === false ? undefined : this.userSkillsDir,
       workspace: this.policy?.skills?.userSkills === false ? undefined : path.join(this.workspace, ".enclave", "skills"),
       disabled: this.disabledSkills,
     });
+  }
+
+  /** Names of skills that ship with the app or the template (what "reset to original" restores). */
+  get builtinSkillNames(): Set<string> {
+    return new Set([...loadSkills(this.starterSkills), ...loadSkills(this.template.skills)].map((s) => s.name));
   }
 
   get activeSkills() {
