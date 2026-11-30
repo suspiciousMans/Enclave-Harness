@@ -77,6 +77,7 @@ export async function startServer(opts: ServerOptions) {
       connectors: cfg.connectors,
       browser: cfg.browser,
       guard: cfg.guard,
+      memoryAuto: cfg.memoryAuto,
     });
     const old = harness;
     harness = next;
@@ -682,11 +683,53 @@ export async function startServer(opts: ServerOptions) {
         if (typeof name !== "string" || typeof data !== "string") return send(res, 400, { error: "name and base64 data are required" });
         return send(res, 200, { path: harness!.attach(name, Buffer.from(data, "base64")) });
       }
-      if (a === "memory" && req.method === "GET") return send(res, 200, { text: harness!.memory.read(), items: harness!.memory.items() });
-      if (a === "memory" && req.method === "PUT") {
-        const { text } = await body(req);
-        harness!.memory.write(String(text ?? ""));
-        return send(res, 200, { text: harness!.memory.read(), items: harness!.memory.items() });
+      if (a === "memory") {
+        const mem = harness!.memory;
+        const view = () => ({ text: mem.read(), items: mem.items(), entries: mem.list(), workspace: harness!.workspace, auto: harness!.memoryAuto });
+        if (req.method === "GET" && !b) return send(res, 200, view());
+        if (req.method === "PUT" && !b) {
+          const { text } = await body(req);
+          mem.write(String(text ?? ""));
+          return send(res, 200, view());
+        }
+        // Single entries: add, edit (text or scope), remove; and the learning switch.
+        if (req.method === "POST" && !b) {
+          const { text, scope } = await body(req);
+          try {
+            mem.add(String(text ?? ""), { scope: scope === "folder" ? "folder" : "global", folder: harness!.workspace, source: "user" });
+          } catch (e) {
+            throw new HttpError(400, (e as Error).message);
+          }
+          return send(res, 200, view());
+        }
+        if (req.method === "PATCH" && b === "auto") {
+          const { on } = await body(req);
+          harness!.memoryAuto = !!on;
+          cfg.memoryAuto = !!on;
+          writeConfig(cfg, base);
+          return send(res, 200, view());
+        }
+        if (b && req.method === "PATCH") {
+          const { text, scope } = await body(req);
+          try {
+            mem.update(b, { text: typeof text === "string" ? text : undefined, scope: scope === "folder" || scope === "global" ? scope : undefined, folder: harness!.workspace });
+          } catch (e) {
+            throw new HttpError(404, (e as Error).message);
+          }
+          return send(res, 200, view());
+        }
+        if (b && req.method === "DELETE") {
+          try {
+            mem.remove(b);
+          } catch (e) {
+            throw new HttpError(404, (e as Error).message);
+          }
+          return send(res, 200, view());
+        }
+        if (!b && req.method === "DELETE") {
+          mem.clear();
+          return send(res, 200, view());
+        }
       }
 
       if (a === "audit" && req.method === "GET") {
@@ -826,6 +869,8 @@ export async function startServer(opts: ServerOptions) {
             running.delete(s.id);
             store.save(s);
             res.end();
+            // Pick up lasting facts for the Memory page, after the reply is complete.
+            if (!ac.signal.aborted && !s.agent && !s.source) void harness!.learn(s.messages, { model: s.model });
           }
           return;
         }
