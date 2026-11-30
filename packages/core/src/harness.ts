@@ -15,6 +15,8 @@ import { BrowserController, browserTools, findBrowser, type BrowserSettings } fr
 import { describeTables, loadTables, runAnalysis, type Table } from "./analysis.js";
 import { ARTIFACT_TYPES, ArtifactStore, summary, type ArtifactType } from "./artifacts.js";
 import { ModelStats, tokenCost } from "./models.js";
+import { resolveTiers, routeTask, type RoutingSettings, type Tier } from "./router.js";
+import { UsageLog } from "./usage.js";
 import { AgentStore, agentToolPolicies, stricterPolicy, type AgentDef } from "./agents.js";
 import type { Notice } from "./notices.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
@@ -51,6 +53,8 @@ export interface HarnessOptions {
   guard?: GuardSettings;
   /** Let the assistant pick up lasting facts from chats by itself (default true). */
   memoryAuto?: boolean;
+  /** Smart routing: which models handle easy and hard tasks. */
+  routing?: RoutingSettings;
 }
 
 interface RegisteredTool extends Tool {
@@ -69,6 +73,9 @@ export class Harness {
   readonly memory: MemoryBook;
   /** Learn lasting facts from finished chats (on by default; the person can switch it off). */
   memoryAuto = true;
+  /** Smart routing between a small and a large model, and the log of what each turn used. */
+  routing: RoutingSettings = {};
+  readonly usage: UsageLog;
   readonly audit: AuditLog;
   /** Originals of files the assistant changed, per chat, for undo. */
   readonly checkpoints: Checkpoints;
@@ -107,6 +114,8 @@ export class Harness {
     this.guardSettings = opts.guard ?? {};
     this.memory = new MemoryBook(path.join(this.dataDir, "memory", `${template.id}.md`));
     this.memoryAuto = opts.memoryAuto !== false;
+    this.routing = opts.routing ?? {};
+    this.usage = new UsageLog(path.join(this.dataDir, "usage"));
     this.artifacts = new ArtifactStore(path.join(this.dataDir, "artifacts"));
     this.agents = new AgentStore(path.join(this.dataDir, "agents"));
     this.stats = new ModelStats(path.join(this.dataDir, "model-stats.json"));
@@ -542,8 +551,24 @@ export class Harness {
     await this.mcp.close();
   }
 
+  /** The models behind "auto" (smart routing), and whether routing is on. */
+  get tiers() {
+    return resolveTiers(this.template.models, this.template.defaultModel, this.routing);
+  }
+
+  get routingOn(): boolean {
+    const t = this.tiers;
+    return !!this.routing.enabled && !!t.small && !!t.large;
+  }
+
   model(id?: string): ModelConfig {
     const want = id ?? this.template.defaultModel;
+    if (want === "auto") {
+      const t = this.tiers;
+      const m = t.small ?? t.large;
+      if (!m) throw new Error("Smart routing needs at least one model.");
+      return m;
+    }
     const m = this.template.models.find((x) => x.id === want || `${x.provider}/${x.id}` === want);
     if (m) return m;
     // Allow ad-hoc "provider/model" references not listed in the template.
@@ -639,7 +664,22 @@ export class Harness {
     // The models to try, in order: the one asked for (or the agent's), then the agent's fallbacks.
     const candidates = [opts.model ?? agent?.model, ...(agent?.fallbackModels ?? [])].filter((m, i, a) => i === 0 || (m && a.indexOf(m) === i));
     let ci = 0;
-    let mc = this.model(candidates[0]);
+    // "auto": the small or the large model, by how hard the request looks. The small one is dropped for the large one if it flounders.
+    let route: "manual" | Tier = "manual";
+    let escalateTo: ModelConfig | undefined;
+    let mc: ModelConfig;
+    if (candidates[0] === "auto") {
+      const tiers = this.tiers;
+      if (!tiers.small || !tiers.large) throw new Error("Smart routing needs a small and a large model.");
+      const last = [...messages].reverse().find((m) => m.role === "user" && m.content.some((p) => p.type === "text" && !p.hidden));
+      const lastText = last?.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join("\n") ?? "";
+      const attachments = last?.content.filter((p) => p.type === "image" || (p.type === "text" && p.files?.length)).length ?? 0;
+      const pick = routeTask(lastText, { attachments, history: messages.length });
+      route = pick.tier;
+      mc = pick.tier === "small" ? tiers.small : tiers.large;
+      if (pick.tier === "small") escalateTo = tiers.large;
+      opts.emit({ type: "notice", text: `Auto: ${mc.label ?? mc.id} (${pick.reason}).` });
+    } else mc = this.model(candidates[0]);
     let provider = this.providers.get(mc.provider);
     if (!provider) throw new Error(`Provider not configured: ${mc.provider}`);
     const thinking = opts.thinking ?? agent?.thinking;
@@ -673,7 +713,12 @@ export class Harness {
     }
     const specs = [...tools.values()].filter((t) => t.policy !== "deny").map((t) => t.spec);
     const guard = new Guard(this.workspace, specs, this.guardSettings);
-    const caught = (n: GuardNote | undefined) => n && opts.emit({ type: "guard", kind: n.kind, text: n.text });
+    let nudges = 0;
+    const caught = (n: GuardNote | undefined) => {
+      if (!n) return;
+      nudges++;
+      opts.emit({ type: "guard", kind: n.kind, text: n.text });
+    };
     /** Corrections go to the model as a note it can see but the chat does not show. */
     const tell = (hint: string) => {
       const m: Message = { role: "user", content: [{ type: "text", text: `[guard] ${hint}`, hidden: true }] };
@@ -690,6 +735,15 @@ export class Harness {
         opts.emit({ type: "error", error: `${agent!.name} reached its time limit of ${agent!.limits!.maxMinutes} min and stopped.` });
         opts.emit({ type: "done", stopReason: "max_tokens" });
         return "max_tokens";
+      }
+      if (escalateTo && nudges >= 2 && route === "small") {
+        const bigger = this.providers.get(escalateTo.provider);
+        if (bigger) {
+          opts.emit({ type: "notice", text: `${mc.label ?? mc.id} is struggling. Switching to ${escalateTo.label ?? escalateTo.id}.` });
+          mc = escalateTo;
+          provider = bigger;
+          route = "large";
+        }
       }
       opts.emit({ type: "turn_start" });
       guard.resetTurn();
@@ -754,6 +808,25 @@ export class Harness {
       if (result.usage) opts.emit({ type: "usage", ...result.usage });
       opts.emit({ type: "message", message: result.message });
       spent += tokenCost(mc, result.usage?.inputTokens, result.usage?.outputTokens) ?? 0;
+      if (result.usage) {
+        const inT = result.usage.inputTokens ?? 0;
+        const outT = result.usage.outputTokens ?? 0;
+        const big = this.tiers.large;
+        const bigCost = route === "small" && big ? tokenCost(big, inT, outT) : undefined;
+        const cost = tokenCost(mc, inT, outT);
+        this.usage.append({
+          ts: new Date().toISOString(),
+          model: `${mc.provider}/${mc.id}`,
+          local: !!mc.local,
+          inputTokens: inT,
+          outputTokens: outT,
+          ...(cost !== undefined ? { cost } : {}),
+          session: opts.sessionId,
+          agent: opts.agent,
+          route,
+          ...(bigCost !== undefined && cost !== undefined ? { saved: Math.max(0, bigCost - cost) } : {}),
+        });
+      }
 
       if (runaway) {
         caught(runaway);

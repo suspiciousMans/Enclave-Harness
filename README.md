@@ -150,6 +150,10 @@ embeddings: { provider: enclave-os, model: local/embed }
 
 Without one, search still works on words and says so.
 
+## Smart routing and usage
+
+Pick **Auto** in the model menu (or `-m auto`; it is the default for new chats while routing is on). Each request is rated from cheap signals (length, code, attached files, words like analyse or compare). Easy ones run on a small model, normally a local one; hard ones on a larger one. If the small model gets stuck (the guard has to step in twice), the chat moves up to the large model. Set the two models under Usage > Smart routing or with `enclave routing [on|off|small <m>|large <m>]`. Every model turn is logged on this machine (`<data>/usage/`): the Usage tab and `enclave usage [--days n]` show tokens and cost per model and day, the share that stayed local, and what Auto saved against running those turns on the large model. `GET /api/usage?days=30`, `GET|PUT /api/routing`.
+
 ## Connectors (MCP)
 
 The Connectors tab (and `enclave connectors catalog|add|tools|test|policy|enable|disable|remove`) plugs in standard MCP servers: a catalog of common ones (folders, Google Drive/Calendar/Gmail, PostgreSQL, SQLite, GitHub, Slack, Notion, web search and pages) or your own command/address. Adding one tests it first and shows the tools it offers; each tool can be allow, ask or never, and a connector can be switched off without removing it. HTTP API: `GET /api/mcp`, `POST /api/mcp/test`, `PUT|PATCH|DELETE /api/mcp/:name`. The admin policy's `mcp` list still applies.

@@ -43,6 +43,7 @@ import { activity, animation, Anim, AnimationPicker, LiveWorking } from "./Worki
 import { ScheduleView } from "./Schedules";
 import { MemoryView } from "./Memory";
 import { ConnectorsView } from "./Connectors";
+import { UsageView } from "./Usage";
 import { Splitter } from "./Splitter";
 import { FileTree, FolderPicker } from "./Folders";
 import { notify, onQuickEntry } from "./desktop";
@@ -74,7 +75,7 @@ const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean; guards?: string[]; thinkStart?: number; thinkEnd?: number };
-type View = "chat" | "agents" | "workflows" | "skills" | "connectors" | "scheduled" | "activity" | "memory" | "team";
+type View = "chat" | "agents" | "workflows" | "skills" | "connectors" | "usage" | "scheduled" | "activity" | "memory" | "team";
 type Theme = "system" | "light" | "dark";
 
 const VIEWS: { id: View; label: string }[] = [
@@ -85,6 +86,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "connectors", label: "Connectors" },
   { id: "scheduled", label: "Scheduled" },
   { id: "activity", label: "Activity" },
+  { id: "usage", label: "Usage" },
   { id: "memory", label: "Memory" },
   { id: "team", label: "Team" },
 ];
@@ -669,9 +671,12 @@ export default function App() {
           </button>
         )}
         <NoticeBell model={model} onOpenSettings={() => setSettingsOpen(true)} refreshKey={noticeKey} />
-        <div className={`boundary ${local ? "inside" : "outside"}`} title={local ? "This model runs on this machine or your network" : "This model runs at a cloud provider"}>
+        <div
+          className={`boundary ${local ? "inside" : "outside"}`}
+          title={currentModel?.auto ? "Easy tasks stay on this machine; hard ones go to the cloud model" : local ? "This model runs on this machine or your network" : "This model runs at a cloud provider"}
+        >
           <span className="sq" />
-          {local ? "Local model" : "Cloud model"}
+          {currentModel?.auto ? "Auto · local + cloud" : local ? "Local model" : "Cloud model"}
         </div>
         <button
           className="icon-btn"
@@ -803,7 +808,7 @@ export default function App() {
 
           <main className="main">
             {messages.length === 0 ? (
-              <Welcome info={info} model={currentModel?.label ?? model} local={local} onPick={send} onSkill={runSkill} agent={agents.find((a) => a.id === agentId)} />
+              <Welcome info={info} model={currentModel?.label ?? model} local={local} auto={!!currentModel?.auto} onPick={send} onSkill={runSkill} agent={agents.find((a) => a.id === agentId)} />
             ) : (
               <ChatActions.Provider value={chatActions}>
               <Thread
@@ -844,7 +849,7 @@ export default function App() {
                 </span>
                 <span className="nowrap">
                   {tokens.in ? `${fmt(tokens.in)} in · ${fmt(tokens.out)} out · ${tokens.cost !== undefined ? `${money(tokens.cost)} · ` : ""}` : ""}
-                  {local ? "stays on this machine" : "goes to a cloud provider"}
+                  {currentModel?.auto ? "easy tasks stay here, hard ones go to the cloud" : local ? "stays on this machine" : "goes to a cloud provider"}
                 </span>
               </div>
             </div>
@@ -883,7 +888,7 @@ export default function App() {
           ) : railOpen ? (
             <>
             <Splitter cssVar="--rail-w" pane="right" fallback={320} min={240} max={() => Math.min(560, window.innerWidth - 250 - 400)} label="Resize plan and trace" className="right-split rail-split" />
-            <Rail plan={plan} trace={trace} local={local} model={currentModel?.label ?? model} changes={changes} onOpen={openPreview} onUndo={undo} onClose={() => setRailOpen(false)} />
+            <Rail plan={plan} trace={trace} local={local} auto={!!currentModel?.auto} model={currentModel?.label ?? model} changes={changes} onOpen={openPreview} onUndo={undo} onClose={() => setRailOpen(false)} />
             </>
           ) : (
             <button className="rail-toggle icon-btn" title="Show plan and trace" onClick={() => setRailOpen(true)}>
@@ -899,6 +904,7 @@ export default function App() {
       {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
       {view === "activity" && <ActivityView currentSession={current} />}
       {view === "connectors" && <ConnectorsView />}
+      {view === "usage" && <UsageView info={info} onChanged={loadInfo} />}
       {view === "memory" && <MemoryView />}
       {view === "team" && (
         <TeamView
@@ -1006,7 +1012,7 @@ function ModelSwitcher(props: { models: ModelInfo[]; value: string; onChange: (r
               <span className="mm-main">
                 <span className="mm-name">{m.label ?? m.ref}</span>
                 <span className="mm-meta mono">
-                  {m.local ? "local · free" : m.price ? `cloud · ${usd(m.price.input)} in / ${usd(m.price.output)} out per M` : "cloud"}
+                  {m.auto ? m.priceLabel : m.local ? "local · free" : m.price ? `cloud · ${usd(m.price.input)} in / ${usd(m.price.output)} out per M` : "cloud"}
                 </span>
               </span>
               <span className="mm-speed mono">{speedText(m.speed)}</span>
@@ -1021,7 +1027,7 @@ function ModelSwitcher(props: { models: ModelInfo[]; value: string; onChange: (r
 
 const fmt = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
-function Welcome({ info, model, local, onPick, onSkill, agent }: { info: Info; model: string; local: boolean; onPick: (s: string) => void; onSkill: (n: string) => void; agent?: AgentDef }) {
+function Welcome({ info, model, local, auto, onPick, onSkill, agent }: { info: Info; model: string; local: boolean; auto?: boolean; onPick: (s: string) => void; onSkill: (n: string) => void; agent?: AgentDef }) {
   const brand = info.template.brand;
   if (agent)
     return (
@@ -1041,7 +1047,7 @@ function Welcome({ info, model, local, onPick, onSkill, agent }: { info: Info; m
               <dt className="label">Data</dt>
               <dd className={`mono ${local ? "inside-text" : "warn-text"}`}>
                 <span className={`sq ${local ? "inside" : "outside"}`} />
-                <span className="clip-text">{local ? "stays on this machine" : "goes to a cloud provider"}</span>
+                <span className="clip-text">{auto ? "easy tasks stay here, hard ones go to the cloud" : local ? "stays on this machine" : "goes to a cloud provider"}</span>
               </dd>
             </div>
             <div>
@@ -1096,7 +1102,7 @@ function Welcome({ info, model, local, onPick, onSkill, agent }: { info: Info; m
             <dt className="label">Data</dt>
             <dd className={`mono ${local ? "inside-text" : "warn-text"}`}>
               <span className={`sq ${local ? "inside" : "outside"}`} />
-              <span className="clip-text">{local ? "stays on this machine" : "goes to a cloud provider"}</span>
+              <span className="clip-text">{auto ? "easy tasks stay here, hard ones go to the cloud" : local ? "stays on this machine" : "goes to a cloud provider"}</span>
             </dd>
           </div>
           <div>
@@ -1844,6 +1850,7 @@ function Rail(props: {
   plan: PlanStep[];
   trace: { id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[];
   local: boolean;
+  auto?: boolean;
   model: string;
   changes: FileChange[];
   onOpen: (path: string) => void;
@@ -1913,7 +1920,7 @@ function Rail(props: {
         <div className="trace-mode mono">
           <span>model</span> {props.model}
           <br />
-          <span>data</span> {props.local ? "stays on this machine" : "goes to the cloud provider"}
+          <span>data</span> {props.auto ? "stays here for easy tasks, goes to the cloud for hard ones" : props.local ? "stays on this machine" : "goes to the cloud provider"}
         </div>
         {props.trace.map((t) => (
           <div key={t.id} className={`trace-line mono ${t.ok === false ? "err" : t.ok === undefined ? "run" : ""}`}>

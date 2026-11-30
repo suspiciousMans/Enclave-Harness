@@ -5,6 +5,7 @@ import { isThinkingLevel, type Notice, type ThinkingLevel, readConfig, speak, sp
 import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 import { memoryLines } from "./memory-cli.js";
+import { routingLines, usageLines } from "./usage-cli.js";
 
 /**
  * Full-screen terminal UI. Hand-rolled on ANSI escape codes (no TUI framework) so it compiles into
@@ -117,6 +118,8 @@ const COMMANDS: [string, string][] = [
   ["/model", "switch model: /model <provider/model>"],
   ["/models", "list models"],
   ["/tools", "tools and approval policy"],
+  ["/usage", "tokens and cost by model · days"],
+  ["/routing", "smart routing · on|off|small <m>|large <m>"],
   ["/memory", "show memory · add [--folder] <fact> · edit <n> <text> · remove <n> · auto on|off"],
   ["/log", "tool calls in this chat"],
   ["/changes", "files changed in this chat"],
@@ -695,7 +698,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       case "model":
         try {
           model = harness.model(rest[0]);
-          modelRef = `${model.provider}/${model.id}`;
+          modelRef = rest[0] === "auto" ? "auto" : `${model.provider}/${model.id}`;
           notice("Model", [`${modelRef} ${model.local ? ui.blue("local, stays on this machine") : ui.amber("cloud provider")}`]);
         } catch (e) {
           notice("Model", [ui.red((e as Error).message)]);
@@ -706,6 +709,12 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         notice("Tools", [...harness.tools.values()].map((t) => `${ui.pad(ui.bold(t.spec.name), 26)} ${(col[t.policy] ?? ui.mute)(t.policy)}`));
         return true;
       }
+      case "usage":
+        notice("Usage", usageLines(harness, Number(rest[0]) || 30));
+        return true;
+      case "routing":
+        notice("Smart routing", routingLines(harness, rest));
+        return true;
       case "memory": {
         notice("Memory", memoryLines(harness, rest, (on) => writeConfig({ ...readConfig(), memoryAuto: on })));
         return true;
