@@ -55,3 +55,4 @@ export async function testConnector(name: BuiltinConnector, s: ConnectorSettings
   if (!roots.length) throw new Error("No drive folders found on this machine.");
   return `Found ${roots.map((r) => r.name).join(", ")}.`;
 }
+export * from "./catalog.js";

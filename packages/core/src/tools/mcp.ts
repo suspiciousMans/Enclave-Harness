@@ -4,6 +4,46 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { McpServerConfig, ToolPolicy } from "../template.js";
 import type { Tool } from "./builtin.js";
 
+export interface McpToolInfo {
+  name: string;
+  description: string;
+}
+
+/** The name the model sees for a server's tool. */
+export const mcpToolName = (server: string, tool: string) => `${server}__${tool}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
+
+const CONNECT_MS = 20_000;
+const withTimeout = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`${what} took longer than ${ms / 1000} s`)), ms);
+    p.then(
+      (v) => (clearTimeout(t), resolve(v)),
+      (e) => (clearTimeout(t), reject(e)),
+    );
+  });
+
+function makeTransport(cfg: McpServerConfig) {
+  return cfg.url
+    ? new StreamableHTTPClientTransport(new URL(cfg.url), { requestInit: { headers: cfg.headers } })
+    : new StdioClientTransport({ command: cfg.command!, args: cfg.args ?? [], env: { ...(process.env as Record<string, string>), ...(cfg.env ?? {}) } });
+}
+
+/** Tries a server once without keeping it: connects, lists its tools, disconnects. Throws a readable error. */
+export async function testMcpServer(cfg: McpServerConfig): Promise<McpToolInfo[]> {
+  if (!cfg.url && !cfg.command) throw new Error("Give a command to run or an address (https://…).");
+  const client = new Client({ name: "enclave-harness", version: "0.1.0" });
+  try {
+    await withTimeout(client.connect(makeTransport(cfg)), CONNECT_MS, "Connecting");
+    const { tools } = await withTimeout(client.listTools(), CONNECT_MS, "Listing tools");
+    return tools.map((t) => ({ name: t.name, description: t.description ?? "" }));
+  } catch (e) {
+    const m = (e as Error).message;
+    throw new Error(/ENOENT/.test(m) && cfg.command ? `Could not start "${cfg.command}". Is it installed? (${m})` : m);
+  } finally {
+    await client.close().catch(() => {});
+  }
+}
+
 export interface McpTool extends Tool {
   server: string;
   policy: ToolPolicy;
@@ -13,29 +53,26 @@ export interface McpTool extends Tool {
 export class McpManager {
   private clients = new Map<string, Client>();
   readonly errors: Record<string, string> = {};
+  /** What each connected server offers, by server name. */
+  readonly offered: Record<string, McpToolInfo[]> = {};
 
   async connect(servers: Record<string, McpServerConfig>): Promise<McpTool[]> {
     const tools: McpTool[] = [];
     await Promise.all(
       Object.entries(servers).map(async ([name, cfg]) => {
+        if (cfg.disabled) return;
+        const client = new Client({ name: "enclave-harness", version: "0.1.0" });
         try {
-          const client = new Client({ name: "enclave-harness", version: "0.1.0" });
-          const transport = cfg.url
-            ? new StreamableHTTPClientTransport(new URL(cfg.url), { requestInit: { headers: cfg.headers } })
-            : new StdioClientTransport({
-                command: cfg.command!,
-                args: cfg.args ?? [],
-                env: { ...(process.env as Record<string, string>), ...(cfg.env ?? {}) },
-              });
-          await client.connect(transport);
+          await withTimeout(client.connect(makeTransport(cfg)), CONNECT_MS, "Connecting");
           this.clients.set(name, client);
-          const { tools: list } = await client.listTools();
+          const { tools: list } = await withTimeout(client.listTools(), CONNECT_MS, "Listing tools");
+          this.offered[name] = list.map((t) => ({ name: t.name, description: t.description ?? "" }));
           for (const t of list) {
             tools.push({
               server: name,
               policy: cfg.tools?.[t.name] ?? cfg.policy ?? "ask",
               spec: {
-                name: `${name}__${t.name}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64),
+                name: mcpToolName(name, t.name),
                 description: t.description ?? "",
                 inputSchema: (t.inputSchema as Record<string, unknown>) ?? { type: "object" },
               },
@@ -50,6 +87,7 @@ export class McpManager {
           }
         } catch (e) {
           this.errors[name] = (e as Error).message;
+          await client.close().catch(() => {});
         }
       }),
     );

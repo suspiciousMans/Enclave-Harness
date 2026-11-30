@@ -490,6 +490,10 @@ export class Harness {
     }
   }
 
+  get mcpOffered() {
+    return this.mcp.offered;
+  }
+
   get mcpErrors() {
     return this.mcp.errors;
   }

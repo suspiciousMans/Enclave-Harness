@@ -42,6 +42,7 @@ import { checkForUpdate, type UpdateState } from "./updates";
 import { activity, animation, Anim, AnimationPicker, LiveWorking } from "./Working";
 import { ScheduleView } from "./Schedules";
 import { MemoryView } from "./Memory";
+import { ConnectorsView } from "./Connectors";
 import { Splitter } from "./Splitter";
 import { FileTree, FolderPicker } from "./Folders";
 import { notify, onQuickEntry } from "./desktop";
@@ -73,7 +74,7 @@ const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean; guards?: string[]; thinkStart?: number; thinkEnd?: number };
-type View = "chat" | "agents" | "workflows" | "skills" | "scheduled" | "activity" | "memory" | "team";
+type View = "chat" | "agents" | "workflows" | "skills" | "connectors" | "scheduled" | "activity" | "memory" | "team";
 type Theme = "system" | "light" | "dark";
 
 const VIEWS: { id: View; label: string }[] = [
@@ -81,6 +82,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "agents", label: "Agents" },
   { id: "workflows", label: "Workflows" },
   { id: "skills", label: "Skills" },
+  { id: "connectors", label: "Connectors" },
   { id: "scheduled", label: "Scheduled" },
   { id: "activity", label: "Activity" },
   { id: "memory", label: "Memory" },
@@ -896,6 +898,7 @@ export default function App() {
       {view === "workflows" && <WorkflowsView info={info} agents={agents} liveRun={liveRun} onOpenChat={openSession} />}
       {view === "skills" && <SkillsView onRun={runSkill} onChanged={loadInfo} onAskToWrite={() => send("/create-skill Help me turn a workflow I repeat into a skill.")} />}
       {view === "activity" && <ActivityView currentSession={current} />}
+      {view === "connectors" && <ConnectorsView />}
       {view === "memory" && <MemoryView />}
       {view === "team" && (
         <TeamView
@@ -2757,63 +2760,6 @@ function BuiltinConnectors(props: {
   );
 }
 
-/** Connectors: MCP servers the user adds on top of the template's. */
-function Connectors(props: { info: Info; mcp: Record<string, McpServer>; setMcp: (m: Record<string, McpServer>) => void }) {
-  const [name, setName] = useState("");
-  const [target, setTarget] = useState("");
-  const [policy, setPolicy] = useState<"ask" | "allow">("ask");
-  const add = () => {
-    const t = target.trim();
-    if (!name.trim() || !t) return;
-    const server: McpServer = /^https?:\/\//.test(t) ? { url: t, policy } : { command: t.split(/\s+/)[0], args: t.split(/\s+/).slice(1), policy };
-    props.setMcp({ ...props.mcp, [name.trim().replace(/[^\w-]/g, "_")]: server });
-    setName("");
-    setTarget("");
-  };
-  const status = new Map((props.info.connectors ?? []).map((c) => [c.name, c]));
-  const names = [...new Set([...(props.info.connectors ?? []).map((c) => c.name), ...Object.keys(props.mcp)])];
-  return (
-    <section>
-      <h3>MCP servers</h3>
-      <p className="muted small">Tools from other systems over MCP: a local command (stdio) or an HTTP address. Their tools ask before running unless you allow them. Saved changes reconnect.</p>
-      <div className="ruled tool-list">
-        {names.map((n) => {
-          const c = status.get(n);
-          const mine = !!props.mcp[n];
-          const target = c?.target ?? (props.mcp[n]?.url || [props.mcp[n]?.command, ...(props.mcp[n]?.args ?? [])].join(" "));
-          return (
-            <div key={n} className="tool-row connector">
-              <span className={`sq ${c?.error ? "err" : c ? "ok" : ""}`} />
-              <span className="grow">
-                <span className="mono">{n}</span> <span className="muted small mono">{target}</span>
-                <br />
-                <span className={`small ${c?.error ? "err-text" : "muted"}`}>{c?.error ? `Could not connect: ${c.error}` : c ? `${c.tools} tool${c.tools === 1 ? "" : "s"} · ${c.source === "template" ? "from the template" : "added by you"}` : "Not connected yet: save to connect"}</span>
-              </span>
-              {mine && (
-                <button className="icon-btn" title="Remove" onClick={() => props.setMcp(Object.fromEntries(Object.entries(props.mcp).filter(([k]) => k !== n)))}>
-                  <Icon.Trash />
-                </button>
-              )}
-            </div>
-          );
-        })}
-        {!names.length && <div className="muted small pad">No connectors.</div>}
-      </div>
-      <div className="connector-add">
-        <input className="input" placeholder="Name, e.g. crm" value={name} onChange={(e) => setName(e.target.value)} />
-        <input className="input mono" placeholder="npx -y @acme/mcp-server  or  https://crm.internal/mcp" value={target} onChange={(e) => setTarget(e.target.value)} />
-        <select className="input" value={policy} onChange={(e) => setPolicy(e.target.value as "ask" | "allow")}>
-          <option value="ask">Ask first</option>
-          <option value="allow">Allow</option>
-        </select>
-        <button className="btn ghost" onClick={add}>
-          Add
-        </button>
-      </div>
-    </section>
-  );
-}
-
 /** Shown in Settings when IT manages this machine: what the admin policy locks, read-only. */
 function ManagedPanel({ policy: p }: { policy: NonNullable<Info["policy"]> }) {
   const rows: [string, string | undefined][] = [
@@ -3125,7 +3071,10 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
 
         <BuiltinConnectors info={props.info} value={connectors} setValue={setConnectors} keys={keys} setKeys={setKeys} />
 
-        <Connectors info={props.info} mcp={mcp} setMcp={setMcp} />
+        <section>
+          <h3>MCP servers</h3>
+          <p className="muted small">Databases, Slack, GitHub and other tools are in the Connectors tab: add from a list, test, and choose what the assistant may do with each tool.</p>
+        </section>
 
         <section>
           <h3>Tools</h3>

@@ -150,6 +150,10 @@ embeddings: { provider: enclave-os, model: local/embed }
 
 Without one, search still works on words and says so.
 
+## Connectors (MCP)
+
+The Connectors tab (and `enclave connectors catalog|add|tools|test|policy|enable|disable|remove`) plugs in standard MCP servers: a catalog of common ones (folders, Google Drive/Calendar/Gmail, PostgreSQL, SQLite, GitHub, Slack, Notion, web search and pages) or your own command/address. Adding one tests it first and shows the tools it offers; each tool can be allow, ask or never, and a connector can be switched off without removing it. HTTP API: `GET /api/mcp`, `POST /api/mcp/test`, `PUT|PATCH|DELETE /api/mcp/:name`. The admin policy's `mcp` list still applies.
+
 ## Audit log and memory
 
 Every tool call is appended to `<data folder>/audit/YYYY-MM-DD.jsonl`: time, chat, template, model, tool, input (secrets redacted), who allowed it (`auto`, `approved`, `declined`, `denied`), result and duration. See it in the app's Activity view, with `/log` in the TUI, or `enclave log [--json]`.

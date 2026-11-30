@@ -3776,3 +3776,151 @@ select.input:disabled {
     right: 12px;
   }
 }
+
+/* ---------- Connectors page ---------- */
+.connectors-page section + section {
+  margin-top: 32px;
+}
+.connectors-page h3 {
+  margin: 0 0 6px;
+}
+.conn-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 2px solid var(--rule);
+}
+.conn {
+  padding: 0;
+}
+.conn-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 2px;
+}
+.conn-head .sq {
+  margin-top: 6px;
+}
+.sq.ok {
+  background: var(--inside);
+}
+.sq.err {
+  background: var(--danger);
+}
+.conn-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: var(--ink);
+  font: inherit;
+  min-width: 0;
+}
+.conn-target,
+.conn-desc {
+  overflow-wrap: anywhere;
+}
+.conn-desc {
+  display: block;
+}
+.conn-body {
+  padding: 4px 2px 14px 20px;
+  border-top: 1px dashed var(--line);
+}
+.conn-tools-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 10px 0;
+}
+.conn-tools {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.conn-tools li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.conn-tools .input,
+.conn-tools-head .input {
+  width: auto;
+  flex: none;
+}
+.conn-tools .pol-deny {
+  color: var(--danger);
+}
+.conn-cats {
+  flex-wrap: wrap;
+  margin: 4px 0 14px;
+}
+.conn-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.conn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 12px;
+  color: var(--ink);
+  transition: background-color 150ms ease-out;
+}
+.conn-card:hover {
+  background: var(--tint);
+}
+.conn-card.on {
+  border-color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.conn-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.conn-addform {
+  margin-top: 16px;
+  border: 1px solid var(--ink);
+  border-radius: var(--r);
+  padding: 4px 16px 14px;
+  background: var(--bg);
+}
+.conn-addform-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.conn-addform-head h4 {
+  margin: 12px 0 4px;
+  font-size: 16px;
+}
+.conn-addform .field {
+  grid-template-columns: 170px 1fr;
+}
+.ok-text {
+  color: var(--inside);
+}
+@media (max-width: 760px) {
+  .conn-addform .field {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+}
+.conn-tools .input.small {
+  min-width: 118px;
+  padding-right: 30px;
+}
