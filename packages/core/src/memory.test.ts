@@ -79,3 +79,14 @@ test("memory: learning from a chat keeps real facts, drops secrets and repeats, 
   h.memory.clear();
   assert.deepEqual(await h.learn(chat), []);
 });
+
+test("memory book: a second reader (the command line next to the app) does not lose the other's changes", () => {
+  const dir = tmp();
+  const a = new MemoryBook(path.join(dir, "t.md"));
+  const b = new MemoryBook(path.join(dir, "t.md"));
+  a.add("From the app");
+  b.add("From the CLI");
+  a.add("Again from the app");
+  assert.deepEqual(new MemoryBook(path.join(dir, "t.md")).items(), ["From the app", "From the CLI", "Again from the app"]);
+  assert.deepEqual(b.items(), ["From the app", "From the CLI", "Again from the app"]);
+});
