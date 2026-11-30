@@ -1,6 +1,7 @@
 ---
 name: review-document
 description: Review a document (contract, policy, proposal, report) for clarity, gaps, risks and inconsistencies, and return prioritized comments.
+category: Writing
 ---
 
 1. Read the whole document before commenting. Note its purpose and audience.

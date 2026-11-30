@@ -12,7 +12,7 @@ import { confine } from "./tools/builtin.js";
 import { listFolders, listTree } from "./folders.js";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { createSkill, deleteSkill } from "./skills.js";
+import { copySkill, createSkill, deleteSkill, starterSkillsDir } from "./skills.js";
 import { listTemplates, loadTemplate, type McpServerConfig } from "./template.js";
 import { GitError, gitBranch, gitCommit, gitDiff, gitDiscard, gitInit, gitState, gitSwitch, gitUndoCommit } from "./git.js";
 import { mcpToolName, testMcpServer } from "./tools/mcp.js";
@@ -74,6 +74,7 @@ export async function startServer(opts: ServerOptions) {
       keys: cfg.keys,
       dataDir: base,
       disabledSkills: cfg.disabledSkills,
+      starterSkills: starterSkillsDir(searchPaths()),
       instructions: cfg.instructions,
       mcp: cfg.mcp,
       connectors: cfg.connectors,
@@ -421,10 +422,14 @@ export async function startServer(opts: ServerOptions) {
       if (a === "skills") {
         const h = harness!;
         h.reloadSkills();
+        const builtin = h.builtinSkillNames;
         const view = (s: (typeof h.skills)[number]) => ({
           name: s.name,
           description: s.description,
+          category: s.category,
           source: s.source,
+          /** A skill of yours that replaces one shipped with the app: deleting it restores the original. */
+          overrides: s.source !== "starter" && s.source !== "template" && builtin.has(s.name),
           enabled: s.enabled,
           resources: s.resources,
           file: s.file,
@@ -433,14 +438,22 @@ export async function startServer(opts: ServerOptions) {
         const locked = () => send(res, 403, { error: "Your organisation's policy does not allow changing skills." });
         if (!b && req.method === "POST") {
           if (skillsLocked) return locked();
-          const { name, description, body: text } = await body(req);
-          createSkill(h.userSkillsDir, { name, description, body: text ?? "" });
+          const { name, description, body: text, category } = await body(req);
+          createSkill(h.userSkillsDir, { name, description, body: text ?? "", category });
           h.reloadSkills();
           return send(res, 200, h.skills.map(view));
         }
         const s = h.skills.find((x) => x.name === b);
         if (!s) return send(res, 404, { error: "skill not found" });
         if (req.method === "GET") return send(res, 200, { ...view(s), body: s.body });
+        if (req.method === "POST" && c === "copy") {
+          // Copy into the user's own skills so it can be edited. Same name = replaces the original in the list.
+          if (skillsLocked || policy?.skills?.userSkills === false) return locked();
+          const { name: newName } = await body(req);
+          copySkill(s, h.userSkillsDir, typeof newName === "string" && newName.trim() ? newName : undefined);
+          h.reloadSkills();
+          return send(res, 200, h.skills.map(view));
+        }
         if (req.method === "PUT") {
           const next = await body(req);
           if (typeof next.enabled === "boolean") {
@@ -452,7 +465,7 @@ export async function startServer(opts: ServerOptions) {
           }
           if (typeof next.body === "string" || typeof next.description === "string") {
             if (skillsLocked) return locked();
-            if (s.source === "template") return send(res, 400, { error: "template skills are read-only; duplicate it to edit" });
+            if (s.source === "template" || s.source === "starter") return send(res, 400, { error: "built-in skills are read-only; make your own copy to edit" });
             createSkill(s.dir ? path.dirname(s.dir) : path.dirname(s.file), { name: s.name, description: next.description ?? s.description, body: next.body ?? s.body }, true);
             h.reloadSkills();
           }

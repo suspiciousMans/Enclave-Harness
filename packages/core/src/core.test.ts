@@ -31,7 +31,7 @@ test("client template extends default", () => {
 
 import fs from "node:fs";
 import os from "node:os";
-import { collectSkills, createSkill, matchSkillCommand } from "./skills.js";
+import { collectSkills, copySkill, createSkill, deleteSkill, matchSkillCommand, starterSkillsDir } from "./skills.js";
 import { editFile, globToRegExp, searchFiles } from "./tools/builtin.js";
 import { MemoryStore } from "./memory.js";
 import { AuditLog, redact } from "./audit.js";
@@ -57,6 +57,39 @@ test("user and workspace skills override template skills, and can be disabled", 
   assert.equal(matchSkillCommand("/draft-email to Sam", skills)!.request, "to Sam");
   assert.equal(matchSkillCommand("/review-document x", skills), undefined);
   assert.equal(matchSkillCommand("hello /draft-email", skills), undefined);
+});
+
+test("starter library: every skill is complete, categorised and unique", () => {
+  const dir = starterSkillsDir([templates])!;
+  const skills = collectSkills({ starter: dir });
+  assert.ok(skills.length >= 15, `only ${skills.length} starter skills`);
+  assert.equal(new Set(skills.map((s) => s.name)).size, skills.length);
+  for (const n of ["summarize-documents", "draft-email", "write-report", "analyze-spreadsheet", "code-review", "meeting-actions"]) assert.ok(skills.some((s) => s.name === n), n);
+  for (const s of skills) {
+    assert.equal(s.source, "starter");
+    assert.ok(s.description.length > 20, `${s.name} needs a description`);
+    assert.ok(s.category, `${s.name} needs a category`);
+    assert.ok(s.body.length > 80, `${s.name} body is too short`);
+  }
+});
+
+test("copying a starter skill makes an editable override; deleting it restores the original", () => {
+  const user = tmp();
+  const starter = starterSkillsDir([templates])!;
+  const orig = collectSkills({ starter }).find((s) => s.name === "create-skill")!;
+  assert.throws(() => deleteSkill(orig));
+  const file = copySkill(orig, user);
+  assert.ok(fs.existsSync(path.join(path.dirname(file), "guide.md")), "resource files are copied");
+  assert.throws(() => copySkill(orig, user), /already have/);
+  createSkill(user, { name: "create-skill", description: orig.description, body: "mine" }, true);
+  let s = collectSkills({ starter, user }).find((x) => x.name === "create-skill")!;
+  assert.equal(s.source, "user");
+  assert.equal(s.body, "mine");
+  deleteSkill(s);
+  s = collectSkills({ starter, user }).find((x) => x.name === "create-skill")!;
+  assert.equal(s.source, "starter");
+  copySkill(orig, user, "My Create Skill");
+  assert.ok(collectSkills({ starter, user }).some((x) => x.name === "my-create-skill" && x.category === "Skills"));
 });
 
 test("edit_file replaces exactly one match", async () => {

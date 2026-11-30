@@ -4157,3 +4157,13 @@ select.input:disabled {
     max-height: 50vh;
   }
 }
+
+/* Skills list: category headings inside a group */
+.label.sub {
+  margin: 10px 0 2px;
+  padding-left: 11px;
+  opacity: 0.7;
+}
+.skill-detail > .card.form {
+  margin-top: 18px;
+}

@@ -267,7 +267,11 @@ pump(4); os.write(fd, b"/exit"); pump(0.4); os.write(fd, b"\\r"); pump(4)
     const skills = await (await fetch(`${base}/skills`, { headers: h })).json();
     const up = await (await fetch(`${base}/files`, { method: "POST", headers: h, body: JSON.stringify({ name: "notes.txt", data: Buffer.from("attached text").toString("base64") }) })).json();
     check("engine saves an attachment into the workspace", up.path === "attachments/notes.txt" && fs.readFileSync(path.join(ws, up.path), "utf8") === "attached text", JSON.stringify(up));
-    check("engine lists skills with sources", skills.some((x) => x.name === "create-skill" && x.source === "template") && skills.some((x) => x.name === "weekly-close" && !x.enabled), JSON.stringify(skills).slice(0, 500));
+    check("engine lists skills with sources", skills.some((x) => x.name === "create-skill" && x.source === "starter" && x.category) && skills.some((x) => x.name === "weekly-close" && !x.enabled), JSON.stringify(skills).slice(0, 500));
+    const copied = await (await fetch(`${base}/skills/code-review/copy`, { method: "POST", headers: h, body: "{}" })).json();
+    check("engine copies a starter skill into the user's own", copied.some((x) => x.name === "code-review" && x.source === "user" && x.overrides === true), JSON.stringify(copied.filter((x) => x.name === "code-review")));
+    const restored = await (await fetch(`${base}/skills/code-review`, { method: "DELETE", headers: h })).json();
+    check("engine restores the original when the copy is deleted", restored.some((x) => x.name === "code-review" && x.source === "starter"), JSON.stringify(restored.filter((x) => x.name === "code-review")));
     await fetch(`${base}/skills/weekly-close`, { method: "PUT", headers: h, body: JSON.stringify({ enabled: true }) });
     const one = await (await fetch(`${base}/skills/weekly-close`, { headers: h })).json();
     check("engine toggles and reads a skill", one.enabled === true && one.source === "user", JSON.stringify(one));

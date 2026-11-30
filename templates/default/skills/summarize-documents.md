@@ -1,6 +1,7 @@
 ---
 name: summarize-documents
 description: Summarize a set of documents in the workspace into a short brief with key points and open questions.
+category: Writing
 ---
 
 1. List the workspace (or the folder the user named) and pick the relevant documents.

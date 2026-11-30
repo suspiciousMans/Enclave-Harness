@@ -15,6 +15,8 @@ import {
   loadTemplate,
   readConfig,
   createSkill,
+  copySkill,
+  starterSkillsDir,
   deleteSkill,
   scaffoldTemplate,
   sessionsDir,
@@ -136,6 +138,7 @@ ${ui.label("usage")}
   enclave skills show <name>          Print a skill
   enclave skills new <name> -d "…"    Create a skill in your skills folder
   enclave skills enable|disable <n>   Switch a skill on or off
+  enclave skills copy <name> [new]    Copy a built-in skill into yours to edit it
   enclave skills delete <name>        Delete one of your skills
   enclave log [-n 50] [--json]        Audit log of every tool call
   enclave log --export <file>         Export it as .jsonl or .csv (--since/--until YYYY-MM-DD)
@@ -308,6 +311,7 @@ async function main() {
     workspace: str("workspace") ?? cfg.workspace,
     keys: cfg.keys,
     disabledSkills: cfg.disabledSkills,
+    starterSkills: starterSkillsDir(templatePaths()),
     instructions: cfg.instructions,
     mcp: cfg.mcp,
     connectors: cfg.connectors,
@@ -711,7 +715,7 @@ function skillsCommand(harness: Harness) {
     return;
   }
   const locked = harness.policy?.skills?.create === false;
-  if (locked && (sub === "new" || sub === "delete")) throw new Error("Your organisation's policy does not allow changing skills.");
+  if (locked && (sub === "new" || sub === "delete" || sub === "copy")) throw new Error("Your organisation's policy does not allow changing skills.");
   if (sub === "new") {
     if (!name) throw new Error('usage: enclave skills new <name> -d "when to use it"');
     const file = createSkill(harness.userSkillsDir, {
@@ -720,6 +724,13 @@ function skillsCommand(harness: Harness) {
       body: "1. First step the assistant should take.\n2. Next step.\n3. What a finished result looks like.",
     });
     return console.log(`${green("Created")} ${file}\nEdit it, then run it in chat with /${ui.bold(file.split(/[\\/]/).at(-2)!)}`);
+  }
+  if (sub === "copy") {
+    if (locked) throw new Error("Your organisation's policy does not allow changing skills.");
+    const s = find();
+    const to = positional[3];
+    const file = copySkill(s, harness.userSkillsDir, to);
+    return console.log(`${green("Copied")} ${s.name} to ${file}\nEdit it${to ? "" : " (it replaces the original in your list; delete it to go back)"}, then run it with /${file.split(/[\\/]/).at(-2)}`);
   }
   if (sub === "enable" || sub === "disable") {
     const s = find();
@@ -737,10 +748,10 @@ function skillsCommand(harness: Harness) {
 
 function printSkills(harness: Harness) {
   console.log(ui.rule(bold("Skills")));
-  for (const src of ["template", "user", "workspace"] as const) {
+  for (const src of ["starter", "template", "user", "workspace"] as const) {
     const list = harness.skills.filter((s) => s.source === src);
     if (!list.length) continue;
-    console.log(ui.label({ template: "from template", user: "yours", workspace: "this workspace" }[src]));
+    console.log(ui.label({ starter: "starter library", template: "from template", user: "yours", workspace: "this workspace" }[src]));
     for (const s of list)
       console.log(
         ` ${s.enabled ? ui.ink("■") : mute("□")} ${ui.pad(s.enabled ? bold("/" + s.name) : mute("/" + s.name), 26)} ${mute(short(s.description, ui.width() - 32))}`,

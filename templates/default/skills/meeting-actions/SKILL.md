@@ -1,6 +1,7 @@
 ---
 name: meeting-actions
 description: Turn meeting notes or a transcript into decisions, action items with owners and dates, and open questions.
+category: Planning
 ---
 
 1. Find the notes: the file the user named, or the newest notes in the workspace (`search_files` for *.md, *.txt).
