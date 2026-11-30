@@ -1,3 +1,4 @@
+import { ASIDE_SYSTEM, asideMessages } from "./aside.js";
 import { Guard, type GuardNote, type GuardSettings } from "./guard.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -511,6 +512,32 @@ export class Harness {
     }
   }
 
+  /**
+   * A "btw" side question: answered from the chat so far by a separate, tool-less model call.
+   * It never touches the chat's messages or the run in progress, so it is safe to call mid-run.
+   */
+  async aside(messages: Message[], question: string, o: { model?: string; signal?: AbortSignal; onText?: (t: string) => void } = {}): Promise<string> {
+    if (!question.trim()) throw new Error("Ask a question after /btw.");
+    const mc = o.model ? this.model(o.model) : this.routingOn ? this.tiers.small ?? this.model() : this.model();
+    const provider = this.providers.get(mc.provider);
+    if (!provider) throw new Error(`Provider not configured: ${mc.provider}`);
+    const turn = await provider.generate({
+      model: mc.id,
+      system: ASIDE_SYSTEM,
+      messages: asideMessages(messages, question),
+      tools: [],
+      maxTokens: 700,
+      thinking: "off",
+      signal: o.signal,
+      onEvent: (e) => e.type === "text_delta" && o.onText?.(e.text),
+    });
+    if (turn.usage) {
+      const cost = tokenCost(mc, turn.usage.inputTokens, turn.usage.outputTokens);
+      this.usage.append({ ts: new Date().toISOString(), model: `${mc.provider}/${mc.id}`, local: !!mc.local, inputTokens: turn.usage.inputTokens ?? 0, outputTokens: turn.usage.outputTokens ?? 0, ...(cost !== undefined ? { cost } : {}), route: "manual" });
+    }
+    return turn.message.content.map((p) => (p.type === "text" ? p.text : "")).join("").trim();
+  }
+
   /** One plain question to a model, with no tools: the small model for quick jobs, the large one when quality matters. */
   async complete(system: string, prompt: string, o: { quality?: boolean; model?: string; maxTokens?: number; signal?: AbortSignal } = {}): Promise<string> {
     const tiers = this.routingOn ? this.tiers : undefined;
@@ -781,7 +808,12 @@ export class Harness {
     const maxTurns = Math.min(this.template.maxTurns ?? 50, agent?.limits?.maxTurns ?? Infinity);
     const deadline = agent?.limits?.maxMinutes ? Date.now() + agent.limits.maxMinutes * 60_000 : Infinity;
     let spent = 0;
+    /** Stop means stop: checked between every step, because a signal that already fired never fires its listeners again. */
+    const stopIfAsked = () => {
+      if (opts.signal?.aborted) throw Object.assign(new Error("Stopped"), { name: "AbortError" });
+    };
     for (let turn = 0; turn < maxTurns; turn++) {
+      stopIfAsked();
       if (Date.now() > deadline) {
         opts.emit({ type: "error", error: `${agent!.name} reached its time limit of ${agent!.limits!.maxMinutes} min and stopped.` });
         opts.emit({ type: "done", stopReason: "max_tokens" });
@@ -802,6 +834,7 @@ export class Harness {
       const turnCtl = new AbortController();
       const onAbort = () => turnCtl.abort();
       opts.signal?.addEventListener("abort", onAbort);
+      if (opts.signal?.aborted) turnCtl.abort();
       let runaway: GuardNote | undefined;
       const wrapUp = guard.wrapUp;
       const t0 = Date.now();
@@ -854,6 +887,7 @@ export class Harness {
         }
       }
       opts.signal?.removeEventListener("abort", onAbort);
+      stopIfAsked();
       if (first >= 0 && !runaway) this.stats.record(`${mc.provider}/${mc.id}`, first - t0, result.usage?.outputTokens, Date.now() - first);
       messages.push(result.message);
       if (result.usage) opts.emit({ type: "usage", ...result.usage });
@@ -919,6 +953,10 @@ export class Harness {
             content = blocked.hint;
             isError = true;
             decision = "denied";
+          } else if (opts.signal?.aborted) {
+            content = "Stopped by the user before this ran.";
+            isError = true;
+            decision = "denied";
           } else if (!tool) {
             content = `Unknown tool: ${c.name}`;
             isError = true;
@@ -964,6 +1002,12 @@ export class Harness {
           return { type: "tool_result", id: c.id, content, isError };
         }),
       );
+      if (opts.signal?.aborted) {
+        // Keep the transcript valid (every call has a result), then end the run.
+        messages.push({ role: "user", content: results });
+        opts.emit({ type: "message", message: messages[messages.length - 1] });
+        stopIfAsked();
+      }
       const stalled = guard.afterTurn();
       caught(stalled);
       if (guard.wrapUp && !wrapUp) {
@@ -1135,9 +1179,10 @@ export class Harness {
     );
   }
 
-  private ask(c: { id: string; name: string; input: Record<string, unknown> }, opts: { emit: (e: AgentEvent) => void; approve: ApprovalHandler }, change?: ProposedChange) {
+  private ask(c: { id: string; name: string; input: Record<string, unknown> }, opts: { emit: (e: AgentEvent) => void; approve: ApprovalHandler; signal?: AbortSignal }, change?: ProposedChange) {
+    if (opts.signal?.aborted) return Promise.resolve(false);
     opts.emit({ type: "approval_required", id: c.id, name: c.name, input: c.input, change });
-    return opts.approve(c);
+    return opts.approve(c).then((ok) => ok && !opts.signal?.aborted);
   }
 }
 

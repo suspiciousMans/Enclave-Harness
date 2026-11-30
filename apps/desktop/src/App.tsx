@@ -48,6 +48,7 @@ import { UsageView } from "./Usage";
 import { ChangesView } from "./Changes";
 import { GoalCard } from "./Goal";
 import { Splitter } from "./Splitter";
+import { AsideCards, QueuePanel, type Aside, type QueuedPrompt } from "./Queue";
 import { FileTree, FolderPicker } from "./Folders";
 import { notify, onQuickEntry } from "./desktop";
 import { blobToBase64, startRecording, type Recording } from "./voice";
@@ -154,6 +155,10 @@ export default function App() {
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   const [model, setModel] = useState("");
   const [busy, setBusy] = useState(false);
+  const [queue, setQueue] = useState<QueuedPrompt[]>([]);
+  const [queuePaused, setQueuePaused] = useState(false);
+  const [asides, setAsides] = useState<Aside[]>([]);
+  const asideNo = useRef(0);
   const [approvals, setApprovals] = useState<Record<string, "pending" | "allowed" | "denied">>({});
   const [alwaysAllow, setAlwaysAllow] = useState<Set<string>>(new Set());
   const [plan, setPlan] = useState<PlanStep[]>([]);
@@ -354,6 +359,9 @@ export default function App() {
 
   const openSession = async (id: string) => {
     if (busy) return;
+    setQueue([]);
+    setQueuePaused(false);
+    setAsides([]);
     const s = await api.session(id);
     setView("chat");
     setCurrent(s.id);
@@ -382,6 +390,9 @@ export default function App() {
 
   const newChat = () => {
     if (busy) return;
+    setQueue([]);
+    setQueuePaused(false);
+    setAsides([]);
     setView("chat");
     setCurrent(undefined);
     setGoal(undefined);
@@ -403,8 +414,37 @@ export default function App() {
     setView("chat");
   };
 
+  /** "/btw question": answered on the side, even mid-run; nothing is added to the chat or the run. */
+  const askAside = async (question: string) => {
+    const id = ++asideNo.current;
+    setAsides((a) => [...a.slice(-2), { id, question }]);
+    try {
+      let sid = current;
+      if (!sid) {
+        const s = await api.createSession(model, project, agentId || undefined, thinking);
+        sid = s.id;
+        setCurrent(sid);
+      }
+      const r = await api.btw(sid, question, model);
+      setAsides((a) => a.map((x) => (x.id === id ? { ...x, answer: r.answer || "(no answer)" } : x)));
+    } catch (e) {
+      setAsides((a) => a.map((x) => (x.id === id ? { ...x, error: (e as Error).message } : x)));
+    }
+  };
+
   const send = async (text: string, files: string[] = []) => {
-    if ((!text.trim() && !files.length) || busy) return;
+    const btw = text.match(/^\/btw(?:\s+([\s\S]*))?$/i);
+    if (btw) {
+      if (!btw[1]?.trim()) return setNotice("Ask after /btw, for example: /btw which file did you just change?");
+      return void askAside(btw[1].trim());
+    }
+    if ((!text.trim() && !files.length)) return;
+    if (busy) {
+      // A run is going: the prompt waits its turn in the queue.
+      setQueue((q) => [...q, { id: `q${Date.now()}${q.length}`, text, files }]);
+      return;
+    }
+    if (!queue.length) setQueuePaused(false);
     if (!text.trim()) text = files.length === 1 ? "Summarize this file." : "Summarize these files.";
     setView("chat");
     setBusy(true);
@@ -435,6 +475,7 @@ export default function App() {
       if (autoSpeak.get() && lastReply.current) speech.say(`auto-${id}-${Date.now()}`, lastReply.current).catch(() => {});
     } catch (e) {
       setNotice((e as Error).message);
+      setQueuePaused(true);
     } finally {
       flush();
       setBusy(false);
@@ -446,6 +487,19 @@ export default function App() {
   const lastReply = useRef("");
   const sendRef = useRef(send);
   sendRef.current = send;
+  // The next waiting prompt starts once the run has ended, unless Stop or an error paused the queue.
+  useEffect(() => {
+    if (busy || queuePaused || !queue.length || editing) return;
+    const [next, ...rest] = queue;
+    setQueue(rest);
+    void sendRef.current(next.text, next.files);
+  }, [busy, queue, queuePaused, editing]);
+  const stopRun = () => {
+    if (queue.length) setQueuePaused(true);
+    // Anything still held for approval is declined with the run.
+    setApprovals((a) => Object.fromEntries(Object.entries(a).map(([k, v]) => [k, v === "pending" ? "denied" : v])));
+    if (current) api.stop(current).catch((e) => setNotice(`Could not stop: ${(e as Error).message}`));
+  };
   const alwaysRef = useRef(alwaysAllow);
   alwaysRef.current = alwaysAllow;
 
@@ -541,7 +595,10 @@ export default function App() {
         if (alwaysRef.current.has(e.name)) {
           setTrace((t) => t.map((x) => (x.id === e.id ? { ...x, decision: "approved" } : x)));
           api.approve(e.id, true).catch(() => {});
-        } else setApprovals((a) => ({ ...a, [e.id]: "pending" }));
+        } else {
+          setApprovals((a) => ({ ...a, [e.id]: "pending" }));
+          notify("Needs your OK", `${e.name.replace(/_/g, " ")} is waiting for you to allow or decline it.`);
+        }
         break;
       case "artifact":
         setArtifacts((list) => [...list.filter((a) => a.id !== e.artifact.id), e.artifact]);
@@ -562,6 +619,7 @@ export default function App() {
         break;
       case "error":
         setNotice(e.error);
+        if (e.error !== "Stopped") setQueuePaused(true);
         break;
       case "done":
         if (e.stopReason === "refusal") setNotice("The model declined this request.");
@@ -851,6 +909,9 @@ export default function App() {
                   onClear={() => api.clearGoal(current).then(() => setGoal(undefined), (e) => setNotice((e as Error).message))}
                 />
               )}
+              <HeldBanner approvals={approvals} />
+              <AsideCards items={asides} onClose={(id) => setAsides((a) => a.filter((x) => x.id !== id))} />
+              <QueuePanel items={queue} paused={queuePaused} busy={busy} onChange={setQueue} onResume={() => setQueuePaused(false)} />
               <Composer
                 info={info}
                 model={model}
@@ -873,7 +934,7 @@ export default function App() {
                     <ThinkingPicker value={thinking} onChange={setThinking} />
                   </>
                 }
-                onStop={() => current && api.stop(current)}
+                onStop={stopRun}
                 draft={draft}
                 clearDraft={() => setDraft("")}
                 editing={editing?.no}
@@ -1233,6 +1294,26 @@ function Thinking(props: { text: string; live: boolean; start?: number; end?: nu
 type Results = Record<string, Extract<Part, { type: "tool_result" }>>;
 type Approvals = Record<string, "pending" | "allowed" | "denied">;
 
+/** Shown by the composer while any action waits for an answer, wherever the chat is scrolled to. */
+function HeldBanner({ approvals }: { approvals: Approvals }) {
+  const n = Object.values(approvals).filter((v) => v === "pending").length;
+  useEffect(() => {
+    if (!n) return;
+    const was = document.title;
+    document.title = `(${n}) Needs your OK · ${was.replace(/^\(\d+\) Needs your OK · /, "")}`;
+    return () => void (document.title = was);
+  }, [n]);
+  if (!n) return null;
+  return (
+    <button
+      className="held-banner mono"
+      onClick={() => document.querySelector(".tool.wait .permit")?.scrollIntoView({ block: "center", behavior: "smooth" })}
+    >
+      <span className="rec-dot" /> {n === 1 ? "An action is waiting for your OK" : `${n} actions are waiting for your OK`} · show
+    </button>
+  );
+}
+
 function Thread(props: {
   messages: ViewMessage[];
   results: Results;
@@ -1249,6 +1330,15 @@ function Thread(props: {
     const el = box.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
   }, [props.messages, props.approvals]);
+  // A held action must never sit out of sight: jump to the bottom when one arrives.
+  const holdKey = Object.entries(props.approvals).filter(([, v]) => v === "pending").map(([k]) => k).join(",");
+  useEffect(() => {
+    const el = box.current;
+    if (holdKey && el) {
+      stick.current = true;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [holdKey]);
 
   // One record per exchange: a visible user turn, then everything the assistant did until the next one
   // (text, tool calls, and the hidden tool-result turns in between) folds into a single numbered entry.
@@ -1627,6 +1717,7 @@ function ToolCall(props: {
 
 const COMMANDS: { cmd: string; desc: string }[] = [
   { cmd: "/goal", desc: "set a goal: it plans and works on its own, then checks its work" },
+  { cmd: "/btw", desc: "ask a quick side question without interrupting the task" },
   { cmd: "/create-skill", desc: "turn a workflow into a reusable skill" },
 ];
 
@@ -1732,7 +1823,7 @@ function Composer(props: {
 
   const ready = files.filter((f) => f.path).map((f) => f.path!);
   const submit = () => {
-    if ((!text.trim() && !ready.length) || props.busy || uploading) return;
+    if ((!text.trim() && !ready.length) || uploading) return;
     props.onSend(text, ready);
     setText("");
     setFiles([]);
@@ -1873,11 +1964,18 @@ function Composer(props: {
         <ModelSwitcher models={props.info.models} value={props.model} onChange={props.setModel} />
         {props.extra}
         <div className="spacer" />
-        <span className="hints mono">{props.busy ? "esc stop" : "drop files · / skills · ↵ send"}</span>
+        <span className="hints mono">{props.busy ? "↵ queue · /btw ask aside · esc stop" : "drop files · / skills · /btw · ↵ send"}</span>
         {props.busy ? (
-          <button className="send stop" onClick={props.onStop} title="Stop (Esc)">
-            <Icon.Stop />
-          </button>
+          <>
+            {(text.trim() || ready.length > 0) && (
+              <button className="send queue-add" onClick={submit} disabled={uploading} title={text.trim().startsWith("/btw") ? "Ask on the side (Enter)" : "Add to the queue (Enter)"}>
+                <Icon.ArrowUp />
+              </button>
+            )}
+            <button className="send stop" onClick={props.onStop} title="Stop (Esc)">
+              <Icon.Stop />
+            </button>
+          </>
         ) : (
           <button className="send" onClick={submit} disabled={(!text.trim() && !ready.length) || uploading} title="Send (Enter)">
             <Icon.ArrowUp />

@@ -527,7 +527,8 @@ export async function startServer(opts: ServerOptions) {
         }
       }
       if (a === "events" && req.method === "GET") {
-        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+        res.socket?.setNoDelay(true);
+          res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
         res.write(": connected\n\n");
         listeners.add(res);
         const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
@@ -1013,6 +1014,15 @@ export async function startServer(opts: ServerOptions) {
           harness!.artifacts.rollback(s.id, n);
           return send(res, 200, s);
         }
+        if (c === "btw" && req.method === "POST") {
+          // A side question: answered from the chat so far, even mid-run, and kept out of the chat and the run.
+          const { question, model } = await body(req);
+          if (typeof question !== "string" || !question.trim()) return send(res, 400, { error: "ask a question" });
+          const ac = new AbortController();
+          req.on("close", () => !res.writableEnded && ac.abort());
+          const answer = await harness!.aside(s.messages, question, { model: typeof model === "string" && model ? model : s.model, signal: ac.signal });
+          return send(res, 200, { answer, running: running.has(s.id) });
+        }
         if (c === "stop" && req.method === "POST") {
           running.get(s.id)?.abort();
           return send(res, 200, { ok: true });
@@ -1036,6 +1046,7 @@ export async function startServer(opts: ServerOptions) {
           }
           store.save(s);
 
+          res.socket?.setNoDelay(true);
           res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
           const emit = (e: AgentEvent | { type: "session"; session: unknown }) => res.write(`data: ${JSON.stringify(e)}\n\n`);
           emit({ type: "session", session: { id: s.id, title: s.title } });
@@ -1058,8 +1069,13 @@ export async function startServer(opts: ServerOptions) {
               },
               approve: (call: { id: string }) =>
                 new Promise<boolean>((resolve) => {
-                  pendingApprovals.set(call.id, resolve);
-                  ac.signal.addEventListener("abort", () => resolve(false), { once: true });
+                  if (ac.signal.aborted) return resolve(false);
+                  const done = (ok: boolean) => {
+                    pendingApprovals.delete(call.id);
+                    resolve(ok);
+                  };
+                  pendingApprovals.set(call.id, done);
+                  ac.signal.addEventListener("abort", () => done(false), { once: true });
                 }),
             };
             if (s.goal && (c === "goal" || resume)) await harness!.runGoal(s.messages, s.goal, runOpts);
