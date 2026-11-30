@@ -38,7 +38,9 @@ export async function testMcpServer(cfg: McpServerConfig): Promise<McpToolInfo[]
     return tools.map((t) => ({ name: t.name, description: t.description ?? "" }));
   } catch (e) {
     const m = (e as Error).message;
-    throw new Error(/ENOENT/.test(m) && cfg.command ? `Could not start "${cfg.command}". Is it installed? (${m})` : m);
+    // A program that is not installed fails as ENOENT, or on Windows as a connection that closed at once.
+    if (cfg.command && (/ENOENT/.test(m) || /Connection closed/i.test(m))) throw new Error(`Could not start "${cfg.command}". Is it installed? (${m})`);
+    throw new Error(m);
   } finally {
     await client.close().catch(() => {});
   }
