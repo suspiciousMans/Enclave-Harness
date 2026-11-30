@@ -3166,7 +3166,7 @@ section.drop-on {
 .notice-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
 .notice-actions:empty { display: none; }
 .notice-toast {
-  position: fixed; right: 18px; top: 58px; width: 340px; z-index: 70; padding: 0;
+  position: fixed; right: 18px; top: 58px; width: 340px; z-index: 19; padding: 0;
   background: var(--surface); border: 1px solid var(--ink); border-radius: var(--r); box-shadow: 4px 4px 0 var(--line);
   animation: toast-in 180ms ease-out;
 }
@@ -3426,4 +3426,293 @@ select.input {
 select.input:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* ---------- Folder picker and file browser ---------- */
+.row-gap {
+  display: flex;
+  gap: 8px;
+}
+.row-gap .input {
+  flex: 1;
+  min-width: 0;
+}
+.side-tabs {
+  display: flex;
+  width: 100%;
+  margin: 2px 0;
+}
+.side-tabs button {
+  flex: 1;
+}
+.folder-backdrop {
+  z-index: 40;
+}
+.folder-picker {
+  width: min(720px, 100% - 32px);
+  height: min(560px, 100% - 32px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 16px;
+}
+.folder-picker .modal-head {
+  flex: none;
+}
+.fp-note {
+  margin: 10px 0 8px !important;
+}
+.fp-path {
+  display: flex;
+  gap: 8px;
+  flex: none;
+}
+.fp-path .input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.fp-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  margin-top: 12px;
+  border-top: 2px solid var(--rule);
+}
+.fp-places {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 8px 0 0;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+.fp-places button,
+.fp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 8px;
+  border: 0;
+  border-left: 3px solid transparent;
+  background: none;
+  text-align: left;
+  font-size: 14px;
+}
+.fp-places button:hover,
+.fp-row:hover:not(:disabled) {
+  background: var(--tint);
+}
+.fp-places button.on {
+  border-left-color: var(--ink);
+  background: var(--tint);
+  font-weight: 600;
+}
+.fp-row:disabled {
+  color: var(--mute);
+  cursor: not-allowed;
+}
+.fp-row .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-row svg:last-child {
+  color: var(--mute);
+  transform: rotate(-90deg);
+}
+.fp-list {
+  overflow-y: auto;
+  min-height: 0;
+}
+.fp-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  margin-top: 0;
+}
+.fp-foot .clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 560px) {
+  .fp-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fp-places {
+    flex-direction: row;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    padding: 6px 0;
+  }
+  .fp-places button {
+    width: auto;
+    flex: none;
+  }
+}
+
+.filetree {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tree-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 12px;
+}
+.tree-head .label {
+  flex: 1;
+}
+.tree-body {
+  flex: 1;
+  overflow: auto;
+  border-top: 2px solid var(--rule);
+  margin-top: 4px;
+  padding-bottom: 8px;
+}
+.tree-row {
+  display: flex;
+  align-items: center;
+  border-left: 3px solid transparent;
+}
+.tree-row:hover {
+  background: var(--tint);
+}
+.tree-row.active {
+  border-left-color: var(--ink);
+  background: var(--tint);
+  font-weight: 600;
+}
+.tree-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 4px 5px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-size: 13.5px;
+}
+.tree-caret {
+  width: 14px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  transform: rotate(-90deg);
+  transition: transform 120ms;
+}
+.tree-caret.down {
+  transform: none;
+}
+.tree-caret.none svg {
+  display: none;
+}
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-size {
+  flex: none;
+  font-size: 11px;
+  color: var(--mute);
+}
+.tree-act {
+  display: none;
+  flex: none;
+  border: 0;
+  background: none;
+  padding: 4px 6px;
+  color: var(--mute);
+}
+.tree-row:hover .tree-act,
+.tree-act:focus-visible {
+  display: inline-grid;
+}
+.tree-row:hover .tree-size {
+  display: none;
+}
+.tree-act:hover {
+  color: var(--ink);
+}
+.tree-empty {
+  padding: 4px 0;
+}
+
+.fp-row {
+  border-bottom: 1px solid var(--line);
+}
+.search-box[hidden] {
+  display: none;
+}
+
+/* ---------- Chats and files drawer ---------- */
+/* Where the sidebar has no room (small windows, or the preview open on a medium one), a top-bar button opens it over the page. */
+.drawer-btn {
+  display: none;
+}
+.drawer-scrim {
+  display: none;
+}
+.drawer-btn.on {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+@media (max-width: 760px) {
+  .drawer-btn {
+    display: inline-grid;
+  }
+  .chat-layout.drawer .sidebar {
+    display: flex;
+  }
+}
+@media (max-width: 1100px) {
+  .shell-preview .drawer-btn {
+    display: inline-grid;
+  }
+  .chat-layout.drawer .sidebar {
+    display: flex !important;
+  }
+}
+@media (max-width: 1100px) {
+  .chat-layout.drawer .sidebar {
+    position: fixed;
+    top: 56px;
+    left: 0;
+    bottom: 0;
+    width: min(330px, 88vw);
+    z-index: 30;
+    background: var(--bg);
+    border-right: 2px solid var(--rule);
+    overflow-y: auto;
+  }
+  .chat-layout.drawer .drawer-scrim {
+    display: block;
+    position: fixed;
+    inset: 56px 0 0 0;
+    z-index: 25;
+    background: var(--scrim);
+  }
+}
+@media (max-width: 760px) {
+  .notice-toast {
+    width: min(340px, 100% - 24px);
+    right: 12px;
+  }
 }

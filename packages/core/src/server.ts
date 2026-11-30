@@ -9,6 +9,7 @@ import { SessionStore, sessionMarkdown, titleFrom } from "./sessions.js";
 import { mimeFor, preview } from "./preview.js";
 import { lineDiff } from "./changes.js";
 import { confine } from "./tools/builtin.js";
+import { listFolders, listTree } from "./folders.js";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createSkill, deleteSkill } from "./skills.js";
@@ -59,13 +60,15 @@ export async function startServer(opts: ServerOptions) {
   const policy = loadPolicy();
   const skillsLocked = policy?.skills?.create === false;
   let harness: Harness | undefined;
+  // A folder given on the command line holds until the person picks another one in the app.
+  let forcedWorkspace = opts.workspace;
   // The template as it was asked for (an id or a folder path), so a reload finds it again.
   let templateRef = "";
   const loadHarness = async (ref: string) => {
     // Build the new one before closing the old, so a bad template or setting leaves the engine working.
     const next = await Harness.create(loadTemplate(policy?.template ?? ref, searchPaths()), {
       policy: policy ?? null,
-      workspace: opts.workspace ?? cfg.workspace,
+      workspace: forcedWorkspace ?? cfg.workspace,
       keys: cfg.keys,
       dataDir: base,
       disabledSkills: cfg.disabledSkills,
@@ -384,12 +387,15 @@ export async function startServer(opts: ServerOptions) {
           else if (!v.startsWith("…")) keys[k] = v;
         }
         const prev = cfg;
+        const prevForced = forcedWorkspace;
+        if (next.workspace) forcedWorkspace = undefined;
         cfg = { ...cfg, ...next, keys };
         if (next.workspace) cfg.recentWorkspaces = [next.workspace, ...(cfg.recentWorkspaces ?? []).filter((w) => w !== next.workspace)].slice(0, 8);
         try {
           await loadHarness(templateRef);
         } catch (e) {
           cfg = prev;
+          forcedWorkspace = prevForced;
           throw new HttpError(400, (e as Error).message);
         }
         writeConfig(cfg, base);
@@ -445,6 +451,18 @@ export async function startServer(opts: ServerOptions) {
         }
       }
 
+      if (a === "folders" && req.method === "GET") {
+        // The "choose a folder" dialog: folders on this computer.
+        return send(res, 200, listFolders(url.searchParams.get("path") ?? undefined, policy));
+      }
+      if (a === "tree" && req.method === "GET") {
+        // The file browser: one level of the workspace.
+        try {
+          return send(res, 200, listTree(harness!.workspace, url.searchParams.get("path") ?? ""));
+        } catch (e) {
+          throw new HttpError(400, (e as Error).message);
+        }
+      }
       if (a === "preview" && req.method === "GET") {
         const rel = url.searchParams.get("path") ?? "";
         // The pane polls with ?since=<mtime>; an unchanged file costs one stat, not a conversion.

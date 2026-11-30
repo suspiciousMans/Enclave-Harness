@@ -42,6 +42,7 @@ import { checkForUpdate, type UpdateState } from "./updates";
 import { activity, animation, Anim, AnimationPicker, LiveWorking } from "./Working";
 import { ScheduleView } from "./Schedules";
 import { Splitter } from "./Splitter";
+import { FileTree, FolderPicker } from "./Folders";
 import { notify, onQuickEntry } from "./desktop";
 import { blobToBase64, startRecording, type Recording } from "./voice";
 
@@ -86,11 +87,11 @@ const VIEWS: { id: View; label: string }[] = [
 ];
 
 // Horizontal offset per slice, in em: the same strip-cut shred as the Enclave site's hero.
-const SHRED = [-0.03, 0.07, -0.1, 0.05, -0.07, 0.1, -0.04, 0.08];
+const SHRED = [-0.015, 0.035, -0.05, 0.025, -0.035, 0.05, -0.02, 0.04];
 
 function Shredded({ word }: { word: string }) {
   const n = SHRED.length;
-  const cut = "0.035em";
+  const cut = "0.02em";
   return (
     <span className="shred">
       {word}
@@ -185,6 +186,9 @@ export default function App() {
   };
   const openArtifact = useCallback((id: string, version?: number) => (setPreviewPathState(undefined), setArtifactId(id), setArtifactVersion(version)), []);
   const [previewRev, setPreviewRev] = useState(0);
+  const [sideTab, setSideTab] = useState<"chats" | "files">(() => (store.get("enclave-side-tab") === "files" ? "files" : "chats"));
+  const [drawer, setDrawer] = useState(false);
+  const [picking, setPicking] = useState<{ onPick: (dir: string) => void }>();
   const [changes, setChanges] = useState<FileChange[]>([]);
   const [follow, setFollowState] = useState(() => store.get("enclave-follow") !== "0");
   const setFollow = (on: boolean) => (setFollowState(on), store.set("enclave-follow", on ? "1" : "0"));
@@ -586,6 +590,22 @@ export default function App() {
   const openPreview = useCallback((p: string) => (setArtifactId(undefined), setPreviewPathState(p.replace(/^\.\//, ""))), []);
   const paneApi = useMemo(() => ({ file: openPreview, artifact: openArtifact }), [openPreview, openArtifact]);
 
+  useEffect(() => setDrawer(false), [current, previewPath, artifactId, view]);
+
+  const switchWorkspace = async (w: string) => {
+    setPicking(undefined);
+    if (busy) return setNotice("Wait for the current reply to finish before switching folders.");
+    const ok = await api.saveConfig({ workspace: w }).then(
+      () => true,
+      (e) => (setNotice((e as Error).message), false),
+    );
+    if (!ok) return;
+    newChat();
+    setPreviewPath(undefined);
+    await loadInfo();
+    await refreshSessions();
+  };
+
   const enabledSkills = useMemo(() => (info?.skills ?? []).filter((s) => s.enabled).map((s) => s.name), [info]);
 
   if (status !== "ready" || !info) {
@@ -607,12 +627,18 @@ export default function App() {
   };
 
   return (
-    <div className="shell">
+    <div className={`shell ${previewPath || artifactId ? "shell-preview" : ""}`}>
+      {picking && <FolderPicker start={info.workspace} current={info.workspace} onPick={picking.onPick} onClose={() => setPicking(undefined)} />}
       <header className="topbar">
         <div className="brand">
           {brand.logo ? <img src={assetUrl(brand.logo)} alt="" /> : <Icon.Mark />}
           <span className="wordmark">{brand.productName}</span>
         </div>
+        {view === "chat" && (
+          <button className={`icon-btn drawer-btn ${drawer ? "on" : ""}`} title="Chats and files" aria-label="Chats and files" aria-expanded={drawer} onClick={() => setDrawer((d) => !d)}>
+            <Icon.Panel />
+          </button>
+        )}
         <nav className="seg" aria-label="Views">
           {VIEWS.map((v) => (
             <button key={v.id} className={view === v.id ? "on" : ""} aria-pressed={view === v.id} onClick={() => setView(v.id)}>
@@ -658,17 +684,36 @@ export default function App() {
 
       {view === "chat" && (
         <PreviewContext.Provider value={paneApi}>
-        <div className={`chat-layout ${previewPath || artifactId ? "with-preview" : railOpen ? "" : "no-rail"}`}>
+        <div className={`chat-layout ${previewPath || artifactId ? "with-preview" : railOpen ? "" : "no-rail"} ${drawer ? "drawer" : ""}`}>
+          {drawer && <div className="drawer-scrim" onClick={() => setDrawer(false)} />}
           <Splitter cssVar="--side-w" pane="left" fallback={250} min={190} max={() => Math.min(440, window.innerWidth - 640)} label="Resize chat list" className="side-split" />
           <aside className="sidebar">
             <button className="btn primary block" onClick={newChat}>
               <Icon.Plus /> New chat
             </button>
-            <label className="search-box">
+            <div className="seg side-tabs" role="tablist" aria-label="Sidebar">
+              {(["chats", "files"] as const).map((t) => (
+                <button key={t} role="tab" aria-selected={sideTab === t} className={sideTab === t ? "on" : ""} onClick={() => (setSideTab(t), store.set("enclave-side-tab", t))}>
+                  {t === "chats" ? "Chats" : "Files"}
+                </button>
+              ))}
+            </div>
+            {sideTab === "files" && (
+              <FileTree
+                root={info.workspace}
+                rev={previewRev}
+                active={previewPath}
+                onOpen={openPreview}
+                onAttach={(p) => setDraft(`\u0001${p} `)}
+              />
+            )}
+            <label className="search-box" hidden={sideTab === "files"}>
               <Icon.Search />
               <input ref={searchBox} placeholder="Search chats" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} />
               <kbd className="mono">{navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl K"}</kbd>
             </label>
+            {sideTab === "chats" && (
+              <>
             <ProjectPicker
               projects={projects}
               current={project}
@@ -743,19 +788,12 @@ export default function App() {
               ))}
               {!(found ?? sessions.filter((s) => !project || s.project === project)).length && <div className="muted small pad">{found ? "No chats match" : project ? "No chats in this project yet. New chats start here." : "No chats yet"}</div>}
             </nav>
+              </>
+            )}
             <WorkspaceSwitcher
               info={info}
-              onSwitch={async (w) => {
-                if (busy) return setNotice("Wait for the current reply to finish before switching folders.");
-                const ok = await api.saveConfig({ workspace: w }).then(
-                  () => true,
-                  (e) => (setNotice((e as Error).message), false),
-                );
-                if (!ok) return;
-                newChat();
-                await loadInfo();
-                await refreshSessions();
-              }}
+              onSwitch={switchWorkspace}
+              onChoose={() => setPicking({ onPick: switchWorkspace })}
               onMore={() => setSettingsOpen(true)}
             />
           </aside>
@@ -1623,7 +1661,9 @@ function Composer(props: {
   }, [text]);
   useEffect(() => {
     if (props.draft) {
-      setText(props.draft);
+      // A leading \u0001 means "add to what is typed" (used by the file browser); otherwise the draft replaces it.
+      const add = props.draft.startsWith("\u0001");
+      setText((t) => (add ? (t && !/\s$/.test(t) ? t + " " : t) + props.draft.slice(1) : props.draft));
       props.clearDraft();
     }
     ta.current?.focus();
@@ -2538,7 +2578,7 @@ function ProjectPanel(props: { id: string; onClose: () => void; onDeleted: () =>
 }
 
 /** Folder name and a quick switch between recent workspaces: each folder is its own project. */
-function WorkspaceSwitcher({ info, onSwitch, onMore }: { info: Info; onSwitch: (w: string) => void; onMore: () => void }) {
+function WorkspaceSwitcher({ info, onSwitch, onChoose, onMore }: { info: Info; onSwitch: (w: string) => void; onChoose: () => void; onMore: () => void }) {
   const [open, setOpen] = useState(false);
   const name = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
   const recents = (info.recentWorkspaces ?? []).filter((w) => w !== info.workspace);
@@ -2563,8 +2603,11 @@ function WorkspaceSwitcher({ info, onSwitch, onMore }: { info: Info; onSwitch: (
             </button>
           ))}
           {!recents.length && <p className="muted small">Folders you open show here.</p>}
+          <button className="ws-item more" onClick={() => (setOpen(false), onChoose())}>
+            Choose another folder…
+          </button>
           <button className="ws-item more" onClick={() => (setOpen(false), onMore())}>
-            Choose another folder, edit project notes…
+            Project notes and settings…
           </button>
         </div>
       )}
@@ -2965,6 +3008,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [templates, setTemplates] = useState<{ id: string; name: string; description?: string }[]>([]);
   const [keys, setKeys] = useState<Record<string, string>>({});
   const [workspace, setWorkspace] = useState("");
+  const [pickingFolder, setPickingFolder] = useState(false);
   const [instructions, setInstructions] = useState("");
   const [mcp, setMcp] = useState<Record<string, McpServer>>({});
   const [connectors, setConnectors] = useState<ConnectorSettings>({});
@@ -3053,7 +3097,13 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
         <section>
           <h3>Workspace folder</h3>
           <p className="muted small">Files and commands are limited to this folder.</p>
-          <input className="input mono" list="recent-ws" value={workspace} onChange={(e) => setWorkspace(e.target.value)} />
+          <div className="row-gap">
+            <input className="input mono" list="recent-ws" value={workspace} onChange={(e) => setWorkspace(e.target.value)} />
+            <button className="btn" type="button" onClick={() => setPickingFolder(true)}>
+              Browse…
+            </button>
+          </div>
+          {pickingFolder && <FolderPicker start={workspace} current={workspace} onPick={(d) => (setWorkspace(d), setPickingFolder(false))} onClose={() => setPickingFolder(false)} />}
           <datalist id="recent-ws">
             {(props.info.recentWorkspaces ?? []).map((w) => (
               <option key={w} value={w} />

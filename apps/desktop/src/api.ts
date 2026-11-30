@@ -42,6 +42,19 @@ export interface ModelInfo {
   priceLabel?: string;
   speed?: { firstTokenMs?: number; tokensPerSec?: number; runs: number };
 }
+export interface FolderListing {
+  path: string;
+  parent?: string;
+  places: { name: string; path: string }[];
+  folders: { name: string; path: string; allowed: boolean }[];
+}
+export interface TreeEntry {
+  name: string;
+  path: string;
+  dir: boolean;
+  size?: number;
+  mtime?: number;
+}
 export interface Info {
   version?: string;
   template: {
@@ -418,6 +431,8 @@ export const api = {
   preview: (path: string, since?: number) => req<Preview | { unchanged: true; mtime: number }>("GET", `/api/preview?path=${encodeURIComponent(path)}${since ? `&since=${since}` : ""}`),
   /** Full URL of a workspace file for an iframe or image (the preview route has its own token). */
   rawUrl: (raw: string) => base + raw,
+  folders: (path?: string) => req<FolderListing>("GET", `/api/folders${path ? `?path=${encodeURIComponent(path)}` : ""}`),
+  tree: (path = "") => req<{ entries: TreeEntry[]; truncated: boolean }>("GET", `/api/tree${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   open: (path: string, reveal = false) => req<{ ok: true }>("POST", "/api/open", { path, reveal }),
   search: (q: string) => req<(SessionSummary & { snippet?: string })[]>("GET", `/api/search?q=${encodeURIComponent(q)}`),
   changes: (id: string) => req<FileChange[]>("GET", `/api/sessions/${id}/changes`),
