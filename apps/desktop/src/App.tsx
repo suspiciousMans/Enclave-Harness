@@ -761,7 +761,7 @@ export default function App() {
                 if (f && f.toLowerCase() !== info.workspace.toLowerCase() && !busy) return switchWorkspace(f);
                 newChat();
               }}
-              onOpen={(id) => setProjectOpen(id)}
+              onOpen={(id) => (setDrawer(false), setProjectOpen(id))}
               onCreate={async (name) => {
                 const p = await api.createProject(name).catch((e) => (setNotice((e as Error).message), undefined));
                 if (!p) return;
