@@ -14,7 +14,8 @@ const calls = (...cs: [string, Record<string, unknown>][]): ModelTurn => ({
   message: { role: "assistant", content: cs.map(([name, input], i) => ({ type: "tool_call" as const, id: `h${i}`, name, input })) },
   stopReason: "tool_use",
 });
-const node = (script: string) => `"${process.execPath}" -e "${script}"`;
+const node = (script: string) =>
+  process.platform === "win32" ? `& "${process.execPath}" -e "${script}"` : `"${process.execPath}" -e "${script}"`;
 
 async function setup(opts: {
   hooks: import("./hooks.js").HookConfig[];
