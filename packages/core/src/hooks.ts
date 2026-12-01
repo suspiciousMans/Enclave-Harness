@@ -184,9 +184,11 @@ export class HookRunner {
     const command = h.command!;
     const sandboxed = !!this.opts.sandbox && this.opts.sandbox.mode !== "off";
     const shell = process.platform === "win32" ? "powershell.exe" : process.env.SHELL || "/bin/bash";
+    // PowerShell exits 0 for a native command unless the script forwards its status.
+    const script = process.platform === "win32" ? `${command}\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }` : command;
     const args =
       process.platform === "win32"
-        ? ["-NoProfile", "-NonInteractive", "-Command", command]
+        ? ["-NoProfile", "-NonInteractive", "-Command", script]
         : [sandboxed ? "-c" : "-lc", command];
     let sb: ReturnType<typeof sandboxCommand> | undefined;
     try {
