@@ -14,6 +14,9 @@ import {
   listTemplates,
   loadTemplate,
   readConfig,
+  PermissionGate,
+  PERMISSION_LEVELS,
+  isPermissionLevel,
   createSkill,
   copySkill,
   newGoal,
@@ -89,6 +92,7 @@ import { gitLines, GIT_HELP } from "./git-cli.js";
 import { goalLines, goalStatusLine } from "./goal-cli.js";
 import { projectLines } from "./project-cli.js";
 import { routingLines, usageLines } from "./usage-cli.js";
+import { permissionsCommand, readSecret } from "./permissions-cli.js";
 import { mcpConnectorsCommand, CONNECTOR_HELP } from "./connectors-cli.js";
 import { memoryLines } from "./memory-cli.js";
 import { agentsCommand, workflowsCommand } from "./studio-cli.js";
@@ -138,6 +142,8 @@ ${ui.label("usage")}
   enclave run "<prompt>"              Run one task and exit (/skill-name works here too)
   enclave goal "<outcome>"            Goal mode: plan, work step by step on its own, check itself, stop to ask · --rounds <n>
               [--attach a.pdf,b.docx]  Attach files to the task
+  enclave permissions [level]         Show or set how much it may do without asking: readonly, ask, edits, trusted
+  enclave permissions password [off]  Set, change or remove the password that unlocks full access
   enclave workspace [folder]          Show or set the folder the assistant works in
   enclave skills                      List skills (template, yours, workspace)
   enclave skills show <name>          Print a skill
@@ -184,6 +190,7 @@ ${ui.label("options")}
   -m, --model <ref>          Model id or provider/model (e.g. ollama/llama3.3)
   -w, --workspace <dir>      Folder the tools may read and write (default: cwd)
   -y, --yes                  Auto-approve tools that ask (run mode)
+      --permission <level>   Permission level for this run: readonly, ask, edits, trusted, full (full asks for the password)
       --resume <id>          Continue a saved chat
       --plain                Line-by-line chat instead of the full-screen UI
       --speak                Read each reply aloud
@@ -312,7 +319,22 @@ async function main() {
   }
 
   const template = loadTemplate(templateRef, templatePaths());
+  const gate = new PermissionGate(cfg.permissions);
+  if (str("permission")) {
+    const want = str("permission")!;
+    if (!isPermissionLevel(want)) {
+      console.error(red(`--permission is one of ${PERMISSION_LEVELS.join(", ")}`));
+      process.exit(2);
+    }
+    try {
+      gate.set(want, want === "full" && gate.hasPassword ? await readSecret("Password for full access") : undefined);
+    } catch (e) {
+      console.error(red((e as Error).message));
+      process.exit(2);
+    }
+  }
   const harness = await Harness.create(template, {
+    permissions: gate,
     policy: policy ?? null,
     workspace: str("workspace") ?? projectWorkspace() ?? cfg.workspace,
     keys: cfg.keys,
@@ -390,6 +412,7 @@ async function main() {
       console.log(ui.rule(bold("Usage")));
       return console.log(usageLines(harness, Number(str("days")) || 30).join("\n"));
     }
+    if (cmd === "permissions") return console.log((await permissionsCommand(harness, positional.slice(1))).join("\n"));
     if (cmd === "routing") {
       console.log(ui.rule(bold("Smart routing")));
       return console.log(routingLines(harness, positional.slice(1)).join("\n"));
@@ -916,6 +939,7 @@ function saveMemoryAuto(on: boolean) {
 
 // ---------- interactive chat ----------
 const COMMANDS: [string, string][] = [
+  ["/permissions", "how much it may do without asking · /permissions <level>"],
   ["/help", "this list"],
   ["/project [name|off]", "move this chat into a project, or out of one · lists projects"],
   ["/goal <outcome>", "goal mode: plans and works on its own, checks itself · /goal (status) · /goal clear"],
@@ -1038,6 +1062,9 @@ async function chat(harness: Harness) {
         console.log((await gitLines(harness, rest)).join("\n"));
       } else if (cmd === "usage") {
         console.log(usageLines(harness, Number(rest[0]) || 30).join("\n"));
+      } else if (cmd === "permissions") {
+        const noSecret = async () => (console.log(mute(" A password can't be typed in line mode. Use the full-screen chat, or start with --permission full.")), undefined);
+        console.log((await permissionsCommand(harness, rest, noSecret)).join("\n"));
       } else if (cmd === "routing") {
         console.log(routingLines(harness, rest).join("\n"));
       } else if (cmd === "models") {

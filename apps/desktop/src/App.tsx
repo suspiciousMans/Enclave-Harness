@@ -36,7 +36,7 @@ import {
   type AnimationStyle,
 } from "./api";
 import { NoticeBell } from "./Notices";
-import { AgentAvatar, AgentPicker, ThinkingPicker, THINKING_LABELS } from "./Pickers";
+import { AgentAvatar, AgentPicker, PermissionPassword, PermissionPicker, PermissionSlider, ThinkingPicker, THINKING_LABELS } from "./Pickers";
 import { AgentsView } from "./Agents";
 import { WorkflowsView } from "./Workflows";
 import { Icon } from "./icons";
@@ -1121,6 +1121,7 @@ export default function App() {
                     </button>
                     <AgentPicker agents={agents} value={agentId} onChange={pickAgent} onManage={() => setView("agents")} />
                     <ThinkingPicker value={thinking} onChange={setThinking} />
+                    <PermissionPicker />
                   </>
                 }
                 onStop={stopRun}
@@ -3521,6 +3522,13 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
               </button>
             ))}
           </div>
+        </section>
+
+        <section>
+          <h3>Permissions</h3>
+          <p className="muted small">How much the assistant may do without asking. Read only refuses every change; Ask first follows the template; the higher stops let it edit files, then run sandboxed commands, by itself. Full access never asks, needs a password, and goes back to Trusted when the app restarts. Your organisation's policy still applies at every level.</p>
+          <PermissionSlider />
+          <PermissionPassword />
         </section>
 
         <section>

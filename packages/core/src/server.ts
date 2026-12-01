@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { Harness } from "./harness.js";
+import { PERMISSION_LEVELS, LEVEL_INFO, PermissionError, PermissionGate, isPermissionLevel } from "./permissions.js";
 import { cleanConfig, readConfig, writeConfig, type UserConfig } from "./config.js";
 import { appDataDir, sessionsDir, userTemplatesDir } from "./paths.js";
 import { SessionStore, sessionMarkdown, titleFrom } from "./sessions.js";
@@ -57,6 +58,13 @@ export async function startServer(opts: ServerOptions) {
   const base = opts.dataDir ?? appDataDir();
   const store = new SessionStore(sessionsDir(base));
   let cfg: UserConfig = readConfig(base);
+  // The permission level lives here, not in the harness, so it survives reloads. Only the routes below change it.
+  const gate = new PermissionGate(cfg.permissions);
+  const permissionsView = () => ({ level: gate.level, hasPassword: gate.hasPassword, levels: PERMISSION_LEVELS.map((id) => ({ id, ...LEVEL_INFO[id], locked: id === "full" })) });
+  const savePermissions = () => {
+    cfg = { ...cfg, permissions: gate.toSettings() };
+    writeConfig(cfg, base);
+  };
   const searchPaths = () => [...(cfg.templatePaths ?? []), userTemplatesDir(base), ...opts.templatePaths];
 
   // Read once: the admin policy cannot change under a running engine.
@@ -84,6 +92,7 @@ export async function startServer(opts: ServerOptions) {
       subagents: cfg.subagents,
       memoryAuto: cfg.memoryAuto,
       routing: cfg.routing,
+      permissions: gate,
     });
     const old = harness;
     harness = next;
@@ -410,10 +419,37 @@ export async function startServer(opts: ServerOptions) {
 
       if (a === "config" && req.method === "GET") {
         const masked = Object.fromEntries(Object.entries(cfg.keys ?? {}).map(([k, v]) => [k, v ? `…${v.slice(-4)}` : ""]));
-        return send(res, 200, { ...cfg, keys: masked });
+        const { permissions: _p, ...rest } = cfg;
+        return send(res, 200, { ...rest, keys: masked });
+      }
+      if (a === "permissions") {
+        if (!b && req.method === "GET") return send(res, 200, permissionsView());
+        try {
+          const { level, password, current, next } = await body(req);
+          if (!b && req.method === "POST") {
+            if (!isPermissionLevel(level)) throw new HttpError(400, `level is one of ${PERMISSION_LEVELS.join(", ")}`);
+            gate.set(level, typeof password === "string" ? password : undefined);
+            savePermissions();
+            return send(res, 200, permissionsView());
+          }
+          if (b === "password" && req.method === "POST") {
+            gate.setPassword(String(next ?? ""), typeof current === "string" ? current : undefined);
+            savePermissions();
+            return send(res, 200, permissionsView());
+          }
+          if (b === "password" && req.method === "DELETE") {
+            gate.clearPassword(typeof current === "string" ? current : undefined);
+            savePermissions();
+            return send(res, 200, permissionsView());
+          }
+        } catch (e) {
+          if (e instanceof PermissionError) throw new HttpError(403, e.message);
+          throw e;
+        }
       }
       if (a === "config" && req.method === "PUT") {
         const raw = await body(req);
+        delete raw?.permissions;
         const next = cleanConfig(raw);
         for (const [k, v] of Object.entries(raw ?? {})) if (k !== "keys" && v !== null && !(k in next)) throw new HttpError(400, `the setting "${k}" has the wrong shape`);
         if (next.workspace && !fs.statSync(next.workspace, { throwIfNoEntry: false })?.isDirectory()) throw new HttpError(400, `There is no folder at ${next.workspace}.`);

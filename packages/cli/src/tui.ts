@@ -8,6 +8,7 @@ import * as ui from "./ui.js";
 import { attachFiles } from "./attach.js";
 import { memoryLines } from "./memory-cli.js";
 import { routingLines, usageLines } from "./usage-cli.js";
+import { permissionsCommand } from "./permissions-cli.js";
 import { gitLines } from "./git-cli.js";
 
 /**
@@ -128,6 +129,7 @@ const COMMANDS: [string, string][] = [
   ["/goal", "goal mode: /goal <outcome> · /goal (status) · /goal clear"],
   ["/git", "changes · diff [file] · commit [msg] · review · branch <n> · undo"],
   ["/usage", "tokens and cost by model · days"],
+  ["/permissions", "how much it may do without asking · <level> · password [off]"],
   ["/routing", "smart routing · on|off|small <m>|large <m>"],
   ["/project", "projects: /project <name> moves this chat into one · /project off"],
   ["/memory", "show memory · add [--folder] <fact> · edit <n> <text> · remove <n> · auto on|off"],
@@ -167,6 +169,14 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
   let plan: { step: string; status: string }[] = [];
   const activity: { name: string; at: string; ok?: boolean; decision?: string }[] = [];
   let input = "";
+  /** A password being typed: shown as dots, never kept in the history or the input line. */
+  let secret: { label: string; value: string; resolve: (v: string | undefined) => void } | undefined;
+  function askSecret(label: string): Promise<string | undefined> {
+    return new Promise((resolve) => {
+      secret = { label, value: "", resolve };
+      draw();
+    });
+  }
   let pendingFiles: string[] = [];
   let cursor = 0;
   const history: string[] = [];
@@ -227,7 +237,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const left = ` ${mark} ${name}   ${ui.mute(harness.template.name)}`;
     const ws = tidy(harness.workspace);
     const ag = session.agent ? harness.agents.get(session.agent) : undefined;
-    const right = `${ag ? `${ui.label("agent")} ${ag.avatar.glyph} ${ui.bold(ag.name)}   ` : ""}${ui.label("model")} ${modelRef} ${where}${session.thinking ? `   ${ui.label("think")} ${session.thinking}` : ""}   ${ui.label("workspace")} ${ui.short(ws, 28)} `;
+    const right = `${ag ? `${ui.label("agent")} ${ag.avatar.glyph} ${ui.bold(ag.name)}   ` : ""}${ui.label("model")} ${modelRef} ${where}${session.thinking ? `   ${ui.label("think")} ${session.thinking}` : ""}${harness.permissions.level !== "ask" ? `   ${ui.label("access")} ${harness.permissions.level === "full" ? ui.red("full") : harness.permissions.level}` : ""}   ${ui.label("workspace")} ${ui.short(ws, 28)} `;
     const gap = cols - visibleLen(left) - visibleLen(right);
     return [gap > 1 ? left + " ".repeat(gap) + right : fit(left, cols), ui.ink("━".repeat(cols))];
   }
@@ -540,6 +550,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const pw = w - 6;
     const text = input;
     const prompt = ui.bold(ui.ink("›"));
+    if (secret) return { lines: [`  ${ui.amber("▸")} ${ui.bold(secret.label)}  ${"•".repeat(secret.value.length)}`, ui.mute("    Enter to confirm · esc to cancel")], row: 0, col: 6 + secret.label.length + secret.value.length };
     const att = pendingFiles.length ? [`  ${ui.blue("▤")} ${ui.mute(pendingFiles.map((f) => f.replace(/^attachments\//, "")).join("   "))}`] : [];
     if (queue.items.length) {
       const shown = queue.items.slice(0, 3).map((q, i) => `  ${ui.amber("▸")} ${ui.mute(`${i + 1}`)} ${ui.short(q.text.replace(/\s+/g, " "), w - 12)}`);
@@ -822,6 +833,12 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         return true;
       case "routing":
         notice("Smart routing", routingLines(harness, rest));
+        return true;
+      case "permissions":
+        void permissionsCommand(harness, rest, askSecret).then((lines) => {
+          notice("Permissions", lines);
+          draw();
+        });
         return true;
       case "memory": {
         const lines = memoryLines(harness, rest, (on) => writeConfig({ ...readConfig(), memoryAuto: on }));
@@ -1139,6 +1156,14 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
     const name = key?.name;
 
     if (key?.ctrl && name === "c") return running ? running.abort() : quit();
+    if (secret) {
+      const sc = secret;
+      if (name === "return" || name === "enter") (secret = undefined), sc.resolve(sc.value);
+      else if (name === "escape") (secret = undefined), sc.resolve(undefined);
+      else if (name === "backspace") sc.value = sc.value.slice(0, -1);
+      else if (str && !key?.ctrl && !key?.meta && str >= " ") sc.value += str;
+      return draw();
+    }
     if (approval) {
       if (str === "y" || str === "Y") approval.resolve(true);
       else if (str === "a" || str === "A") {
