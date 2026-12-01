@@ -8,8 +8,8 @@ ranked the work after them, and `docs/IMPROVEMENT-PLAN.md`, a ten-item review of
 same runtime — into one document with one ranked backlog. Nothing from either is lost:
 work that appeared in both is folded into a single entry carrying both references,
 each of the review's ten ideas is accounted for (nine ranked, one shipped), and §13
-maps every old number to its new home. The source files are
-superseded by this one; their full text stays in Git history.
+maps every old number to its new home. The source files are superseded by this one;
+their full text stays in Git history.
 
 The first four milestones close table-stakes gaps against current harnesses —
 **lifecycle hooks, plan mode, unified rewind, context compaction**. They are ordered
@@ -468,8 +468,10 @@ Risks and mitigations:
 ## 8. The backlog after the four
 
 Every remaining idea is listed here once, ranked. Score = value (1–5) × fit with
-Enclave's local-first/templated/audited positioning (1–5) ÷ effort (1–5). Ranked, not
-scheduled: pull in order unless a customer forces a different one. Scores carried over
+Enclave's local-first/templated/audited positioning (1–5) ÷ effort (1–5); the value and
+fit inputs are not published per row, so treat the score as the roadmap's ordering,
+not a reproducible calculation. Ranked, not scheduled: pull in order unless a customer
+forces a different one. Scores carried over
 from the roadmap are unchanged; scores for the ideas taken from the review are
 proposals on the same scale, to be revised with the first real estimate. Effort is a
 coarse size (S, S–M, M, M–L, L), not a commitment; §9 gives the review's day estimates
@@ -479,7 +481,7 @@ Waves are batches by rank; the four milestones come before Wave 2.
 
 | Wave | Ranks | What it is for |
 |---|---|---|
-| **Wave 2** | 1–6 | Do immediately after Milestone D: each removes a failure we can reproduce today (unsupported models, no CI path, unevidenced fixes, no interop context), or is a 1–2 day observability win. |
+| **Wave 2** | 1–6 | Do immediately after Milestone D: each removes a failure we can reproduce today (unsupported models, no CI path, unevidenced fixes, no interop context), or is a small observability or quality win. |
 | **Wave 3** | 7–14 | Cheap and self-contained capability work; do it between larger bets. |
 | **Wave 4** | 15–18 | Needs security or design work before code (push approval, key storage, signing, eval baselines). |
 | **Wave 5** | 19–22 | Parity/quality, each large enough to be its own release. |
@@ -556,7 +558,7 @@ The ten ideas from the v0.2.0 review, each with its place in this plan and anyth
 code has settled since. Merged items keep their proposal here; the backlog row in §8
 carries the ranking (rank, effort, score and wave are the table of record), and the
 entries below keep the review's problem, impact and effort detail, with the effort
-scoped to the same work as the row.
+scoped to the same work as the row; if the two ever differ, the row wins.
 
 ### 1. `about` tool for the assistant — rank 4
 
@@ -646,7 +648,9 @@ spiral.
 **Impact:** Unlocks complex multi-stage delegation without removing the safety ceiling
 by default.
 
-**Effort:** shipped. `SubagentSettings.maxDepth` already accepts 1–2
+**Effort:** 1–3 days (review estimate); already spent.
+
+**Status:** shipped. `SubagentSettings.maxDepth` already accepts 1–2
 (`SUBAGENT_DEFAULTS` sets 1, `RANGES.maxDepth` is `[1, 2]`), the loop gates spawning on
 `depth < maxDepth`, and the per-request `maxTotalCostUsd` cap covers the tree — raising
 a template's `subagents.maxDepth` to 2 is exactly the opt-in that was proposed. What
@@ -826,7 +830,7 @@ so a range such as `#10–#16` covers the seven ranks listed beside it.
 | improvement plan | #8 auto-persist artifacts | Rank 13, §9.8 |
 | improvement plan | #9 remote git | Rank 15, merged with roadmap #9; §9.9 |
 | improvement plan | #10 eval harness | Rank 18, merged with roadmap #12; §9.10 |
-| improvement plan | Tier 1 (#1–#3) and Tier 2 (#4–#10) | Tier 1 → ranks 4, 6, 11; Tier 2 → ranks 12, 14, 8, 13, 15, 18, plus shipped review #6 |
+| improvement plan | Tier 1 (#1–#3) and Tier 2 (#4–#10) | Tier 1 → ranks 4, 6, 11; Tier 2 → ranks 8, 12, 13, 14, 15, 18, plus shipped review #6 |
 | improvement plan | Suggested rollout phases | Replaced by the waves in §8 |
 | improvement plan | Open questions 1–4 | §10 questions 6–9 |
 | improvement plan | How to use this plan | §12 |
