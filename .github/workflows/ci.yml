@@ -100,7 +100,15 @@ jobs:
           & $st.FullName sign /sha1 $env:WINDOWS_CERT_THUMBPRINT /fd sha256 /tr http://timestamp.digicert.com /td sha256 apps/desktop/src-tauri/binaries/enclave-engine-${{ matrix.target }}.exe
       - name: Build desktop app
         working-directory: apps/desktop
-        run: npx tauri build --target ${{ matrix.target }} --config src-tauri/release.conf.json
+        shell: bash
+        # The Linux AppImage step downloads helper files from GitHub (the GStreamer plugin, linuxdeploy) and
+        # sometimes gets a truncated one ("hash mismatch"). Nothing else in the build is flaky, so retry it.
+        run: |
+          for attempt in 1 2 3; do
+            npx tauri build --target ${{ matrix.target }} --config src-tauri/release.conf.json && exit 0
+            [ "$RUNNER_OS" = Linux ] && [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::tauri build failed (attempt $attempt); retrying"; sleep 10
+          done
       - name: Smoke test CLI binary (agent loop, tools, approvals, templates, engine API)
         if: matrix.target != 'x86_64-apple-darwin'
         shell: bash

@@ -282,14 +282,25 @@ export function windowsLauncher(): string | undefined {
     fs.rmSync(tmpExe, { force: true });
     return undefined;
   }
-  try {
-    fs.renameSync(tmpExe, exe);
-  } catch (e) {
-    // Another process (a parallel test, a second window) built and is running it: use theirs.
-    fs.rmSync(tmpExe, { force: true });
-    if (!fs.existsSync(exe)) throw e;
+  // Windows refuses the rename (EPERM/EBUSY/EACCES) while antivirus or another process has the new
+  // file or the target open, which is brief. Retry; if another process won the race, use its copy.
+  for (let i = 0; ; i++) {
+    try {
+      fs.renameSync(tmpExe, exe);
+      return (launcher = exe);
+    } catch (e) {
+      if (fs.existsSync(exe)) {
+        fs.rmSync(tmpExe, { force: true });
+        return (launcher = exe);
+      }
+      if (i >= 40) {
+        // Cannot move it into place: run the freshly built copy rather than fail the command.
+        launcherError = `could not install the sandbox launcher: ${(e as Error).message}`;
+        return (launcher = tmpExe);
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
   }
-  return (launcher = exe);
 }
 
 export const windowsLauncherError = () => launcherError;
