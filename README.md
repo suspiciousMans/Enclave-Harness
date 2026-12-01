@@ -2,6 +2,17 @@
 
 An agent harness for local models and provider APIs, with a **CLI** and a **desktop app** for macOS, Windows and Linux. Every client deployment is a **template**: a folder that sets the assistant's branding, prompt, models, tools, MCP connectors, skills and approval rules. No code changes per client.
 
+## What to install
+
+Enclave Harness comes in **exactly two forms**. There is no web app, no hosted version and no VS Code extension.
+
+| | What it is | Install |
+|---|---|---|
+| **Desktop app (GUI)** | The Enclave app for Windows, macOS and Linux | Installer from the [latest release](https://github.com/suspiciousMans/Enclave-Harness/releases) |
+| **CLI** | The `enclave` command in a terminal | One file from the same release |
+
+Both run the same engine on your machine. Step by step: [docs/INSTALL.md](docs/INSTALL.md). AI assistants helping with an install: read [AGENTS.md](AGENTS.md) first.
+
 ```
 templates/<client>/   harness.yaml · prompts/ · skills/ · assets/
 packages/core         agent loop, providers, tools, MCP, approvals, sessions, local API server
@@ -32,7 +43,7 @@ cd apps/desktop && npx tauri build   # installer (.dmg / .msi / .AppImage / .deb
 
 Signed installers and auto-update switch on when the signing secrets are added to the repository; see [SIGNING.md](SIGNING.md).
 
-For UI work in a browser: `enclave serve` in one terminal, `npm run dev -w @enclave/desktop` in another, then open http://localhost:1420.
+Developers only (not a product, nothing to install): `enclave serve` is the engine the desktop app talks to, and `npm run dev -w @enclave/desktop` shows the app's screen in a browser tab at http://localhost:1420 for faster UI work. It is the same desktop app, not a web version.
 
 ## Models
 
