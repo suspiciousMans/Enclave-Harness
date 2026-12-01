@@ -1,23 +1,43 @@
-# Roadmap: agent control
+# Plan: agent control and the improvement backlog
 
 Status: proposed · Baseline: release v0.2.120 (engine 0.2.120, repo version 0.2.0)
 
-This document plans the four features that close table-stakes gaps against current
-harnesses — **lifecycle hooks, plan mode, unified rewind, context compaction** — and
-then ranks the remaining ideas by value, fit and effort so they can be pulled in
-after that work lands.
+This is the single plan for Enclave Harness. It merges the two planning documents that
+used to sit side by side — `docs/ROADMAP.md`, which planned four control features and
+ranked the work after them, and `docs/IMPROVEMENT-PLAN.md`, a ten-item review of the
+same runtime — into one document with one ranked backlog. Nothing from either is lost:
+work that appeared in both is folded into a single entry carrying both references, the
+review's ten ideas are ranked alongside everything else, items the code already ships
+are marked done, and §13 maps every old number to its new home. The source files are
+superseded by this one; their full text stays in Git history.
 
-The four are ordered deliberately. Hooks come first because compaction needs a
-`pre_compact` notification and every later feature wants the same event plumbing.
-Rewind comes after plan mode because plan mode adds messages and artifacts that
-rewind must be able to unwind.
+The first four milestones close table-stakes gaps against current harnesses —
+**lifecycle hooks, plan mode, unified rewind, context compaction**. They are ordered
+deliberately. Hooks come first because compaction needs a `pre_compact` notification
+and every later feature wants the same event plumbing. Rewind comes after plan mode
+because plan mode adds messages and artifacts that rewind must be able to unwind. The
+ranked backlog (§8) then orders everything else by value, fit and effort.
 
 ---
 
 ## 1. What exists today
 
-Everything below is in the engine that both the CLI and the desktop app run
-(`packages/core`). The plan extends these, it does not replace them.
+Enclave Harness is a local-first agent runtime with a CLI and a desktop app (Tauri +
+React). Everything the plan touches is in the engine both surfaces run
+(`packages/core`); the plan extends it, it does not replace it.
+
+- `packages/core` — agent loop, LLM providers (Anthropic, OpenAI-compatible, Ollama,
+  Enclave OS), tool registry, MCP connectors, approvals, audit log, memory, skills,
+  subagents, goal mode, sandboxed shell, artifacts, git integration.
+- `packages/cli` — full-screen terminal UI (`enclave` command).
+- `apps/desktop` — Tauri desktop GUI.
+- Templates define branding, system prompt, models, tools, MCP connectors, skills and
+  approval rules per client.
+
+Standout features: tool-level approvals (allow/ask/deny), a sandboxed `run_shell`
+(bubblewrap / AppContainer / sandbox-exec), a model-free Guard that catches loops, bad
+arguments and unsupported claims, subagent isolation, goal mode with self-checking, and
+per-chat undo/checkpoints.
 
 | Concern | Where | Today | Gap for this plan |
 |---|---|---|---|
@@ -26,10 +46,11 @@ Everything below is in the engine that both the CLI and the desktop app run
 | Approvals | `PermissionGate` (`permissions.ts`), `pendingApprovals` (`server.ts`) | `readonly/ask/edits/trusted/full`; only moves `ask` tools. | Plan mode must deny regardless of the user's level. |
 | Sessions | `sessions.ts`, `server.ts` `/api/sessions` | Message history, goal, truncate route, artifacts rollback on truncate. | No plan, no rewind, no compaction state. |
 | File undo | `changes.ts` → `Checkpoints` | Keeps the **first** original per file per chat; restore one or all. Used by `/undo`, `POST /sessions/:id/undo`, rail. | Needs per-mutation snapshots keyed by message index. |
-| Artifacts | `artifacts.ts` | Every version stores `msg` (message index); `rollback(keep)` drops later versions. | Reuse for rewind; plan can render as an artifact later. |
+| Artifacts | `artifacts.ts` | Every version stores `msg` (message index); `rollback(keep)` drops later versions; `saveToWorkspace` copies one into `artifacts/` on request. | Reuse for rewind; plan can render as an artifact later; saving is manual today. |
 | Events | `types.ts` → `AgentEvent`, `server.ts` SSE | `plan` (goal checklist), `goal`, `approval_required`, `subagent`, `usage`, `done`. | Add `hook`, `plan_ready`, `compaction`, `rewound`. |
 | CLI | `packages/cli/src/index.ts` (`runOnce`, `runGoalOnce`, `renderer`), `tui.ts` | `run`, `goal`, `/undo`, `/changes`, `/artifacts`, `/queue`. | `/plan`, `/rewind`, `/compact`, context meter. |
 | Desktop | `App.tsx` event switch, `Goal.tsx` card, `Pickers.tsx` | Approvals map, live plan rail, goal card, changes/undo, preview. | Plan review card, rewind panel, context meter. |
+| Subagents | `subagents.ts`, `harness.ts` | On by default; `maxDepth` accepts 1–2 (default 1); per-request `maxTotalCostUsd` spans the tree. | None: optional depth 2 already works when a template raises the setting. |
 | Template | `template.ts` → `HarnessTemplate`, `loadTemplate` | YAML merged via `deepMerge`; typed fields are optional. | Add `hooks`, `context`; per-model `context`. |
 | Tests | `*.test.ts` with `node:test`; `test-helpers.ts` → `fakeTemplate` | Fake provider + real temp workspaces. | Same pattern for all four. |
 
@@ -425,6 +446,7 @@ original instructions and recent turns intact, and the user can see that it happ
 One PR per milestone, each with its tests; keep `npm test -w @enclave/core` and
 `npm run typecheck` green throughout. GUI work is typechecked via
 `npm run build -w @enclave/desktop` even though Tauri packaging is not needed for CI.
+After week 5 the ranked backlog takes over, in wave order.
 
 Risks and mitigations:
 
@@ -440,47 +462,57 @@ Risks and mitigations:
 
 ---
 
-## 8. After the four: ranked backlog
+## 8. The backlog after the four
 
-Every remaining idea is listed here once, ranked — including the ones that are only
-worth doing if the product's positioning changes, so no decision is lost. Score =
-value (1–5) × fit with Enclave's local-first/templated/audited positioning (1–5) ÷
-effort (1–5). Ranked, not scheduled; pull in order unless a customer forces a different
-one.
+Every remaining idea is listed here once, ranked. Score = value (1–5) × fit with
+Enclave's local-first/templated/audited positioning (1–5) ÷ effort (1–5). Ranked, not
+scheduled: pull in order unless a customer forces a different one. Scores carried over
+from the roadmap are unchanged; scores for the ideas taken from the review are
+proposals on the same scale, to be revised with the first real estimate.
 
-Tiers, for planning:
+Waves are batches by rank; the four milestones come before Wave 2.
 
-- **Wave 2 (#1–#4)** — after Milestone D. Each removes a failure we can reproduce
-  today (unsupported models, no CI path, unevidenced fixes, no interop context).
-- **Wave 3 (#5–#9)** — cheap and self-contained; do them between larger bets.
-- **Wave 4 (#10–#12)** — need security or design work before code (key storage,
-  signing, eval baselines).
-- **Wave 5 (#13–#16)** — parity/quality, each large enough to be its own release.
-- **Hold (#17–#21)** — not scheduled; recorded so the reasoning is on the table.
+| Wave | Ranks | What it is for |
+|---|---|---|
+| **Wave 2** | 1–6 | Do immediately after Milestone D: each removes a failure we can reproduce today, or is a 1–2 day observability win. |
+| **Wave 3** | 7–14 | Cheap and self-contained capability work; do it between larger bets. |
+| **Wave 4** | 15–18 | Needs security or design work before code (push approval, key storage, signing, eval baselines). |
+| **Wave 5** | 19–22 | Parity/quality, each large enough to be its own release. |
+| **Hold** | 23–27 | Not scheduled; recorded so the reasoning is on the table. |
 
-| # | Feature | Why it matters | Effort | Score | Wave |
-|---|---|---|---|---|---|
-| 1 | **Model capability registry** (tools/context/vision/reasoning per model; picker badges; graceful no-tools fallback) | The phi3/NVIDIA failure class; needed by compaction; small change, large support win | S–M | 12.5 | 2 |
-| 2 | **`@` references + AGENTS.md/CLAUDE.md/.cursorrules** | Interop with every other harness; inline file/folder/diff/url context with token counts | S | 10.0 | 2 |
-| 3 | **Headless contract**: `enclave run --json` JSONL events, `--output-schema`, exit codes, `--max-cost`, `--resume` | CI, scripting, integration tests; Codex's `exec` is the benchmark | S–M | 10.0 | 2 |
-| 4 | **Verification loop** (`checks: test/lint/typecheck`, run after edits, feed failures back) | Turns "it says it fixed it" into evidence; pairs with goal mode | M | 8.3 | 2 |
-| 5 | **Session recall tool** (`search_sessions` over `SessionStore.search`) | Memory covers facts, not history; cheap and immediately useful | S | 7.5 | 3 |
-| 6 | **Local OCR** (tesseract) for scanned PDFs | README already names it as a gap; common document workflow | S–M | 7.5 | 3 |
-| 7 | **Local model manager** (pull/remove, context/VRAM fit, quant hints, capability badges) | Makes Ollama failures self-explanatory; pairs with #1 | S–M | 7.5 | 3 |
-| 8 | **OTel export + hard budgets/alerts** | Enterprise observability; you already record usage and audit | M | 6.7 | 3 |
-| 9 | **Git handoff**: per-chat branch, optional auto-commit, draft PR with one explicit push approval | Aider/Codex parity without breaking "never pushes" by default | M | 5.3 | 3 |
-| 10 | **OS keychain + MCP OAuth** | Keys are plaintext in `config.json` today; buyers ask | M | 5.3 | 4 |
-| 11 | **Signed skill/plugin bundles + internal registry** | Governed distribution is a real differentiator over public hubs | L | 5.0 | 4 |
-| 12 | **Eval harness** (golden tasks per template/model, regression runs) | You ship client deployments; nobody can prove one still works after a model swap | M | 5.0 | 4 |
-| 13 | **Browser depth** (screenshots, console/network, recordings, visual diff) | Antigravity/Hermes parity; completes the preview pane | M–L | 4.0 | 5 |
-| 14 | **Artifact review comments** (annotate → agent revises) | Antigravity-style async review; fits the artifact model | M | 4.0 | 5 |
-| 15 | **Code intelligence** (tree-sitter repo map, symbol search, optional LSP diagnostics) | Biggest quality gap for coding tasks; larger effort | L | 3.8 | 5 |
-| 16 | **Worktree-isolated parallel agents + global Agent Inbox** | Claude/Antigravity parity; current subagents share a filesystem | L | 3.0 | 5 |
-| 17 | **Remote/self-hosted runners** (SSH/Docker) | Useful but conflicts with local-first positioning; scope to opt-in enterprise | L | 1.8 | hold |
-| 18 | **Hosted/SaaS execution** | Zero-install trials and multi-user workspaces, but contradicts local-first, the two-installable product boundary, and this repo's install docs | L | n/a | hold |
-| 19 | **Public plugin/skill marketplace (unsigned)** | Distribution reach, but #11 (signing/governance) must exist first or it is a supply-chain liability | L | n/a | hold |
-| 20 | **Multi-platform chat gateway** (Slack/Discord/Telegram/… ~20 surfaces) | Reaches users where they chat, but it is a different product with its own hosting, identity and moderation story | L | n/a | hold |
-| 21 | **VS Code / JetBrains extension** | Meets developers in the editor, but adds a third surface to maintain and the documented product boundary is desktop + CLI; revisit only if that changes | M–L | n/a | hold |
+Source: R = item number in the previous roadmap; I = item number in the previous
+improvement plan. `R# + I#` means both documents described the same work and it is
+merged here.
+
+| # | Feature | Why it matters | Effort | Score | Wave | Source |
+|---|---|---|---|---|---|---|
+| 1 | **Model capability registry** (tools/context/vision/reasoning per model; picker badges; graceful no-tools fallback) | The phi3/NVIDIA failure class; needed by compaction; small change, large support win | S–M | 12.5 | 2 | R1 |
+| 2 | **`@` references + AGENTS.md/CLAUDE.md/.cursorrules** | Interop with every other harness; inline file/folder/diff/url context with token counts | S | 10.0 | 2 | R2 |
+| 3 | **Headless contract**: `enclave run --json` JSONL events, `--output-schema`, exit codes, `--max-cost`, `--resume` | CI, scripting, integration tests; Codex's `exec` is the benchmark | S–M | 10.0 | 2 | R3 |
+| 4 | **`about` tool for the assistant** (version, template, model, permission level, sandbox, routing) | The assistant cannot report its own runtime; the local API already knows these facts | S | 10.0 | 2 | I1 |
+| 5 | **Verification loop** (`checks: test/lint/typecheck`, run after edits, feed failures back) | Turns "it says it fixed it" into evidence; pairs with goal mode | M | 8.3 | 2 | R4 |
+| 6 | **Streaming shell output** (emit deltas from `run_shell`; keep the buffered result for compatibility) | Builds, test suites and installs show no live progress today, and stdout/stderr arrive merged | M | 8.0 | 2 | I2 |
+| 7 | **Session recall tool** (`search_sessions` over `SessionStore.search`) | Memory covers facts, not history; cheap and immediately useful | S | 7.5 | 3 | R5 |
+| 8 | **Local OCR** (tesseract) for scanned PDFs | README already names it as a gap; common document workflow | S–M | 7.5 | 3 | R6 + I7 |
+| 9 | **Local model manager** (pull/remove, context/VRAM fit, quant hints, capability badges) | Makes Ollama failures self-explanatory; pairs with #1 | S–M | 7.5 | 3 | R7 |
+| 10 | **OTel export + hard budgets/alerts** | Enterprise observability; usage and audit are already recorded | M | 6.7 | 3 | R8 |
+| 11 | **Memory summarization and roll-up** (older facts folded into denser ones, tagged kinds, optional embedding search) | Memory is a flat list of short sentences and gets noisy; keeps it useful over months | M | 6.7 | 3 | I3 |
+| 12 | **Sandboxed network allowlist** (registries plus user domains, and specific binaries exposed into the sandbox) | Sandboxed commands cannot install dependencies or call an API; the only fix today is `sandbox: off` | M | 6.7 | 3 | I4 |
+| 13 | **Auto-persist artifacts** (template setting, opt-out) | Artifacts stay ephemeral unless saved by hand; durability without an extra step | S | 6.7 | 3 | I8 |
+| 14 | **Built-in web search** (a first-class `search_web` tool, provider in the template) | The catalog has a Brave-backed connector, but it needs wiring and a key; search should be one tool call | M | 6.4 | 3 | I5 |
+| 15 | **Git handoff**: per-chat branch, optional auto-commit, draft PR with one explicit push approval | Aider/Codex parity without breaking "never pushes" by default; the local-only git tab is the starting point | M | 5.3 | 4 | R9 + I9 |
+| 16 | **OS keychain + MCP OAuth** | Keys are plaintext in `config.json` today; buyers ask | M | 5.3 | 4 | R10 |
+| 17 | **Signed skill/plugin bundles + internal registry** | Governed distribution is a real differentiator over public hubs | L | 5.0 | 4 | R11 |
+| 18 | **Eval harness** (golden tasks per template/model, regression runs) | You ship client deployments; nobody can prove one still works after a model swap | M | 5.0 | 4 | R12 + I10 |
+| 19 | **Browser depth** (screenshots, console/network, recordings, visual diff) | Antigravity/Hermes parity; completes the preview pane | M–L | 4.0 | 5 | R13 |
+| 20 | **Artifact review comments** (annotate → agent revises) | Antigravity-style async review; fits the artifact model | M | 4.0 | 5 | R14 |
+| 21 | **Code intelligence** (tree-sitter repo map, symbol search, optional LSP diagnostics) | Biggest quality gap for coding tasks; larger effort | L | 3.8 | 5 | R15 |
+| 22 | **Worktree-isolated parallel agents + global Agent Inbox** | Claude/Antigravity parity; current subagents share a filesystem | L | 3.0 | 5 | R16 |
+| 23 | **Remote/self-hosted runners** (SSH/Docker) | Useful but conflicts with local-first positioning; scope to opt-in enterprise | L | 1.8 | hold | R17 |
+| 24 | **Hosted/SaaS execution** | Zero-install trials and multi-user workspaces, but contradicts local-first, the two-installable product boundary, and this repo's install docs | L | n/a | hold | R18 |
+| 25 | **Public plugin/skill marketplace (unsigned)** | Distribution reach, but #17 (signing/governance) must exist first or it is a supply-chain liability | L | n/a | hold | R19 |
+| 26 | **Multi-platform chat gateway** (Slack/Discord/Telegram/… ~20 surfaces) | Reaches users where they chat, but it is a different product with its own hosting, identity and moderation story | L | n/a | hold | R20 |
+| 27 | **VS Code / JetBrains extension** | Meets developers in the editor, but adds a third surface to maintain and the documented product boundary is desktop + CLI; revisit only if that changes | M–L | n/a | hold | R21 |
 
 Notes on the top of the list:
 
@@ -490,28 +522,181 @@ Notes on the top of the list:
   execute anything, only inject text with provenance.
 - **#3** should reuse the existing SSE event union, not invent a second schema; JSONL
   on stdout, progress on stderr, non-zero exit for failed runs.
-- **#4** should be template-declared (`checks: { test: "npm test", lint: ... }`), run
+- **#4** is a thin tool, not a new subsystem: `GET /api/info` already returns the
+  version, template, models, routing, tools and sandbox state, and `enclave --version`
+  exists. Hand the same snapshot to the model so it can answer "what are you running
+  as?" without guessing.
+- **#5** should be template-declared (`checks: { test: "npm test", lint: ... }`), run
   sandboxed, and never auto-commit.
+- **#6** should emit through the existing event stream and keep the buffered return
+  value, so no existing caller changes.
 
-Why the last five are on hold rather than ranked normally: #17 conflicts with the
-local-first stance unless sold as an enterprise add-on; #18 and #20 each imply a hosted
+Why the last five are on hold rather than ranked normally: #23 conflicts with the
+local-first stance unless sold as an enterprise add-on; #24 and #26 each imply a hosted
 control plane (accounts, tenancy, billing) that the current architecture deliberately
-avoids; #19 is unsafe until #11 lands; #21 forks the product across three surfaces. If
-any of them becomes strategic, re-score with the same formula before writing code —
-the fit term drops to 1 for all of them today, which is what pushes them to the bottom.
+avoids; #25 is unsafe until #17 lands; #27 forks the product across three surfaces. If
+any of them becomes strategic, re-score with the same formula before writing code — the
+fit term drops to 1 for all of them today, which is what pushes them to the bottom.
 
 Suggested next three, if only three get done this quarter: **#1** (fixes real 400s and
 unblocks compaction), **#3** (makes the engine scriptable/CI-testable), **#2** (cheapest
-interop win). They are independent and each is under a week.
+interop win). They are independent and each is under a week. **#4** is 1–2 days and can
+ride along with any of them.
 
 ---
 
-## 9. Open questions
+## 9. Detail on the ideas carried over from the review
+
+The ten ideas from the v0.2.0 review, each with its place in this plan and anything the
+code has settled since. Merged items keep their proposal here; the backlog row in §8
+carries the ranking.
+
+### 1. `about` tool for the assistant — rank 4
+
+**Problem:** The assistant running inside the harness cannot report its own version,
+template, active model, permission level, or sandbox status. There is no `about` tool,
+and nothing in the system prompt exposes this, so support and self-diagnosis are harder
+than they should be. The engine already has the facts: `GET /api/info` returns version,
+template, models, routing, tools, skills, sandbox and policy summary, and
+`enclave --version` prints the version; neither is reachable by the model.
+
+**Proposed change:** Add an `about` tool that returns the runtime snapshot (version,
+template id and name, active model, permission level, sandbox mode, smart-routing
+state), built from the same helper `/api/info` uses.
+
+**Impact:** Low effort, high operational value; makes support conversations faster.
+
+**Effort:** Small (1–2 days).
+
+### 2. Streaming shell output — rank 6
+
+**Problem:** `run_shell` buffers the entire command and returns exit code plus merged
+stdout/stderr at the end. Long-running commands (builds, test suites, installs) show no
+live progress, and stdout/stderr cannot be separated.
+
+**Proposed change:** Emit `text_delta`-style events from `run_shell` so the CLI/GUI can
+render stdout and stderr progressively. Keep the existing buffered return as the final
+result for backward compatibility.
+
+**Impact:** Makes the shell tool usable for long jobs; big quality-of-life improvement.
+
+**Effort:** Medium (2–4 days).
+
+### 3. Memory summarization and roll-up — rank 11
+
+**Problem:** Memory is a flat list of short text sentences (`global` / `folder` scope).
+Over long sessions it becomes noisy; there is no summarization of old facts, no
+structured categories (preference vs fact vs procedure), and no semantic search over
+memory itself (only the document index has optional embeddings).
+
+**Proposed change:** Add a background summarization pass that rolls older facts into
+fewer denser ones, support tagged fact types, and add optional embedding-based search
+over memory using the template's embedding model.
+
+**Impact:** Keeps memory useful over months of conversations rather than weeks.
+
+**Effort:** Medium (3–5 days).
+
+### 4. Sandboxed network allowlist — rank 12
+
+**Problem:** Sandboxed `run_shell` commands have no network and cannot see tools
+installed in `~` (nvm, pyenv, ~/.local/bin). To `pip install`, `npm install`, or call an
+API from a shell command, the user must set `sandbox: off`, losing isolation.
+`sandboxNetwork` is a boolean today.
+
+**Proposed change:** Add `sandboxNetwork: allowlist` mode (for example
+registries.npmjs.org, pypi.org, plus user-defined domains) and a way to expose specific
+binary paths into the sandbox without disabling it entirely.
+
+**Impact:** Lets agents install dependencies and fetch data inside the sandbox while
+keeping most isolation.
+
+**Effort:** Medium (3–5 days).
+
+### 5. Built-in web search — rank 14
+
+**Problem:** `fetch_url` requires a known URL. The connector catalog already offers
+Brave-backed "Web search" and a "Web pages" fetch server, but using either means wiring
+a connector and supplying a key; there is no search tool that works out of the box.
+
+**Proposed change:** Add a first-class `search_web` tool, with the provider set in the
+template and the existing Brave key as the default. Gate it behind the normal approval
+rules.
+
+**Impact:** Removes a common friction point for research tasks.
+
+**Effort:** Medium (3–5 days, depends on search API choice).
+
+### 6. Subagent depth 2 — done
+
+**Status:** shipped. `SubagentSettings.maxDepth` accepts 1–2 (`SUBAGENT_DEFAULTS` sets
+1, `RANGES.maxDepth` is `[1, 2]`), the loop gates spawning on `depth < maxDepth`, and
+the per-request `maxTotalCostUsd` cap covers the whole tree — so raising a template's
+`subagents.maxDepth` to 2 is exactly the "opt-in" that was proposed. What remains is a
+line in the template reference, not engine work. No backlog entry.
+
+### 7. OCR for scanned PDFs — merged into rank 8
+
+**Problem:** The README states scanned PDFs without a text layer are reported as such;
+there is no OCR yet. Image-heavy documents are effectively unreadable.
+
+**Proposed change:** Integrate an OCR fallback (Tesseract or a local vision model via
+the `enclave-os` provider) so `read_file` can extract text from image-only PDFs.
+
+**Impact:** Makes scanned documents usable; important for offices with legacy paper
+archives.
+
+**Effort:** Medium–large (5–8 days, depends on OCR engine).
+
+### 8. Auto-persist artifacts — rank 13
+
+**Problem:** Artifacts are stored under the app data folder and only copied into the
+workspace `artifacts/` folder when the user explicitly runs `/artifacts save <id>`
+(`Artifacts.saveToWorkspace`). They are ephemeral by default.
+
+**Proposed change:** Add a template setting to auto-persist newly created artifacts into
+`workspace/artifacts/` on creation, with an opt-out.
+
+**Impact:** Artifacts become durable workspace files without extra steps.
+
+**Effort:** Small (1–2 days).
+
+### 9. Optional remote git (push / PR) — merged into rank 15
+
+**Problem:** Git integration is local-only ("Nothing is pushed"). There is no remote
+operation, branch push, or PR creation.
+
+**Proposed change:** Add optional remote git (push, pull, create PR) behind an explicit
+approval gate and template policy, off by default. The roadmap's version adds a
+per-chat branch and optional auto-commit; rank 15 carries both.
+
+**Impact:** Lets the agent collaborate via GitHub/GitLab instead of being trapped
+locally.
+
+**Effort:** Medium–large (5–8 days, depends on git host APIs).
+
+### 10. Agent evaluation harness — merged into rank 18
+
+**Problem:** There are TypeScript unit tests for components, but no built-in way to run
+the full agent against a task set and score results. Prompt/template tuning is manual.
+
+**Proposed change:** Add a simple eval runner: task → expected artifacts/behavior →
+pass/fail + cost + turn count tracking. Store results under `evals/` in the workspace,
+with golden tasks per template and model.
+
+**Impact:** Makes regression testing and prompt tuning data-driven rather than
+anecdotal.
+
+**Effort:** Medium (3–5 days).
+
+---
+
+## 10. Open questions
 
 1. Should command hooks be sandboxed by default? Proposal: no (formatting/notification
    tools need the network), with a policy switch to require the sandbox — revisit after
    the first enterprise deployment.
-2. Can plan mode and goal mode be combined ("plan, then pursue the approved plan
+2. Should plan mode and goal mode be combined ("plan, then pursue the approved plan
    autonomously")? Proposal: yes in v0.4; v1 keeps them separate to limit state.
 3. Rewind artifacts: dropping later versions mirrors edit/retry but loses history.
    Proposal: v1 drops them (consistent), with a follow-up "keep as redo" if requested.
@@ -519,10 +704,23 @@ interop win). They are independent and each is under a week.
    editor? Proposal: file in v1, GUI editor only after the schema stabilizes.
 5. Should compaction summaries be user-editable? Proposal: show them, allow "compact
    differently" by editing the summary on retry — defer.
+6. Which template should backlog work target first — the default one or a
+   client-specific one? Proposal: the default template, since client templates extend
+   it; `client-example` only for branding-specific checks.
+7. Which search API should back `search_web`? Proposal: keep the tool provider-agnostic
+   (a `search:` template field), default to the existing Brave connector key, and allow
+   any HTTP endpoint.
+8. For OCR, is Tesseract acceptable, or should it go through a local vision model via
+   Ollama / Enclave OS? Proposal: Tesseract first (offline, no model download), vision
+   model as a fallback when one is installed.
+9. Which git hosts matter most for remote git (GitHub, GitLab, self-hosted)? Proposal:
+   GitHub first (this repo's host), GitLab second, self-hosted via plain `git push`.
 
 ---
 
-## 10. File-by-file change list
+## 11. File-by-file change list
+
+For the four milestones:
 
 | File | Change |
 |---|---|
@@ -545,3 +743,61 @@ interop win). They are independent and each is under a week.
 | `apps/desktop/src/styles.css` | Card/panel/meter styles |
 | `README.md`, `docs/policy.example.yaml` | New sections and policy fields |
 | `packages/core/src/*.test.ts` | Hook, plan, rewind, compaction suites |
+
+For the backlog items, when they are pulled:
+
+| File | Change |
+|---|---|
+| `packages/core/src/tools/builtin.ts` | `about` tool (#4), `search_web` (#14), streaming `run_shell` events (#6) |
+| `packages/core/src/memory.ts` | Summarization/roll-up, tagged fact kinds, optional embedding search (#11) |
+| `packages/core/src/sandbox.ts`, `template.ts`, `policy.ts` | `sandboxNetwork: allowlist`, extra binary paths (#12) |
+| `packages/core/src/artifacts.ts` | Auto-persist into `artifacts/` (#13) |
+| `packages/core/src/git.ts`, `server.ts`, `apps/desktop/src/Changes.tsx` | Remote push and draft PR behind one approval (#15) |
+| `evals/` (new, in the workspace) | Eval task definitions and results (#18) |
+| `packages/core/src/models.ts`, `template.ts`, `apps/desktop/src/Pickers.tsx` | Capability registry fields and badges (#1) |
+
+---
+
+## 12. How to use this plan
+
+- Promote any item to an active ticket by writing a spec under `docs/specs/`.
+- When work starts on an item, move it from this plan into a status file (for example
+  `docs/status.md`).
+- When an item ships, update this plan with a "Done" date and link to the commit/PR.
+- One PR per milestone, each with its tests; keep `npm test -w @enclave/core`,
+  `npm run typecheck` and `npm run build` green.
+- Keep the ranked table honest: a new idea gets a score with the same formula before it
+  gets a wave.
+
+---
+
+## 13. Merge map
+
+Every item from the two source documents, and where it lives now.
+
+| Source | Item | Here |
+|---|---|---|
+| roadmap | Milestones A–D | §3–§6, content unchanged |
+| roadmap | Groundwork | §2 |
+| roadmap | Sequencing and release, risks | §7 |
+| roadmap | Backlog #1–#4 | Ranks 1, 2, 3, 5 |
+| roadmap | Backlog #5–#8 | Ranks 7, 8, 9, 10 |
+| roadmap | Backlog #9 | Rank 15, merged with review #9 (Wave 4 under the merged ranking) |
+| roadmap | Backlog #10–#16 | Ranks 16, 17, 18, 19, 20, 21, 22 |
+| roadmap | Backlog #17–#21 | Ranks 23–27 (hold) |
+| roadmap | Open questions 1–5 | §10 questions 1–5 |
+| roadmap | File-by-file change list | §11 (first table) |
+| improvement plan | Background and standout features | §1 |
+| improvement plan | #1 `about` tool | Rank 4, §9.1 |
+| improvement plan | #2 streaming shell | Rank 6, §9.2 |
+| improvement plan | #3 memory summarization | Rank 11, §9.3 |
+| improvement plan | #4 network allowlist | Rank 12, §9.4 |
+| improvement plan | #5 web search | Rank 14, §9.5 |
+| improvement plan | #6 subagent depth 2 | Done; §9.6 |
+| improvement plan | #7 OCR | Rank 8, merged with roadmap #6; §9.7 |
+| improvement plan | #8 auto-persist artifacts | Rank 13, §9.8 |
+| improvement plan | #9 remote git | Rank 15, merged with roadmap #9; §9.9 |
+| improvement plan | #10 eval harness | Rank 18, merged with roadmap #12; §9.10 |
+| improvement plan | Suggested rollout phases | Replaced by the waves in §8 |
+| improvement plan | Open questions 1–4 | §10 questions 6–9 |
+| improvement plan | How to use this plan | §12 |
