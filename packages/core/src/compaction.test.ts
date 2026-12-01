@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { estimateTokens, safeCut } from "./context.js";
+import { cleanContextSettings, estimateTokens, safeCut } from "./context.js";
 import { Harness } from "./harness.js";
 import { fakeTemplate } from "./test-helpers.js";
 import type { AgentEvent, GenerateRequest, Message, ModelTurn } from "./types.js";
@@ -19,6 +19,21 @@ function history(pairs: number, size = 600): Message[] {
   }
   return out;
 }
+
+test("context: user settings are cleaned and merged over the template", async () => {
+  assert.deepEqual(cleanContextSettings({ compactAt: 0.6, keepTurns: 2.4 }), { compactAt: 0.6, keepTurns: 2 });
+  assert.deepEqual(cleanContextSettings({ compactAt: 3, keepTurns: -1, window: 10 }), undefined);
+  assert.equal(cleanContextSettings(false), false);
+  const h = await Harness.create(fakeTemplate({ context: { window: 5000, keepTurns: 3 } }), {
+    policy: null,
+    dataDir: tmp(),
+    workspace: tmp(),
+    context: { compactAt: 0.6 },
+  });
+  assert.deepEqual(h.contextSettings, { window: 5000, keepTurns: 3, compactAt: 0.6 });
+  const off = await Harness.create(fakeTemplate({ context: { auto: true } }), { policy: null, dataDir: tmp(), workspace: tmp(), context: false });
+  assert.equal(off.contextSettings, false);
+});
 
 test("context: the estimate counts messages, images, tool schemas, and grows with history", () => {
   const one = [{ role: "user" as const, content: [{ type: "text" as const, text: "x".repeat(400) }] }];

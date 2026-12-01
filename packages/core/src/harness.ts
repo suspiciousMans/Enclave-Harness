@@ -84,6 +84,8 @@ export interface HarnessOptions {
   guard?: GuardSettings;
   /** Subagents: whether the assistant may start them, and the limits. */
   subagents?: SubagentSettings;
+  /** Context compaction overrides; false turns automatic compaction off. */
+  context?: ContextSettings | false;
   /** Let the assistant pick up lasting facts from chats by itself (default true). */
   memoryAuto?: boolean;
   /** Smart routing: which models handle easy and hard tasks. */
@@ -174,7 +176,12 @@ export class Harness {
     this.checkpoints = new Checkpoints(path.join(this.dataDir, "checkpoints"));
     // An admin policy that turns hooks off also means a broken user hooks file must not stop the app.
     this.hooks = this.policy?.hooks === false ? [] : resolveHooks(template.hooks ?? [], readUserHooks(this.dataDir), this.policy);
-    this.contextSettings = template.context;
+    this.contextSettings =
+      opts.context === false || template.context === false
+        ? false
+        : opts.context
+          ? deepMerge(template.context ?? {}, opts.context)
+          : template.context;
     this.audit = new AuditLog(path.join(this.dataDir, "audit"), auditExporter(this.policy, this.dataDir));
     this.reloadSkills();
     for (const [id, cfg] of Object.entries(template.providers)) {

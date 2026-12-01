@@ -135,7 +135,7 @@ Long chats keep their full transcript on disk but show the model a smaller proje
 
 - The composer's **context** meter shows how full the window is (amber at 75%, red at 90%); click it to summarize now, or use `/compact` and `POST /api/sessions/:id/compact`.
 - The cut is only ever at a user-message boundary, never between a tool call and its result, and the last 4 turns stay intact. `/rewind` drops any summary that covered removed turns.
-- Tune it per template (`window`, `compactAt`, `keepTurns`, `auto`) or set `context: false` (or `auto: false`) to turn automatic compaction off.
+- Tune it per template (`window`, `compactAt`, `keepTurns`, `auto`) or in **Settings → Context** (auto-summary, threshold, recent turns). Set `context: false` (or `auto: false`) to turn automatic compaction off.
 
 ```yaml
 context:

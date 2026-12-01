@@ -18,6 +18,19 @@ export interface ContextSettings {
 
 export const CONTEXT_DEFAULTS = { compactAt: 0.75, keepTurns: 4 };
 
+/** Drop settings of the wrong shape from a hand-edited config instead of failing on them later. */
+export function cleanContextSettings(raw: unknown): ContextSettings | false | undefined {
+  if (raw === false) return false;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const out: ContextSettings = {};
+  if (typeof r.auto === "boolean") out.auto = r.auto;
+  if (typeof r.compactAt === "number" && Number.isFinite(r.compactAt) && r.compactAt > 0 && r.compactAt < 1) out.compactAt = r.compactAt;
+  if (typeof r.keepTurns === "number" && Number.isFinite(r.keepTurns) && r.keepTurns >= 1) out.keepTurns = Math.min(20, Math.round(r.keepTurns));
+  if (typeof r.window === "number" && Number.isFinite(r.window) && r.window >= 1_000) out.window = Math.round(r.window);
+  return Object.keys(out).length ? out : undefined;
+}
+
 /** A conservative window when the template and the model say nothing. */
 export function defaultWindow(provider: string): number {
   if (provider === "anthropic") return 200_000;

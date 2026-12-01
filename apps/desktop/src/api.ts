@@ -154,6 +154,7 @@ export interface Config {
   updates?: { check?: boolean; repo?: string };
   guard?: { enabled?: boolean; maxNudges?: number };
   subagents?: { enabled?: boolean; maxParallel?: number; maxPerRun?: number; maxDepth?: number; maxTurns?: number; maxMinutes?: number; maxCostUsd?: number; maxTotalCostUsd?: number };
+  context?: { window?: number; compactAt?: number; keepTurns?: number; auto?: boolean } | false;
   defaultTemplate?: string;
   workspace?: string;
   keys?: Record<string, string>;

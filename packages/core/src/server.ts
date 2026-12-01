@@ -93,6 +93,7 @@ export async function startServer(opts: ServerOptions) {
       browser: cfg.browser,
       guard: cfg.guard,
       subagents: cfg.subagents,
+      context: cfg.context,
       memoryAuto: cfg.memoryAuto,
       routing: cfg.routing,
       permissions: gate,
@@ -298,7 +299,7 @@ export async function startServer(opts: ServerOptions) {
         if (!p?.listModels) return;
         try {
           const names = await Promise.race([p.listModels(), new Promise<string[]>((_, no) => setTimeout(() => no(new Error("slow")), 1500))]);
-          const ctx = typeof harness!.template.context === "object" ? harness!.template.context.window : undefined;
+          const ctx = typeof harness!.contextSettings === "object" ? harness!.contextSettings.window : undefined;
           for (const n of names)
             out.push({ id: n, provider: id, label: `${n} (${id})`, local: true, ref: `${id}/${n}`, context: windowFor(id, undefined, ctx), speed: harness!.stats.speed(`${id}/${n}`), priceLabel: "free, on this machine" });
         } catch {
@@ -321,6 +322,7 @@ export async function startServer(opts: ServerOptions) {
   const info = () => {
     const h = harness!;
     const t = h.template;
+    const ctxWindow = typeof h.contextSettings === "object" ? h.contextSettings.window : undefined;
     return {
       version: VERSION,
       template: { id: t.id, name: t.name, description: t.description, brand: { ...t.brand, logo: t.brand.logo ? "/api/logo" : undefined } },
@@ -332,7 +334,7 @@ export async function startServer(opts: ServerOptions) {
               label: "Auto",
               ref: "auto",
               auto: true,
-              context: windowFor(h.tiers.large?.provider ?? h.model().provider, h.tiers.large?.context, typeof t.context === "object" ? t.context.window : undefined),
+              context: windowFor(h.tiers.large?.provider ?? h.model().provider, h.tiers.large?.context, ctxWindow),
               priceLabel: "easy tasks on the small model, hard ones on the large",
             }]
           : []),
@@ -341,7 +343,7 @@ export async function startServer(opts: ServerOptions) {
           return {
             ...m,
             ref,
-            context: windowFor(m.provider, m.context, typeof t.context === "object" ? t.context.window : undefined),
+            context: windowFor(m.provider, m.context, ctxWindow),
             speed: h.stats.speed(ref),
             priceLabel: priceLabel(m),
           };

@@ -352,6 +352,7 @@ async function main() {
     browser: cfg.browser,
     guard: cfg.guard,
     subagents: cfg.subagents,
+    context: cfg.context,
     memoryAuto: cfg.memoryAuto,
     routing: cfg.routing,
   });

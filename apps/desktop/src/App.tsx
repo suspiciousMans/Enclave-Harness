@@ -3564,6 +3564,9 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [subOn, setSubOn] = useState(true);
   const [subParallel, setSubParallel] = useState(3);
   const [subMax, setSubMax] = useState(8);
+  const [ctxAuto, setCtxAuto] = useState(true);
+  const [ctxAt, setCtxAt] = useState(75);
+  const [ctxKeep, setCtxKeep] = useState(4);
   const [notes, setNotes] = useState<string>();
   const [hooks, setHooks] = useState<{ event: string; type?: string; command?: string; url?: string; tools?: string[]; timeoutMs?: number }[]>([]);
   const [hooksFile, setHooksFile] = useState("");
@@ -3588,6 +3591,10 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
       setSubOn(c.subagents?.enabled !== false);
       setSubParallel(c.subagents?.maxParallel ?? 3);
       setSubMax(c.subagents?.maxPerRun ?? 8);
+      const cc = c.context;
+      setCtxAuto(cc !== false && (typeof cc !== "object" || cc.auto !== false));
+      setCtxAt(typeof cc === "object" && typeof cc.compactAt === "number" ? Math.round(cc.compactAt * 100) : 75);
+      setCtxKeep(typeof cc === "object" && typeof cc.keepTurns === "number" ? cc.keepTurns : 4);
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
@@ -3597,7 +3604,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const save = async () => {
     setSaving(true);
     try {
-      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser, animation: anim, thinking: think, updates: { ...cfg?.updates, check: updateCheck }, guard: { ...cfg?.guard, enabled: guardOn }, subagents: { ...cfg?.subagents, enabled: subOn, maxParallel: subParallel, maxPerRun: subMax } });
+      await api.saveConfig({ ...cfg, keys, workspace, instructions, mcp, connectors, voice, sharing, browser, animation: anim, thinking: think, updates: { ...cfg?.updates, check: updateCheck }, guard: { ...cfg?.guard, enabled: guardOn }, subagents: { ...cfg?.subagents, enabled: subOn, maxParallel: subParallel, maxPerRun: subMax }, context: { ...(typeof cfg?.context === "object" ? cfg.context : {}), auto: ctxAuto, compactAt: ctxAt / 100, keepTurns: ctxKeep } });
       if (notes !== undefined && workspace === props.info.workspace) await api.saveNotes(notes);
       await props.onChanged();
       setMsg("Saved");
@@ -3644,6 +3651,24 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
             </button>
           )}
           {hooksFile && <span className="mono small muted"> {hooksFile}</span>}
+        </section>
+
+        <section>
+          <h3>Context</h3>
+          <p className="muted small">Long chats are summarized for the model while the full transcript stays in the chat. The composer meter shows the estimate against the model's window.</p>
+          <label className="check">
+            <input type="checkbox" checked={ctxAuto} onChange={(e) => setCtxAuto(e.target.checked)} /> Summarize long chats automatically
+          </label>
+          <div className="row" style={{ gap: 16, marginTop: 8, opacity: ctxAuto ? 1 : 0.5 }}>
+            <label className="small">
+              Summarize at{" "}
+              <input type="number" min={10} max={95} value={ctxAt} disabled={!ctxAuto} onChange={(e) => setCtxAt(Math.max(10, Math.min(95, Number(e.target.value) || 75)))} style={{ width: 56 }} />%
+            </label>
+            <label className="small">
+              Keep recent turns{" "}
+              <input type="number" min={1} max={20} value={ctxKeep} disabled={!ctxAuto} onChange={(e) => setCtxKeep(Math.max(1, Math.min(20, Number(e.target.value) || 4)))} style={{ width: 56 }} />
+            </label>
+          </div>
         </section>
 
         <section>
