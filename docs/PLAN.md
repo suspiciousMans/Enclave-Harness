@@ -42,7 +42,7 @@ per-chat undo/checkpoints.
 | Concern | Where | Today | Gap for this plan |
 |---|---|---|---|
 | Agent loop | `harness.ts` → `run()` | Provider turn → tool calls → approvals → tool results → repeat. Emits `AgentEvent`s. | No lifecycle extension points, no read-only run mode, no context projection. |
-| Tool execution | `run()` tool block (~line 1180) | Guard → permission level (`levelPolicy`) → `approve()` → run → guard → audit → `tool_result`. `messageIndex` is already passed to tools. | Hooks and plan-mode denial need a slot in this chain. |
+| Tool execution | `run()` tool block | Guard → permission level (`levelPolicy`) → `approve()` → run → guard → audit → `tool_result`. `messageIndex` is already passed to tools. | Hooks and plan-mode denial need a slot in this chain. |
 | Approvals | `PermissionGate` (`permissions.ts`), `pendingApprovals` (`server.ts`) | `readonly/ask/edits/trusted/full`; only moves `ask` tools. | Plan mode must deny regardless of the user's level. |
 | Sessions | `sessions.ts`, `server.ts` `/api/sessions` | Message history, goal, truncate route, artifacts rollback on truncate. | No plan, no rewind, no compaction state. |
 | File undo | `changes.ts` → `Checkpoints` | Keeps the **first** original per file per chat; restore one or all. Used by `/undo`, `POST /sessions/:id/undo`, rail. | Needs per-mutation snapshots keyed by message index. |
@@ -50,9 +50,12 @@ per-chat undo/checkpoints.
 | Events | `types.ts` → `AgentEvent`, `server.ts` SSE | `plan` (goal checklist), `goal`, `approval_required`, `subagent`, `usage`, `done`. | Add `hook`, `plan_ready`, `compaction`, `rewound`. |
 | CLI | `packages/cli/src/index.ts` (`runOnce`, `runGoalOnce`, `renderer`), `tui.ts` | `run`, `goal`, `/undo`, `/changes`, `/artifacts`, `/queue`. | `/plan`, `/rewind`, `/compact`, context meter. |
 | Desktop | `App.tsx` event switch, `Goal.tsx` card, `Pickers.tsx` | Approvals map, live plan rail, goal card, changes/undo, preview. | Plan review card, rewind panel, context meter. |
-| Subagents | `subagents.ts`, `harness.ts` | On by default; `maxDepth` accepts 1–2 (default 1); per-request `maxTotalCostUsd` spans the tree. | None: optional depth 2 already works when a template raises the setting. |
 | Template | `template.ts` → `HarnessTemplate`, `loadTemplate` | YAML merged via `deepMerge`; typed fields are optional. | Add `hooks`, `context`; per-model `context`. |
 | Tests | `*.test.ts` with `node:test`; `test-helpers.ts` → `fakeTemplate` | Fake provider + real temp workspaces. | Same pattern for all four. |
+
+Already shipped, so it needs no milestone and no backlog entry: **optional subagent
+depth 2**. `subagents.maxDepth` accepts 1–2 (default 1), the loop gates spawning on
+`depth < maxDepth`, and the per-request `maxTotalCostUsd` cap spans the tree.
 
 Two facts the plan relies on:
 
@@ -468,7 +471,9 @@ Every remaining idea is listed here once, ranked. Score = value (1–5) × fit w
 Enclave's local-first/templated/audited positioning (1–5) ÷ effort (1–5). Ranked, not
 scheduled: pull in order unless a customer forces a different one. Scores carried over
 from the roadmap are unchanged; scores for the ideas taken from the review are
-proposals on the same scale, to be revised with the first real estimate.
+proposals on the same scale, to be revised with the first real estimate. Effort is a
+coarse size (S, S–M, M, M–L, L), not a commitment; §9 gives the review's day estimates
+for the ideas that came from it, scoped to match the row.
 
 Waves are batches by rank; the four milestones come before Wave 2.
 
@@ -549,7 +554,9 @@ ride along with any of them.
 
 The ten ideas from the v0.2.0 review, each with its place in this plan and anything the
 code has settled since. Merged items keep their proposal here; the backlog row in §8
-carries the ranking.
+carries the ranking (rank, effort, score and wave are the table of record), and the
+entries below keep the review's problem, impact and effort detail, with the effort
+scoped to the same work as the row.
 
 ### 1. `about` tool for the assistant — rank 4
 
@@ -629,11 +636,21 @@ rules.
 
 ### 6. Subagent depth 2 — done
 
-**Status:** shipped. `SubagentSettings.maxDepth` accepts 1–2 (`SUBAGENT_DEFAULTS` sets
-1, `RANGES.maxDepth` is `[1, 2]`), the loop gates spawning on `depth < maxDepth`, and
-the per-request `maxTotalCostUsd` cap covers the whole tree — so raising a template's
-`subagents.maxDepth` to 2 is exactly the "opt-in" that was proposed. What remains is a
-line in the template reference, not engine work. No backlog entry.
+**Problem:** Subagents could not spawn subagents (`maxDepth: 1`), so divide-and-conquer
+tasks such as research → analyze → write could not nest.
+
+**Proposed change:** Allow `maxDepth: 2` as an opt-in template setting, with the
+top-level cost and turn budget enforced across the whole tree so nested agents cannot
+spiral.
+
+**Impact:** Unlocks complex multi-stage delegation without removing the safety ceiling
+by default.
+
+**Effort:** shipped. `SubagentSettings.maxDepth` already accepts 1–2
+(`SUBAGENT_DEFAULTS` sets 1, `RANGES.maxDepth` is `[1, 2]`), the loop gates spawning on
+`depth < maxDepth`, and the per-request `maxTotalCostUsd` cap covers the tree — raising
+a template's `subagents.maxDepth` to 2 is exactly the opt-in that was proposed. What
+remains is a line in the template reference, not engine work. No backlog entry.
 
 ### 7. OCR for scanned PDFs — merged into rank 8
 
@@ -646,7 +663,9 @@ the `enclave-os` provider) so `read_file` can extract text from image-only PDFs.
 **Impact:** Makes scanned documents usable; important for offices with legacy paper
 archives.
 
-**Effort:** Medium–large (5–8 days, depends on OCR engine).
+**Effort:** Small–medium (2–4 days) for the Tesseract path the backlog ranks; a local
+vision-model fallback for hard scans is a later add-on (3–4 more days) and is not part
+of the score.
 
 ### 8. Auto-persist artifacts — rank 13
 
@@ -673,7 +692,10 @@ per-chat branch and optional auto-commit; rank 15 carries both.
 **Impact:** Lets the agent collaborate via GitHub/GitLab instead of being trapped
 locally.
 
-**Effort:** Medium–large (5–8 days, depends on git host APIs).
+**Effort:** Medium (3–5 days) for v1: per-chat branch, optional auto-commit, push the
+current branch and open a draft PR through the host CLI behind one approval. Broader
+host-API coverage and remote pull are later add-ons (the review's 5–8 days assumed
+them).
 
 ### 10. Agent evaluation harness — merged into rank 18
 
@@ -693,6 +715,10 @@ anecdotal.
 
 ## 10. Open questions
 
+Questions 1–5 come from the old roadmap and 6–9 from the old improvement plan. The
+proposals for 6–9 are new in this merge — neither source answered them — so they need
+the owner's sign-off before they become decisions.
+
 1. Should command hooks be sandboxed by default? Proposal: no (formatting/notification
    tools need the network), with a policy switch to require the sandbox — revisit after
    the first enterprise deployment.
@@ -705,16 +731,17 @@ anecdotal.
 5. Should compaction summaries be user-editable? Proposal: show them, allow "compact
    differently" by editing the summary on retry — defer.
 6. Which template should backlog work target first — the default one or a
-   client-specific one? Proposal: the default template, since client templates extend
+   client-specific one? Proposal (new here): the default template, since client templates extend
    it; `client-example` only for branding-specific checks.
-7. Which search API should back `search_web`? Proposal: keep the tool provider-agnostic
+7. Which search API should back `search_web`? Proposal (new here): keep the tool provider-agnostic
    (a `search:` template field), default to the existing Brave connector key, and allow
    any HTTP endpoint.
 8. For OCR, is Tesseract acceptable, or should it go through a local vision model via
-   Ollama / Enclave OS? Proposal: Tesseract first (offline, no model download), vision
+   Ollama / Enclave OS? Proposal (new here): Tesseract first (offline, no model download), vision
    model as a fallback when one is installed.
-9. Which git hosts matter most for remote git (GitHub, GitLab, self-hosted)? Proposal:
-   GitHub first (this repo's host), GitLab second, self-hosted via plain `git push`.
+9. Which git hosts matter most for remote git (GitHub, GitLab, self-hosted)? Proposal
+   (new here): GitHub first (this repo's host), GitLab second, self-hosted via plain
+   `git push`.
 
 ---
 
@@ -773,18 +800,19 @@ For the backlog items, when they are pulled:
 
 ## 13. Merge map
 
-Every item from the two source documents, and where it lives now.
+Every item from the two source documents, and where it lives now. Lists map in order,
+so a range such as `#10–#16` covers the seven ranks listed beside it.
 
 | Source | Item | Here |
 |---|---|---|
 | roadmap | Milestones A–D | §3–§6, content unchanged |
 | roadmap | Groundwork | §2 |
 | roadmap | Sequencing and release, risks | §7 |
-| roadmap | Backlog #1–#4 | Ranks 1, 2, 3, 5 |
-| roadmap | Backlog #5–#8 | Ranks 7, 8, 9, 10 |
+| roadmap | Backlog #1–#4 (in order) | Ranks 1, 2, 3, 5 |
+| roadmap | Backlog #5–#8 (in order) | Ranks 7, 8, 9, 10 |
 | roadmap | Backlog #9 | Rank 15, merged with review #9 (Wave 4 under the merged ranking) |
-| roadmap | Backlog #10–#16 | Ranks 16, 17, 18, 19, 20, 21, 22 |
-| roadmap | Backlog #17–#21 | Ranks 23–27 (hold) |
+| roadmap | Backlog #10–#16 (in order) | Ranks 16, 17, 18, 19, 20, 21, 22 |
+| roadmap | Backlog #17–#21 (in order) | Ranks 23, 24, 25, 26, 27 (hold) |
 | roadmap | Open questions 1–5 | §10 questions 1–5 |
 | roadmap | File-by-file change list | §11 (first table) |
 | improvement plan | Background and standout features | §1 |
@@ -798,6 +826,7 @@ Every item from the two source documents, and where it lives now.
 | improvement plan | #8 auto-persist artifacts | Rank 13, §9.8 |
 | improvement plan | #9 remote git | Rank 15, merged with roadmap #9; §9.9 |
 | improvement plan | #10 eval harness | Rank 18, merged with roadmap #12; §9.10 |
+| improvement plan | Tier 1 (#1–#3) and Tier 2 (#4–#10) | Tier 1 → ranks 4, 6, 11; Tier 2 → ranks 12, 14, 8, 13, 15, 18, plus shipped #6 |
 | improvement plan | Suggested rollout phases | Replaced by the waves in §8 |
 | improvement plan | Open questions 1–4 | §10 questions 6–9 |
 | improvement plan | How to use this plan | §12 |
