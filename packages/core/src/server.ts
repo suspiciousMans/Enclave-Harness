@@ -296,6 +296,14 @@ export async function startServer(opts: ServerOptions) {
     return out;
   };
 
+  /** The default model, unless it belongs to a local runtime that is running without it: then the first model that is installed. */
+  const installedOrDefault = (ref: string) => {
+    const runtime = ref.split("/")[0];
+    if (!["ollama", "lmstudio", "llamacpp"].includes(runtime)) return ref;
+    const mine = localCache.models.filter((m) => m.provider === runtime);
+    return mine.length && !mine.some((m) => m.ref === ref) ? mine[0].ref : ref;
+  };
+
   const info = () => {
     const h = harness!;
     const t = h.template;
@@ -309,7 +317,7 @@ export async function startServer(opts: ServerOptions) {
           return { ...m, ref, speed: h.stats.speed(ref), priceLabel: priceLabel(m) };
         }),
       ],
-      defaultModel: h.routingOn ? "auto" : `${h.model().provider}/${h.model().id}`,
+      defaultModel: h.routingOn ? "auto" : installedOrDefault(`${h.model().provider}/${h.model().id}`),
       routing: routingView(),
       tools: [...h.tools.values()].map((x) => ({ name: x.spec.name, description: x.spec.description, policy: x.policy })),
       skills: h.skills.map((s) => ({ name: s.name, description: s.description, source: s.source, enabled: s.enabled })),
@@ -412,9 +420,10 @@ export async function startServer(opts: ServerOptions) {
       }
       if (a === "info" && req.method === "GET") {
         // Models installed in a local runtime (Ollama, LM Studio, llama.cpp) join the list, so the app can pick them.
+        const all = await localModels();
         const i = info();
         const listed = new Set(i.models.map((m) => (m as { ref?: string }).ref));
-        const found = (await localModels()).filter((m) => !listed.has(m.ref));
+        const found = all.filter((m) => !listed.has(m.ref));
         return send(res, 200, found.length ? { ...i, models: [...i.models, ...found] } : i);
       }
       if (a === "logo" && req.method === "GET") {
