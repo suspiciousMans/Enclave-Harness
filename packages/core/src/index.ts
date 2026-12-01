@@ -17,6 +17,7 @@ export { McpManager, mcpToolName, serveToolsOverStdio, testMcpServer, type McpTo
 export * from "./policy.js";
 export * from "./sandbox.js";
 export * from "./changes.js";
+export * from "./rewind.js";
 export * from "./preview.js";
 export * from "./artifacts.js";
 export * from "./scheduler.js";
@@ -40,3 +41,6 @@ export * from "./git.js";
 export * from "./aside.js";
 export * from "./permissions.js";
 export * from "./queue.js";
+export * from "./hooks.js";
+export * from "./plans.js";
+export * from "./context.js";

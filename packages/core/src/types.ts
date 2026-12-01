@@ -95,6 +95,21 @@ export type AgentEvent =
   /** Goal mode: the goal changed (plan, round, status). */
   | { type: "goal"; goal: import("./goals.js").Goal }
   | { type: "plan"; steps: { step: string; status: "pending" | "in_progress" | "done" }[] }
+  /** Plan mode: a plan was submitted and is waiting for review. */
+  | { type: "plan_ready"; plan: import("./plans.js").PlanDraft }
+  /** A lifecycle hook started or finished. */
+  | {
+      type: "hook";
+      event: import("./hooks.js").HookEvent;
+      phase: "start" | "end";
+      ok?: boolean;
+      decision?: import("./hooks.js").HookDecision;
+      reason?: string;
+      ms?: number;
+      tool?: string;
+    }
+  /** Older turns were folded into a summary for the model; the transcript is unchanged. */
+  | { type: "compaction"; from: number; to: number; tokensBefore: number; tokensAfter: number; summary?: string }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
   | { type: "done"; stopReason: StopReason }
   | { type: "error"; error: string };

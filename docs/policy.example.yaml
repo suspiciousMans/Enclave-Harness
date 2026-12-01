@@ -23,6 +23,10 @@ skills:
   create: false                # nobody (user or assistant) can create, edit or delete skills
   userSkills: false            # only the template's skills load
 
+hooks: { allow: [session_start, pre_tool, post_tool, post_edit, stop, pre_compact] }
+                                # lifecycle hooks this machine may run; `hooks: false` turns all off
+hooksSandbox: true              # run command hooks inside the shell sandbox
+
 workspaceRoots: ["~/Documents/Acme"]   # workspace must be inside one of these
 
 sandbox: required              # run shell commands only inside the OS sandbox

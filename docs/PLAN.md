@@ -1,6 +1,6 @@
 # Plan: agent control and the improvement backlog
 
-Status: proposed · Baseline: release v0.2.120 (engine 0.2.120, repo version 0.2.0)
+Status: milestones A–D implemented on main · Baseline: release v0.2.120 (engine 0.2.120, repo version 0.2.0)
 
 This is the single plan for Enclave Harness. It merges the two planning documents that
 used to sit side by side — `docs/ROADMAP.md`, which planned four control features and
@@ -47,7 +47,7 @@ per-chat undo/checkpoints.
 | Sessions | `sessions.ts`, `server.ts` `/api/sessions` | Message history, goal, truncate route, artifacts rollback on truncate. | No plan, no rewind, no compaction state. |
 | File undo | `changes.ts` → `Checkpoints` | Keeps the **first** original per file per chat; restore one or all. Used by `/undo`, `POST /sessions/:id/undo`, rail. | Needs per-mutation snapshots keyed by message index. |
 | Artifacts | `artifacts.ts` | Every version stores `msg` (message index); `rollback(keep)` drops later versions; `saveToWorkspace` copies one into `artifacts/` on request. | Reuse for rewind; plan can render as an artifact later; saving is manual today. |
-| Events | `types.ts` → `AgentEvent`, `server.ts` SSE | `plan` (goal checklist), `goal`, `approval_required`, `subagent`, `usage`, `done`. | Add `hook`, `plan_ready`, `compaction`, `rewound`. |
+| Events | `types.ts` → `AgentEvent`, `server.ts` SSE | `plan` (goal checklist), `goal`, `approval_required`, `subagent`, `usage`, `done`. | Add `hook`, `plan_ready`, `compaction`. |
 | CLI | `packages/cli/src/index.ts` (`runOnce`, `runGoalOnce`, `renderer`), `tui.ts` | `run`, `goal`, `/undo`, `/changes`, `/artifacts`, `/queue`. | `/plan`, `/rewind`, `/compact`, context meter. |
 | Desktop | `App.tsx` event switch, `Goal.tsx` card, `Pickers.tsx` | Approvals map, live plan rail, goal card, changes/undo, preview. | Plan review card, rewind panel, context meter. |
 | Template | `template.ts` → `HarnessTemplate`, `loadTemplate` | YAML merged via `deepMerge`; typed fields are optional. | Add `hooks`, `context`; per-model `context`. |
@@ -74,8 +74,7 @@ Small, additive changes that all four milestones share.
    - `{ type: "hook"; event: HookEvent; phase: "start" | "end"; ok: boolean; decision?: "allow" | "deny" | "ask"; reason?: string; ms?: number }`
    - `{ type: "plan_ready"; plan: PlanDraft }`
    - `{ type: "compaction"; from: number; to: number; tokensBefore: number; tokensAfter: number }`
-   - `{ type: "rewound"; keep: number; files: string[]; artifacts: number }`
-   Mirror them in `apps/desktop/src/api.ts`.
+    Mirror them in `apps/desktop/src/api.ts`.
 2. **Template schema** (`template.ts`): optional `hooks?: HookConfig[]`, `context?: { window?: number; compactAt?: number; keepTurns?: number }`,
    and `ModelConfig.context?: number`. All optional, so existing templates load unchanged.
 3. **Session schema** (`sessions.ts`): optional `plan?: PlanDraft`, `lastCompaction?: { cut: number; summary: string; at: string }`.
@@ -193,7 +192,7 @@ build. Today `update_plan` is a live checklist, not a gate.
 New `packages/core/src/plans.ts`:
 
 ```ts
-type PlanStatus = "drafting" | "review" | "approved" | "discarded";
+type PlanStatus = "drafting" | "review" | "approved";
 interface PlanDraft {
   goal: string;            // the user's request
   markdown: string;        // Context / Approach / Files / Risks / Verification
@@ -327,12 +326,12 @@ interface Manifest { workspace: string; files: Record<string, Snapshot[]> }
 3. Drop snapshots with `msg >= keep` from the manifest.
 4. `artifacts.rollback(session, keep)` (already implemented) drops later versions and
    empty artifacts.
-5. Truncate `session.messages` to `keep`, save, emit `rewound`.
+5. Truncate `session.messages` to `keep`, save, and return the restored file list and warnings.
 6. Audit a `rewind` entry (files restored, count), since it is a state-changing action.
 
 Keep the existing `truncate` route for edit/retry (messages + artifacts only); rewind
 is the stronger operation and should be offered explicitly, with files opt-in default
-on in the GUI and opt-in via `--files` in the CLI.
+on by default in every client, with `--no-files` / `--no-artifacts` in the CLI.
 
 ### UI
 
@@ -341,7 +340,7 @@ on in the GUI and opt-in via `--files` in the CLI.
   **Restore here** action; checkboxes for "files" and "artifacts"; a confirmation
   naming what will change. After rewind, the composer is prefilled with that turn's
   text so it can be edited and resent.
-- **CLI:** `/rewind` lists numbered turns with changed files; `/rewind <n> [--files]`
+- **CLI:** `/rewind` lists numbered turns with changed files; `/rewind <n> --yes`
   confirms and restores; `/undo` stays as the "everything this chat" shortcut.
 
 ### Interaction with plan mode

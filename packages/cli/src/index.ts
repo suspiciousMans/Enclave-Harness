@@ -10,6 +10,7 @@ import {
   isDocument,
   Harness,
   SessionStore,
+  rewindSession,
   appDataDir,
   listTemplates,
   loadTemplate,
@@ -59,12 +60,14 @@ import {
   VERSION as ENGINE_VERSION,
   NoticeCenter,
   isThinkingLevel,
+  newPlan,
+  type PlanDraft,
 } from "@enclave/core";
 
 
 // ---------- tiny arg parser ----------
 const argv = process.argv.slice(2);
-const BOOLEAN_FLAGS = new Set(["sealed", "clear", "yes", "help", "version", "remote", "json", "plain", "speak"]);
+const BOOLEAN_FLAGS = new Set(["sealed", "clear", "yes", "help", "version", "remote", "json", "plain", "speak", "plan", "approve"]);
 const flags: Record<string, string | boolean> = {};
 const positional: string[] = [];
 for (let i = 0; i < argv.length; i++) {
@@ -139,9 +142,10 @@ const HELP = `${bold("enclave")} ${dim(VERSION)}  agent harness for local models
 
 ${ui.label("usage")}
   enclave [chat]                      Interactive chat (default)
-  enclave run "<prompt>"              Run one task and exit (/skill-name works here too)
-  enclave goal "<outcome>"            Goal mode: plan, work step by step on its own, check itself, stop to ask · --rounds <n>
+  enclave run "<prompt>"              Run one task and exit (/skill-name works here too) · --plan [--approve]
               [--attach a.pdf,b.docx]  Attach files to the task
+  enclave goal "<outcome>"            Goal mode: plan, work step by step on its own, check itself, stop to ask · --rounds <n>
+  enclave hooks                       Lifecycle hooks in force, and recent failures
   enclave permissions [level]         Show or set how much it may do without asking: readonly, ask, edits, trusted
   enclave permissions password [off]  Set, change or remove the password that unlocks full access
   enclave workspace [folder]          Show or set the folder the assistant works in
@@ -193,6 +197,8 @@ ${ui.label("options")}
       --permission <level>   Permission level for this run: readonly, ask, edits, trusted, full (full asks for the password)
       --resume <id>          Continue a saved chat
       --plain                Line-by-line chat instead of the full-screen UI
+      --plan                 Research read-only and produce a plan (run mode)
+      --approve              With --plan: approve it and implement (run mode)
       --speak                Read each reply aloud
       --agent <name>         Talk to (or run as) a custom agent
       --think <level>        How hard the model thinks: off, low, medium, high, max
@@ -352,6 +358,7 @@ async function main() {
   for (const [name, err] of Object.entries(harness.mcpErrors)) console.error(red(`MCP ${name} failed: ${err}`));
 
   try {
+    if (cmd === "hooks") return hooksCommand(harness);
     if (cmd === "models") {
       if (flags.remote) {
         for (const [id, p] of harness.providers) {
@@ -393,7 +400,8 @@ async function main() {
     if (cmd === "run") {
       const prompt = positional.slice(1).join(" ") || (await readStdin());
       if (!prompt) throw new Error('usage: enclave run "<prompt>"');
-      await runOnce(harness, prompt);
+      if (flags.plan) await runPlanOnce(harness, prompt, !!flags.approve);
+      else await runOnce(harness, prompt);
       return;
     }
     if (cmd === "goal") {
@@ -710,6 +718,21 @@ function renderer() {
       case "plan":
         process.stdout.write(`\n${ui.planBlock(e.steps)}\n`);
         break;
+      case "plan_ready":
+        stopSpin();
+        if (lineBuf) flushText(true);
+        printPlan(e.plan);
+        process.stdout.write(mute("\nReview the plan in the app, or run with --plan --approve to build it.\n"));
+        break;
+      case "hook":
+        if (e.phase === "end")
+          process.stdout.write(mute(`↳ hook ${e.event}${e.tool ? ` ${e.tool}` : ""} ${e.ms ?? ""}ms ${e.ok ? (e.decision === "deny" ? "denied" : "ok") : "failed"}${e.reason ? ` · ${e.reason.slice(0, 100)}` : ""}\n`));
+        break;
+      case "compaction":
+        stopSpin();
+        if (lineBuf) flushText(true);
+        process.stdout.write(mute(`↳ context: summarized ${e.from} earlier messages (${ui.fmtTokens(e.tokensBefore)} → ${ui.fmtTokens(e.tokensAfter)} tokens)\n`));
+        break;
       case "goal":
         stopSpin();
         if (lineBuf) flushText(true);
@@ -757,6 +780,70 @@ function thinkFlag() {
   const t = str("think") ?? readConfig().thinking;
   if (t !== undefined && !isThinkingLevel(t)) throw new Error("--think is off, low, medium, high or max");
   return t;
+}
+
+/** `enclave hooks`: the resolved hooks, where the user file lives, and recent failures. */
+function hooksCommand(harness: Harness) {
+  console.log(ui.rule(bold("Lifecycle hooks")));
+  if (harness.policy?.hooks === false) return console.log(mute(" Your organisation's policy turns every hook off."));
+  if (!harness.hooks.length) return console.log(mute(` None configured. Add them to a template's harness.yaml or to ${path.join(harness.dataDir, "hooks.yaml")}.`));
+  for (const h of harness.hooks)
+    console.log(` ${ui.ink("■")} ${ui.pad(bold(h.event), 16)} ${ui.pad(h.type ?? "command", 9)} ${h.tools?.length ? mute(`tools: ${h.tools.join(", ")}`) : mute("all tools")}\n   ${mute(h.command ?? h.url ?? "(prompt model)")}${h.timeoutMs ? mute(` · ${h.timeoutMs}ms`) : ""}`);
+  console.log(mute(`\nuser hooks: ${path.join(harness.dataDir, "hooks.yaml")}`));
+  const failures = harness.audit.read({ limit: 300 }).filter((e) => e.tool.startsWith("hook:") && !e.ok).slice(0, 10);
+  if (failures.length) {
+    console.log(`\n${ui.label("recent failures")}`);
+    for (const f of failures) console.log(` ${red("err")} ${mute(f.ts.replace("T", " ").slice(0, 19))} ${ui.pad(f.tool, 22)} ${mute(short(f.summary, 70))}`);
+  }
+}
+
+/** Print a plan and its steps after the read-only planning run. */
+function printPlan(plan: PlanDraft) {
+  console.log(`\n${ui.rule(bold("Plan"))}\n${plan.markdown.split("\n").map((l) => ui.mdLine(l)).join("\n")}`);
+  if (plan.steps.length) console.log(`\n${plan.steps.map((s, i) => ` ${i + 1}. ${s.step}`).join("\n")}`);
+}
+
+/** `enclave run --plan`: research read-only, print the plan, and with --approve implement it. */
+async function runPlanOnce(harness: Harness, prompt: string, approve: boolean) {
+  const plan = newPlan(prompt);
+  const messages: Message[] = [harness.userMessage(prompt)];
+  const rl = flags.yes ? undefined : readline.createInterface({ input: process.stdin, output: process.stdout });
+  const run = async () =>
+    harness.run(messages, {
+      project: projectFlag(harness),
+      model: str("model") ?? (harness.routingOn ? "auto" : undefined),
+      agent: agentFlag(harness),
+      thinking: thinkFlag(),
+      plan,
+      emit: speakReplies(harness, renderer()),
+      approve: async (call) => {
+        if (flags.yes) return true;
+        if (!process.stdin.isTTY) return false;
+        return confirm(rl!, call.name, call.input);
+      },
+    });
+  try {
+    console.log(`${ui.label("plan")}\n ${bold(prompt)}\n${mute(" Researching read-only; nothing will be changed until you approve.")}`);
+    await run();
+    if (plan.status !== "review") {
+      console.error(red("The assistant did not submit a plan."));
+      process.exitCode = 1;
+      return;
+    }
+    printPlan(plan);
+    if (!approve) {
+      console.log(mute("\nApprove and implement it with the same command plus --approve."));
+      return;
+    }
+    plan.status = "approved";
+    plan.approvedAt = new Date().toISOString();
+    plan.approvedMsg = messages.length;
+    messages.push(harness.userMessage("Implement the approved plan."));
+    console.log(`\n${ui.label("approved")} ${mute("implementing the plan")}`);
+    await run();
+  } finally {
+    rl?.close();
+  }
 }
 
 async function runOnce(harness: Harness, prompt: string) {
@@ -943,6 +1030,9 @@ const COMMANDS: [string, string][] = [
   ["/help", "this list"],
   ["/project [name|off]", "move this chat into a project, or out of one · lists projects"],
   ["/goal <outcome>", "goal mode: plans and works on its own, checks itself · /goal (status) · /goal clear"],
+  ["/plan <request>", "research read-only and produce a plan · /plan (show) · /plan approve · /plan discard"],
+  ["/rewind [n]", "list earlier turns · /rewind <n> --yes restores the chat, artifacts and files · --no-files · --no-artifacts"],
+  ["/compact", "summarize earlier turns for the model without dropping them from the chat"],
   ["/skills", "list skills · /skill <name> to read one"],
   ["/<skill> [details]", "run a skill"],
   ["/model <ref>", "switch model · /models to list"],
@@ -1037,6 +1127,8 @@ async function chat(harness: Harness) {
     }
     if (!line) continue;
     let goalText: string | undefined;
+    let planText: string | undefined;
+    let planApproved = false;
     const gm = line.match(/^\/goal(?:\s+([\s\S]*))?$/i);
     if (gm) {
       const arg = (gm[1] ?? "").trim();
@@ -1052,7 +1144,37 @@ async function chat(harness: Harness) {
       }
       goalText = arg;
     }
-    if (!goalText && line.startsWith("/") && !harness.userMessage(line).content.some((p) => p.type === "text" && p.hidden)) {
+    const pm = line.match(/^\/plan(?:\s+([\s\S]*))?$/i);
+    if (pm) {
+      const arg = (pm[1] ?? "").trim();
+      if (!arg) {
+        if (!session.plan) console.log(mute(" No plan. Try: /plan migrate the notes folder, don't touch anything"));
+        else printPlan(session.plan);
+        continue;
+      }
+      if (arg === "discard") {
+        delete session.plan;
+        store.save(session);
+        console.log(mute(" Plan discarded."));
+        continue;
+      }
+      if (arg === "approve") {
+        if (!session.plan || session.plan.status !== "review") {
+          console.log(red(" There is no plan waiting for review."));
+          continue;
+        }
+        session.plan.status = "approved";
+        session.plan.approvedAt = new Date().toISOString();
+        session.plan.approvedMsg = session.messages.length;
+        store.save(session);
+        planText = "Implement the approved plan.";
+        planApproved = true;
+      } else if (session.plan?.status === "review") {
+        console.log(red(" A plan is already waiting for review. Run /plan approve or /plan discard first."));
+        continue;
+      } else planText = arg;
+    }
+    if (!goalText && !planText && line.startsWith("/") && !harness.userMessage(line).content.some((p) => p.type === "text" && p.hidden)) {
       const [cmd, ...rest] = line.slice(1).split(/\s+/);
       if (cmd === "exit" || cmd === "quit") break;
       if (cmd === "help") {
@@ -1099,6 +1221,46 @@ async function chat(harness: Harness) {
         const entries = harness.audit.read({ session: session.id, limit: 20 }).reverse();
         if (!entries.length) console.log(mute(" No tool calls in this chat yet."));
         for (const e of entries) console.log(` ${e.ok ? ui.ink("ok ") : red("err")} ${ui.pad(bold(e.tool), 16)} ${mute(e.decision)}  ${mute(short(JSON.stringify(e.input), 60))}`);
+      } else if (cmd === "compact") {
+        try {
+          const r = await harness.compact(session.messages, { sessionId: session.id });
+          session.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
+          store.save(session);
+          console.log(`${ui.label("compacted")} ${r.cut} earlier messages · ${ui.fmtTokens(r.tokensBefore)} → ${ui.fmtTokens(r.tokensAfter)} tokens\n${mute(r.summary)}`);
+        } catch (e) {
+          console.log(red((e as Error).message));
+        }
+      } else if (cmd === "rewind") {
+        const turns = session.messages
+          .map((m, i) => ({ m, i }))
+          .filter(({ m }) => m.role === "user" && m.content.some((p) => p.type === "text" && !p.hidden))
+          .map(({ m, i }) => ({ keep: i, title: m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join(" ").trim().slice(0, 80) }));
+        const target = rest.find((r) => !r.startsWith("--"));
+        if (!target) {
+          console.log(ui.rule(bold("Rewind")));
+          if (!turns.length) console.log(mute(" Nothing to rewind yet."));
+          for (let i = 0; i < turns.length; i++) console.log(` ${i + 1}. ${turns[i].title}`);
+          if (turns.length) console.log(mute("\n /rewind <n> --yes restores the chat, artifacts and files; add --no-files or --no-artifacts to leave those."));
+        } else {
+          const n = Number(target);
+          if (!Number.isInteger(n) || n < 1 || n > turns.length) console.log(red(" Pick a turn from /rewind."));
+          else if (!rest.includes("--yes")) {
+            console.log(mute(` That restores the chat, artifacts and files to turn ${n}. Add --yes to confirm.`));
+          } else {
+            const turn = turns[n - 1];
+            const withFiles = !rest.includes("--no-files");
+            const withArtifacts = !rest.includes("--no-artifacts");
+            try {
+              const r = rewindSession(session, turn.keep, harness, { files: withFiles, artifacts: withArtifacts });
+              store.save(session);
+              console.log(`${ui.ink("■")} rewound to turn ${n}: ${mute(turn.title)}\n${mute(` ${r.files.length} file${r.files.length === 1 ? "" : "s"} restored${r.warnings.length ? ` · ${r.warnings.join("; ")}` : ""}`)}`);
+              if (!withFiles) console.log(mute(" Files were left as they are."));
+              if (!withArtifacts) console.log(mute(" Artifacts were left as they are."));
+            } catch (e) {
+              console.log(red((e as Error).message));
+            }
+          }
+        }
       } else if (cmd === "new") {
         session = store.create(harness.template.id, modelRef);
         console.clear();
@@ -1107,12 +1269,16 @@ async function chat(harness: Harness) {
       continue;
     }
 
-    if (!session.messages.length) session.title = titleFrom(goalText ?? line);
+    if (!session.messages.length) session.title = titleFrom(goalText ?? planText ?? line);
     // A goal that stopped to ask (or ran out of rounds, or was stopped) carries on with the person's reply.
-    const resume = !goalText && !!session.goal && ["blocked", "limit", "stopped"].includes(session.goal.status);
+    const resume = !goalText && !planText && !!session.goal && ["blocked", "limit", "stopped"].includes(session.goal.status);
     if (goalText) session.goal = newGoal(goalText);
     else if (resume) session.goal!.maxRounds = session.goal!.round + 12;
-    const msg = goalText ? harness.goalMessage(session.goal!) : harness.userMessage(line);
+    if (planText && !planApproved) {
+      session.plan = newPlan(planText);
+      session.plan.createdMsg = session.messages.length;
+    }
+    const msg = goalText ? harness.goalMessage(session.goal!) : harness.userMessage(planText ?? line);
     const skill = msg.content.find((p) => p.type === "text" && p.skill);
     if (skill && skill.type === "text") console.log(`${ui.label("skill")} ${bold(skill.skill!)}`);
     session.messages.push(msg);
@@ -1128,9 +1294,14 @@ async function chat(harness: Harness) {
         agent: session.agent,
         signal: ac.signal,
         sessionId: session.id,
+        plan: session.plan,
+        compaction: session.lastCompaction ? { cut: session.lastCompaction.cut, summary: session.lastCompaction.summary, tokensAfter: session.lastCompaction.tokensAfter } : undefined,
         emit: speakReplies(harness, (e) => {
           render(e);
-          if (e.type === "message" || e.type === "goal") store.save(session!);
+          if (e.type === "compaction") {
+            session!.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+            store.save(session!);
+          } else if (e.type === "message" || e.type === "goal" || e.type === "plan") store.save(session!);
         }),
         approve: (call: { name: string; input: Record<string, unknown> }) => confirm(rl, call.name, call.input),
       };
@@ -1144,6 +1315,10 @@ async function chat(harness: Harness) {
       // The run ended without the goal closing (an error): keep it resumable.
       session.goal.status = ac?.signal.aborted ? "stopped" : "blocked";
       if (!ac?.signal.aborted) session.goal.blocker ??= "It stopped unexpectedly. Reply to let it carry on.";
+    }
+    if (session.plan && session.plan.status === "review") {
+      printPlan(session.plan);
+      console.log(mute("\n /plan approve to build it · /plan discard to drop it."));
     }
     // Pick up lasting facts for later chats once the reply is complete.
     if (ac && !ac.signal.aborted && !session.agent) await harness.learn(session.messages, { model: modelRef }).then((f) => f.length && console.log(mute(` remembered: ${f.join(" · ")}`)));

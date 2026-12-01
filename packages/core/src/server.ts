@@ -13,7 +13,10 @@ import { confine } from "./tools/builtin.js";
 import { listFolders, listTree } from "./folders.js";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
-import { newGoal } from "./goals.js";
+import { newGoal, type GoalStep } from "./goals.js";
+import { newPlan, type PlanDraft } from "./plans.js";
+import { isTurnBoundary, windowFor } from "./context.js";
+import { rewindSession } from "./rewind.js";
 import { copySkill, createSkill, deleteSkill, starterSkillsDir } from "./skills.js";
 import { listTemplates, loadTemplate, type McpServerConfig } from "./template.js";
 import { GitError, gitBranch, gitCommit, gitDiff, gitDiscard, gitInit, gitState, gitSwitch, gitUndoCommit } from "./git.js";
@@ -285,7 +288,7 @@ export async function startServer(opts: ServerOptions) {
   };
 
   /** What the local runtimes have installed, asked at most every 30 s and never waiting long. */
-  let localCache: { at: number; models: { id: string; provider: string; label: string; local: true; ref: string; speed: unknown; priceLabel: string }[] } = { at: 0, models: [] };
+  let localCache: { at: number; models: { id: string; provider: string; label: string; local: true; ref: string; context?: number; speed: unknown; priceLabel: string }[] } = { at: 0, models: [] };
   const localModels = async () => {
     if (Date.now() - localCache.at < 30_000) return localCache.models;
     const out: typeof localCache.models = [];
@@ -295,7 +298,9 @@ export async function startServer(opts: ServerOptions) {
         if (!p?.listModels) return;
         try {
           const names = await Promise.race([p.listModels(), new Promise<string[]>((_, no) => setTimeout(() => no(new Error("slow")), 1500))]);
-          for (const n of names) out.push({ id: n, provider: id, label: `${n} (${id})`, local: true, ref: `${id}/${n}`, speed: harness!.stats.speed(`${id}/${n}`), priceLabel: "free, on this machine" });
+          const ctx = typeof harness!.template.context === "object" ? harness!.template.context.window : undefined;
+          for (const n of names)
+            out.push({ id: n, provider: id, label: `${n} (${id})`, local: true, ref: `${id}/${n}`, context: windowFor(id, undefined, ctx), speed: harness!.stats.speed(`${id}/${n}`), priceLabel: "free, on this machine" });
         } catch {
           /* runtime not running: nothing to add */
         }
@@ -320,10 +325,26 @@ export async function startServer(opts: ServerOptions) {
       version: VERSION,
       template: { id: t.id, name: t.name, description: t.description, brand: { ...t.brand, logo: t.brand.logo ? "/api/logo" : undefined } },
       models: [
-        ...(h.routingOn ? [{ id: "auto", provider: "auto", label: "Auto", ref: "auto", auto: true, priceLabel: "easy tasks on the small model, hard ones on the large" }] : []),
+        ...(h.routingOn
+          ? [{
+              id: "auto",
+              provider: "auto",
+              label: "Auto",
+              ref: "auto",
+              auto: true,
+              context: windowFor(h.tiers.large?.provider ?? h.model().provider, h.tiers.large?.context, typeof t.context === "object" ? t.context.window : undefined),
+              priceLabel: "easy tasks on the small model, hard ones on the large",
+            }]
+          : []),
         ...t.models.map((m) => {
           const ref = `${m.provider}/${m.id}`;
-          return { ...m, ref, speed: h.stats.speed(ref), priceLabel: priceLabel(m) };
+          return {
+            ...m,
+            ref,
+            context: windowFor(m.provider, m.context, typeof t.context === "object" ? t.context.window : undefined),
+            speed: h.stats.speed(ref),
+            priceLabel: priceLabel(m),
+          };
         }),
       ],
       defaultModel: h.routingOn ? "auto" : installedOrDefault(`${h.model().provider}/${h.model().id}`),
@@ -1053,6 +1074,26 @@ export async function startServer(opts: ServerOptions) {
         return send(res, 200, { ok: true });
       }
 
+      if (a === "hooks" && b === "open" && req.method === "POST") {
+        const file = path.join(base, "hooks.yaml");
+        if (!fs.existsSync(file)) fs.writeFileSync(file, "# Lifecycle hooks for this machine. See README.md.\n[]\n");
+        const [cmd, args] = process.platform === "darwin" ? ["open", [file]] : process.platform === "win32" ? ["explorer.exe", [file]] : ["xdg-open", [file]];
+        spawn(cmd, args, { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+        return send(res, 200, { ok: true });
+      }
+      if (a === "hooks" && req.method === "GET") {
+        return send(res, 200, {
+          hooks: harness!.hooks,
+          file: path.join(base, "hooks.yaml"),
+          policy: policySummary(policy)?.hooks,
+          sandbox: !!policy?.hooksSandbox,
+          failures: harness!.audit
+            .read({ limit: 300 })
+            .filter((e) => e.tool.startsWith("hook:") && !e.ok)
+            .slice(0, 20),
+        });
+      }
+
       if (a === "sessions") {
         if (!b && req.method === "GET") {
           const pr = url.searchParams.get("project");
@@ -1073,6 +1114,112 @@ export async function startServer(opts: ServerOptions) {
         if (!s) return send(res, 404, { error: "session not found" });
         if (!c && req.method === "GET") return send(res, 200, s);
         if (!c && req.method === "DELETE") return store.delete(s.id), send(res, 200, { ok: true });
+        if (c === "plan" && !d) {
+          if (req.method === "GET") return send(res, 200, s.plan ?? null);
+          if (req.method === "PATCH") {
+            if (running.has(s.id)) return send(res, 409, { error: "already running" });
+            if (!s.plan || s.plan.status !== "review") return send(res, 400, { error: "There is no plan waiting for review." });
+            const { markdown, steps } = await body(req);
+            if (typeof markdown === "string" && markdown.trim()) s.plan.markdown = markdown.trim();
+            if (Array.isArray(steps)) {
+              const cleaned: GoalStep[] = steps
+                .map((x): GoalStep | undefined => {
+                  if (typeof x === "string") return x.trim() ? { step: x.trim(), status: "pending" } : undefined;
+                  if (!x || typeof x !== "object") return undefined;
+                  const o = x as { step?: unknown; status?: unknown };
+                  const step = String(o.step ?? "").trim();
+                  if (!step) return undefined;
+                  return { step, status: o.status === "done" || o.status === "in_progress" ? o.status : "pending" };
+                })
+                .filter((x): x is GoalStep => !!x);
+              if (!cleaned.length) return send(res, 400, { error: "Give at least one step." });
+              s.plan.steps = cleaned;
+            }
+            if (s.plan.artifactId) {
+              try {
+                harness!.artifacts.update(s.id, s.plan.artifactId, { content: s.plan.markdown, title: "Plan", msg: s.messages.length });
+              } catch {
+                /* the artifact may have been removed */
+              }
+            }
+            store.save(s);
+            return send(res, 200, s);
+          }
+          if (req.method === "DELETE") {
+            if (running.has(s.id)) return send(res, 409, { error: "Stop the run first." });
+            delete s.plan;
+            store.save(s);
+            return send(res, 200, { ok: true });
+          }
+          if (req.method === "POST") {
+            const { text, model, thinking, files } = await body(req);
+            if (running.has(s.id)) return send(res, 409, { error: "already running" });
+            if (typeof text !== "string" || !text.trim()) return send(res, 400, { error: "Say what you want planned." });
+            if (s.plan?.status === "review")
+              return send(res, 409, { error: "A plan is already waiting for review. Approve, edit or discard it first." });
+            if (model) s.model = model;
+            if (isThinkingLevel(thinking)) s.thinking = thinking;
+            if (!s.messages.length) s.title = titleFrom(text);
+            s.plan = newPlan(text);
+            s.plan.createdMsg = s.messages.length;
+            s.messages.push(harness!.userMessage(text, Array.isArray(files) ? files.map(String) : []));
+            store.save(s);
+            res.socket?.setNoDelay(true);
+            res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+            const emit = (e: AgentEvent | { type: "session"; session: unknown }) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+            emit({ type: "session", session: { id: s.id, title: s.title } });
+            const ac = new AbortController();
+            running.set(s.id, ac);
+            req.on("close", () => {
+              if (!res.writableEnded) ac.abort();
+            });
+            try {
+              await harness!.run(s.messages, {
+                model: s.model,
+                thinking: s.thinking,
+                agent: s.agent && harness!.agents.get(s.agent) ? s.agent : undefined,
+                signal: ac.signal,
+                sessionId: s.id,
+                project: s.project,
+                plan: s.plan,
+                compaction: s.lastCompaction ? { cut: s.lastCompaction.cut, summary: s.lastCompaction.summary, tokensAfter: s.lastCompaction.tokensAfter } : undefined,
+                emit: (e: AgentEvent) => {
+                  emit(e);
+                  if (e.type === "compaction") {
+                    s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+                    store.save(s);
+                  } else if (e.type === "message" || e.type === "plan_ready" || e.type === "plan") store.save(s);
+                },
+                approve: (call: { id: string }) =>
+                  new Promise<boolean>((resolve) => {
+                    if (ac.signal.aborted) return resolve(false);
+                    const done = (ok: boolean) => {
+                      pendingApprovals.delete(call.id);
+                      resolve(ok);
+                    };
+                    pendingApprovals.set(call.id, done);
+                    ac.signal.addEventListener("abort", () => done(false), { once: true });
+                  }),
+              });
+            } catch (e) {
+              emit({ type: "error", error: ac.signal.aborted ? "Stopped" : (e as Error).message });
+            } finally {
+              running.delete(s.id);
+              store.save(s);
+              res.end();
+            }
+            return;
+          }
+        }
+        if (c === "plan" && d === "approve" && req.method === "POST") {
+          if (running.has(s.id)) return send(res, 409, { error: "Stop the run first." });
+          if (!s.plan || s.plan.status !== "review") return send(res, 400, { error: "There is no plan waiting for review." });
+          s.plan.status = "approved";
+          s.plan.approvedAt = new Date().toISOString();
+          s.plan.approvedMsg = s.messages.length;
+          store.save(s);
+          return send(res, 200, s);
+        }
         if (c === "artifacts") {
           if (!d && req.method === "GET") return send(res, 200, harness!.artifacts.list(s.id));
           const art = d ? harness!.artifacts.get(s.id, d) : undefined;
@@ -1127,9 +1274,63 @@ export async function startServer(opts: ServerOptions) {
           const n = Number(keep);
           if (!Number.isInteger(n) || n < 0 || n > s.messages.length) return send(res, 400, { error: "bad keep" });
           s.messages = s.messages.slice(0, n);
-          store.save(s);
+          harness!.checkpoints.dropAfter(s.id, n);
           harness!.artifacts.rollback(s.id, n);
+          if (s.lastCompaction && n <= s.lastCompaction.cut) delete s.lastCompaction;
+          if (s.plan?.status === "approved" && s.plan.approvedMsg !== undefined && n <= s.plan.approvedMsg) {
+            s.plan.status = "review";
+            delete s.plan.approvedAt;
+            delete s.plan.approvedMsg;
+          }
+          store.save(s);
           return send(res, 200, s);
+        }
+        if (c === "rewind" && req.method === "POST") {
+          if (running.has(s.id)) return send(res, 409, { error: "Stop the run before rewinding." });
+          const { keep, files = true, artifacts = true } = await body(req);
+          const n = Number(keep);
+          if (!Number.isInteger(n) || n < 0 || n > s.messages.length) return send(res, 400, { error: "bad keep" });
+          if (!isTurnBoundary(s.messages, n)) return send(res, 400, { error: "that is not the start of a turn" });
+          let restored: string[] = [];
+          let warnings: string[] = [];
+          let droppedArtifacts = 0;
+          try {
+            ({ files: restored, warnings, artifacts: droppedArtifacts } = rewindSession(s, n, harness!, { files: files !== false, artifacts: artifacts !== false }));
+          } catch (e) {
+            return send(res, 409, { error: (e as Error).message });
+          }
+          store.save(s);
+          return send(res, 200, { session: s, files: restored, warnings, artifacts: droppedArtifacts });
+        }
+        if (c === "compact" && req.method === "POST") {
+          if (running.has(s.id)) return send(res, 409, { error: "Stop the run before compacting." });
+          const { keepTurns } = await body(req);
+          try {
+            const r = await harness!.compact(s.messages, { sessionId: s.id, keepTurns: Number(keepTurns) || undefined });
+            s.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
+            store.save(s);
+            return send(res, 200, { compaction: r, session: s });
+          } catch (e) {
+            return send(res, 400, { error: (e as Error).message });
+          }
+        }
+        if (c === "timeline" && req.method === "GET") {
+          const snapshots = harness!.checkpoints.timeline(s.id);
+          const turns: { keep: number; title: string; files: string[] }[] = [];
+          s.messages.forEach((m, i) => {
+            if (m.role !== "user" || !m.content.some((p) => p.type === "text" && !p.hidden)) return;
+            const text = m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join(" ").trim();
+            turns.push({ keep: i, title: text.slice(0, 90) || "(message)", files: [] });
+          });
+          for (const [rel, list] of Object.entries(snapshots))
+            for (const snap of list) {
+              for (let t = turns.length - 1; t >= 0; t--) {
+                if (turns[t].keep > snap.msg) continue;
+                if (!turns[t].files.includes(rel)) turns[t].files.push(rel);
+                break;
+              }
+            }
+          return send(res, 200, { turns, snapshots });
         }
         if (c === "btw" && req.method === "POST") {
           // A side question: answered from the chat so far, even mid-run, and kept out of the chat and the run.
@@ -1191,9 +1392,14 @@ export async function startServer(opts: ServerOptions) {
               signal: ac.signal,
               sessionId: s.id,
               project: s.project,
+              plan: s.plan,
+              compaction: s.lastCompaction ? { cut: s.lastCompaction.cut, summary: s.lastCompaction.summary, tokensAfter: s.lastCompaction.tokensAfter } : undefined,
               emit: (e: AgentEvent) => {
                 emit(e);
-                if (e.type === "message" || e.type === "goal") store.save(s);
+                if (e.type === "compaction") {
+                  s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+                  store.save(s);
+                } else if (e.type === "message" || e.type === "goal" || e.type === "plan_ready" || e.type === "plan") store.save(s);
               },
               approve: (call: { id: string }) =>
                 new Promise<boolean>((resolve) => {

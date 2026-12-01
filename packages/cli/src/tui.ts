@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { emitKeypressEvents } from "node:readline";
-import { goalNow, goalProgress, isThinkingLevel, newGoal, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, PromptQueue, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore, writeConfig } from "@enclave/core";
+import { goalNow, goalProgress, isThinkingLevel, newGoal, newPlan, rewindSession, type Notice, type ThinkingLevel, readConfig, speak, speechEngine, stopSpeaking, sandboxKind, sessionMarkdown, titleFrom, PromptQueue, type ProposedChange, type AgentEvent, type Harness, type Message, type Session, type SessionStore, writeConfig } from "@enclave/core";
 import { goalLines, goalStatusLine } from "./goal-cli.js";
 import { projectLines } from "./project-cli.js";
 import * as ui from "./ui.js";
@@ -127,6 +127,9 @@ const COMMANDS: [string, string][] = [
   ["/models", "list models"],
   ["/tools", "tools and approval policy"],
   ["/goal", "goal mode: /goal <outcome> · /goal (status) · /goal clear"],
+  ["/plan", "plan mode: /plan <request> · /plan · /plan approve · /plan discard"],
+  ["/rewind", "earlier turns · /rewind <n> --yes puts the chat, artifacts and files back"],
+  ["/compact", "summarize earlier turns for the model; the chat is unchanged"],
   ["/git", "changes · diff [file] · commit [msg] · review · branch <n> · undo"],
   ["/usage", "tokens and cost by model · days"],
   ["/permissions", "how much it may do without asking · <level> · password [off]"],
@@ -864,6 +867,99 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         );
         return true;
       }
+      case "plan": {
+        const arg = rest.join(" ").trim();
+        if (!arg || arg === "status") {
+          const p = session.plan;
+          notice(
+            "Plan",
+            p
+              ? [...p.markdown.split("\n"), "", ...p.steps.map((s, i) => `${i + 1}. [${s.status}] ${s.step}`), "", ui.mute(`status: ${p.status}${p.status === "review" ? " · /plan approve to build it · /plan discard to drop it" : ""}`)]
+              : [ui.mute("No plan. Try: /plan migrate the notes folder, don't touch anything")],
+          );
+          return true;
+        }
+        if (arg === "discard") {
+          delete session.plan;
+          store.save(session);
+          notice("Plan", [ui.mute("Discarded.")]);
+          return true;
+        }
+        if (arg === "approve") {
+          if (!session.plan || session.plan.status !== "review") {
+            notice("Plan", [ui.red("There is no plan waiting for review.")]);
+            return true;
+          }
+          session.plan.status = "approved";
+          session.plan.approvedAt = new Date().toISOString();
+          session.plan.approvedMsg = session.messages.length;
+          store.save(session);
+          notice("Plan", [ui.mute("Approved. Implementing it now.")]);
+          void send("Implement the approved plan.");
+          return true;
+        }
+        if (session.plan?.status === "review") {
+          notice("Plan", [ui.red("A plan is already waiting for review. /plan approve or /plan discard first.")]);
+          return true;
+        }
+        session.plan = newPlan(arg);
+        session.plan.createdMsg = session.messages.length;
+        store.save(session);
+        notice("Plan", [ui.mute("Researching read-only. Nothing will change until you approve.")]);
+        void send(arg);
+        return true;
+      }
+      case "rewind": {
+        const turns = session.messages
+          .map((m, i) => ({ m, i }))
+          .filter(({ m }) => m.role === "user" && m.content.some((p) => p.type === "text" && !p.hidden))
+          .map(({ m, i }) => ({ keep: i, title: m.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join(" ").trim().slice(0, 80) }));
+        const n = Number(rest.find((r) => !r.startsWith("--")));
+        if (!n) {
+          notice("Rewind", turns.length ? [...turns.map((t, i) => `${ui.mute(String(i + 1))} ${t.title}`), ui.mute("/rewind <n> --yes puts the chat, artifacts and files back to that turn")] : [ui.mute("Nothing to rewind yet.")]);
+          return true;
+        }
+        const turn = turns[n - 1];
+        if (!turn) {
+          notice("Rewind", [ui.red("Pick a turn from /rewind.")]);
+          return true;
+        }
+        if (!rest.includes("--yes")) {
+          notice("Rewind", [ui.mute(`This restores the chat, artifacts and files to turn ${n}. Run /rewind ${n} --yes to confirm.`)]);
+          return true;
+        }
+        try {
+          const r = rewindSession(session, turn.keep, harness);
+          store.save(session);
+          blocks.length = 0;
+          for (const m of session.messages) blocksFromMessage(m);
+          notice("Rewind", [
+            `${ui.ink("■")} Back to turn ${n}: ${ui.mute(turn.title)}`,
+            ui.mute(`${r.files.length} file${r.files.length === 1 ? "" : "s"} restored${r.warnings.length ? ` · ${r.warnings.join("; ")}` : ""}. The composer holds that turn's request if you want to edit it.`),
+          ]);
+          input = turn.title;
+          cursor = input.length;
+          scroll = 0;
+        } catch (e) {
+          notice("Rewind", [ui.red((e as Error).message)]);
+        }
+        return true;
+      }
+      case "compact": {
+        void harness
+          .compact(session.messages, { sessionId: session.id })
+          .then((r) => {
+            session.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
+            store.save(session);
+            notice("Context", [ui.mute(`${r.cut} earlier messages summarized · ${ui.fmtTokens(r.tokensBefore)} → ${ui.fmtTokens(r.tokensAfter)} tokens`), "", ...r.summary.split("\n")]);
+            draw();
+          })
+          .catch((e) => {
+            notice("Context", [ui.red((e as Error).message)]);
+            draw();
+          });
+        return true;
+      }
       case "changes": {
         const cs = harness.checkpoints.list(session.id).filter((c) => c.status !== "unchanged");
         const mark = (st: string) => (st === "added" ? ui.blue("A") : st === "deleted" ? ui.red("D") : ui.amber("M"));
@@ -1063,6 +1159,20 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         case "plan":
           plan = e.steps;
           break;
+        case "plan_ready":
+          plan = e.plan.steps;
+          store.save(session);
+          notice("Plan ready", [...e.plan.markdown.split("\n"), "", ...e.plan.steps.map((s, i) => `${i + 1}. ${s.step}`), "", ui.mute("/plan approve to build it · /plan discard to drop it")]);
+          break;
+        case "hook":
+          if (e.phase === "end" && (!e.ok || e.decision === "deny"))
+            notice("Hook", [ui.red(`${e.event}${e.tool ? ` ${e.tool}` : ""}${e.reason ? `: ${e.reason}` : " failed"}`)]);
+          break;
+        case "compaction":
+          session.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+          store.save(session);
+          notice("Context", [ui.mute(`${e.from} earlier messages summarized for the model · ${ui.fmtTokens(e.tokensBefore)} → ${ui.fmtTokens(e.tokensAfter)} tokens`)].concat(e.summary ? ["", ...e.summary.split("\n")] : []));
+          break;
         case "goal":
           break;
         case "notice":
@@ -1099,6 +1209,8 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         agent: session.agent && harness.agents.get(session.agent) ? session.agent : undefined,
         signal: running.signal,
         sessionId: session.id,
+        plan: session.plan,
+        compaction: session.lastCompaction ? { cut: session.lastCompaction.cut, summary: session.lastCompaction.summary, tokensAfter: session.lastCompaction.tokensAfter } : undefined,
         emit: onEvent,
         approve: (call: { id: string; name: string; input: Record<string, unknown> }) => {
           if (alwaysAllow.has(call.name)) return Promise.resolve(true);

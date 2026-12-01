@@ -1,5 +1,7 @@
 import fs from "node:fs";
+import { cleanHooks, type HookConfig } from "./hooks.js";
 import { cleanSubagentSettings } from "./subagents.js";
+import type { ContextSettings } from "./context.js";
 import path from "node:path";
 import YAML from "yaml";
 export { loadSkills, type Skill } from "./skills.js";
@@ -35,6 +37,8 @@ export interface ModelConfig {
   thinking?: boolean;
   /** Dollars per million tokens, for the cost shown in the model picker. */
   price?: { input: number; output: number };
+  /** Context window in tokens, when the template knows it. Defaults by provider. */
+  context?: number;
 }
 
 export interface McpServerConfig {
@@ -99,6 +103,10 @@ export interface HarnessTemplate {
   browser?: import("./browser.js").BrowserSettings;
   /** Voice input and read-aloud settings, e.g. a Whisper server on the client's network. */
   voice?: import("./voice.js").VoiceSettings;
+  /** Lifecycle hooks: deterministic commands at fixed points in a run. */
+  hooks?: HookConfig[];
+  /** Context compaction: window override, threshold and turns to keep. */
+  context?: ContextSettings | false;
   /** Absolute folder the template was loaded from (set by the loader). */
   dir: string;
 }
@@ -164,6 +172,8 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
     stallSeconds: raw.stallSeconds,
     subagents: raw.subagents ? cleanSubagentSettings(raw.subagents) : undefined,
     embeddings: raw.embeddings,
+    hooks: raw.hooks === undefined ? undefined : cleanHooks(raw.hooks, "template hooks"),
+    context: cleanContext(raw.context),
     sandbox: raw.sandbox,
     sandboxNetwork: raw.sandboxNetwork,
     connectors: raw.connectors,
@@ -174,6 +184,20 @@ export function loadTemplate(ref: string, searchPaths: string[] = []): HarnessTe
   };
   if (t.system.endsWith(".md") && fs.existsSync(t.system)) t.system = fs.readFileSync(t.system, "utf8");
   return t;
+}
+
+function cleanContext(raw: unknown): ContextSettings | false | undefined {
+  if (raw === false) return false;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined);
+  const out: ContextSettings = {
+    ...(num(r.window) !== undefined ? { window: Math.floor(num(r.window)!) } : {}),
+    ...(num(r.compactAt) !== undefined ? { compactAt: Math.min(0.95, Math.max(0.5, num(r.compactAt)!)) } : {}),
+    ...(num(r.keepTurns) !== undefined ? { keepTurns: Math.min(50, Math.max(1, Math.floor(num(r.keepTurns)!))) } : {}),
+    ...(typeof r.auto === "boolean" ? { auto: r.auto } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
 }
 
 export function listTemplates(searchPaths: string[]): { id: string; name: string; description?: string; dir: string }[] {

@@ -1,6 +1,7 @@
 import { ASIDE_SYSTEM, asideMessages } from "./aside.js";
 import { PermissionGate, levelPolicy } from "./permissions.js";
 import { Guard, type GuardNote, type GuardSettings } from "./guard.js";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { AnthropicProvider } from "./providers/anthropic.js";
@@ -9,7 +10,7 @@ import { AuditLog, redact, type AuditDecision } from "./audit.js";
 import { MemoryBook, MemoryStore, projectNotes, type MemoryLike } from "./memory.js";
 import { appDataDir } from "./paths.js";
 import { collectSkills, createSkill, loadSkills, matchSkillCommand, readSkillResource, skillInstructions, type Skill } from "./skills.js";
-import { BUILTIN_TOOLS, type Tool } from "./tools/builtin.js";
+import { BUILTIN_TOOLS, confine, type Tool } from "./tools/builtin.js";
 import { McpManager } from "./tools/mcp.js";
 import { SearchIndex, excerpt } from "./search-index.js";
 import { ProjectStore, projectTool } from "./projects.js";
@@ -23,6 +24,18 @@ import { UsageLog } from "./usage.js";
 import { AgentStore, agentToolPolicies, stricterPolicy, type AgentDef } from "./agents.js";
 import type { Notice } from "./notices.js";
 import { Checkpoints, proposedChange, type ProposedChange } from "./changes.js";
+import { HookRunner, readUserHooks, resolveHooks, type HookConfig, type HookEvent, type HookOutcome, type HookPayload } from "./hooks.js";
+import { approvedPlanPrompt, newPlan, planDenial, planPrompt, submitPlanTool, type ParsedPlan, type PlanDraft } from "./plans.js";
+import {
+  CONTEXT_DEFAULTS,
+  SUMMARY_SYSTEM,
+  estimateTokens,
+  project as projectMessages,
+  safeCut,
+  summaryPrompt,
+  windowFor,
+  type ContextSettings,
+} from "./context.js";
 import { sandboxKind, stricterMode, type SandboxSettings } from "./sandbox.js";
 import { applyPolicy, auditExporter, connectorAllowed, loadPolicy, modelAllowed, toolPolicy, workspaceAllowed, type LoadedPolicy } from "./policy.js";
 import { BUILTIN_CONNECTORS, connectorConfigured, connectorTools, type BuiltinConnector, type ConnectorSettings } from "./connectors/index.js";
@@ -105,8 +118,14 @@ export class Harness {
   routing: RoutingSettings = {};
   readonly usage: UsageLog;
   readonly audit: AuditLog;
-  /** Originals of files the assistant changed, per chat, for undo. */
+  /** Originals of files the assistant changed, per chat, for undo and rewind. */
   readonly checkpoints: Checkpoints;
+  /** Lifecycle hooks in force: the template's, then the user's, narrowed by the admin policy. */
+  readonly hooks: HookConfig[];
+  /** Context compaction settings from the template. */
+  readonly contextSettings?: ContextSettings | false;
+  /** Summaries already computed, by session and cut point. */
+  private summaryCache = new Map<string, string>();
   /** Projects: shared instructions and files for groups of chats. */
   readonly projects: ProjectStore;
   /** Artifacts per chat, with every version. */
@@ -153,6 +172,9 @@ export class Harness {
     this.stats = new ModelStats(path.join(this.dataDir, "model-stats.json"));
     this.projects = new ProjectStore(path.join(this.dataDir, "projects"));
     this.checkpoints = new Checkpoints(path.join(this.dataDir, "checkpoints"));
+    // An admin policy that turns hooks off also means a broken user hooks file must not stop the app.
+    this.hooks = this.policy?.hooks === false ? [] : resolveHooks(template.hooks ?? [], readUserHooks(this.dataDir), this.policy);
+    this.contextSettings = template.context;
     this.audit = new AuditLog(path.join(this.dataDir, "audit"), auditExporter(this.policy, this.dataDir));
     this.reloadSkills();
     for (const [id, cfg] of Object.entries(template.providers)) {
@@ -885,6 +907,124 @@ export class Harness {
     };
   }
 
+  /** Run the configured hooks for one event, emit their trace lines and audit each run. */
+  private async fireHooks(
+    event: HookEvent,
+    payload: Omit<HookPayload, "event" | "workspace" | "model" | "at">,
+    opts: { emit?: (e: AgentEvent) => void; sessionId?: string; model?: string; signal?: AbortSignal } = {},
+  ): Promise<HookOutcome[]> {
+    const matching = this.hooks.some(
+      (h) => h.event === event && (!h.tools?.length || (!!payload.tool && h.tools.includes(payload.tool))) && (event !== "post_edit" || !!payload.path),
+    );
+    if (!matching) return [];
+    opts.emit?.({ type: "hook", event, phase: "start", ...(payload.tool ? { tool: payload.tool } : {}) });
+    const runner = new HookRunner(this.hooks, {
+      workspace: this.workspace,
+      sessionId: opts.sessionId,
+      model: opts.model ?? this.template.defaultModel,
+      dataDir: this.dataDir,
+      policy: this.policy,
+      sandbox: this.policy?.hooksSandbox ? this.sandbox : undefined,
+      signal: opts.signal,
+      complete: (system, prompt, signal) => this.complete(system, prompt, { maxTokens: 300, signal }),
+    });
+    const outcomes = await runner.run(event, payload);
+    for (const o of outcomes) {
+      this.audit.append({
+        ts: new Date().toISOString(),
+        session: opts.sessionId,
+        template: this.template.id,
+        model: opts.model ?? this.template.defaultModel,
+        tool: `hook:${event}`,
+        input: redact({ hook: o.type, tool: payload.tool, event }),
+        decision: "auto",
+        ok: o.ok,
+        ms: o.ms,
+        summary: (o.reason ?? o.error ?? o.output ?? o.decision).slice(0, 300),
+      });
+      opts.emit?.({
+        type: "hook",
+        event,
+        phase: "end",
+        ok: o.ok,
+        decision: o.decision,
+        ...(o.reason ? { reason: o.reason } : o.error ? { reason: o.error } : {}),
+        ms: o.ms,
+        ...(payload.tool ? { tool: payload.tool } : {}),
+      });
+    }
+    return outcomes;
+  }
+
+  /** Summarize the turns before `cut`; a failure falls back to a short note instead of blocking the run. */
+  private async summarize(messages: Message[], cut: number, signal?: AbortSignal): Promise<string> {
+    const fallback = `Earlier in this chat, ${cut} messages were omitted to fit the model's context window. Continue from the recent turns below; if an earlier detail matters, ask the person.`;
+    try {
+      const summary = (await this.complete(SUMMARY_SYSTEM, summaryPrompt(messages, cut), { quality: true, maxTokens: 900, signal })).trim();
+      return summary ? summary.slice(0, 6000) : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  /** A cache key that includes what is being summarized: after a rewind or edit, the same cut has different content. */
+  private summaryKey(messages: Message[], cut: number, sessionId?: string): string {
+    const hash = crypto.createHash("sha1").update(JSON.stringify(messages.slice(0, cut))).digest("hex");
+    return `${sessionId ?? "scratch"}:${cut}:${hash}`;
+  }
+
+  /** Compact before a provider call when the estimate passes the threshold. Never fatal. */
+  private async maybeCompact(
+    messages: Message[],
+    mc: ModelConfig,
+    specs: import("./types.js").ToolSpec[],
+    system: string,
+    current: { cut: number; summary: string } | undefined,
+    opts: RunOptions,
+  ): Promise<{ cut: number; summary: string } | undefined> {
+    try {
+      if (this.contextSettings === false) return current;
+      const settings = this.contextSettings ?? {};
+      if (settings.auto === false) return current;
+      const window = windowFor(mc.provider, mc.context, settings.window);
+      const threshold = settings.compactAt ?? CONTEXT_DEFAULTS.compactAt;
+      const keepTurns = settings.keepTurns ?? CONTEXT_DEFAULTS.keepTurns;
+      const projected = current ? projectMessages(messages, current.cut, current.summary) : messages;
+      const before = estimateTokens(projected, system, specs);
+      if (before <= window * threshold) return current;
+      const cut = safeCut(messages, keepTurns);
+      if (cut < 2 || cut <= (current?.cut ?? 0)) return current;
+      await this.fireHooks("pre_compact", { summary: `summarize ${cut} earlier messages` }, { emit: opts.emit, sessionId: opts.sessionId, model: `${mc.provider}/${mc.id}` });
+      const key = this.summaryKey(messages, cut, opts.sessionId);
+      const summary = this.summaryCache.get(key) ?? (await this.summarize(messages, cut, opts.signal));
+      this.summaryCache.set(key, summary);
+      if (this.summaryCache.size > 50) this.summaryCache.delete(this.summaryCache.keys().next().value!);
+      const after = estimateTokens(projectMessages(messages, cut, summary), system, specs);
+      opts.emit({ type: "compaction", from: cut, to: messages.length, tokensBefore: before, tokensAfter: after, summary });
+      return { cut, summary };
+    } catch {
+      return current;
+    }
+  }
+
+  /** Compact a chat on request. The transcript is unchanged; only the model's view of it is projected. */
+  async compact(
+    messages: Message[],
+    opts: { sessionId?: string; keepTurns?: number; signal?: AbortSignal; emit?: (e: AgentEvent) => void } = {},
+  ): Promise<{ cut: number; summary: string; tokensBefore: number; tokensAfter: number }> {
+    const keepTurns = opts.keepTurns ?? (typeof this.contextSettings === "object" ? this.contextSettings.keepTurns : undefined) ?? CONTEXT_DEFAULTS.keepTurns;
+    const cut = safeCut(messages, Math.max(1, keepTurns));
+    if (!cut) throw new Error("This chat needs more turns before it can be compacted.");
+    const mc = this.model();
+    const before = estimateTokens(messages);
+    await this.fireHooks("pre_compact", { summary: `manual compaction of ${cut} messages` }, { emit: opts.emit, sessionId: opts.sessionId, model: `${mc.provider}/${mc.id}` });
+    const key = this.summaryKey(messages, cut, opts.sessionId);
+    const summary = this.summaryCache.get(key) ?? (await this.summarize(messages, cut, opts.signal));
+    this.summaryCache.set(key, summary);
+    if (this.summaryCache.size > 50) this.summaryCache.delete(this.summaryCache.keys().next().value!);
+    return { cut, summary, tokensBefore: before, tokensAfter: estimateTokens(projectMessages(messages, cut, summary)) };
+  }
+
   /**
    * Run the agent loop from the given history until the model stops calling tools.
    * Appends new messages to `messages` in place and streams events to `emit`.
@@ -966,6 +1106,31 @@ export class Harness {
       for (const t of goalTools(opts.goal, () => opts.emit({ type: "goal", goal: structuredClone(opts.goal!) }))) tools.set(t.spec.name, { ...t, policy: "allow" });
       if (!tools.has("update_plan") && this.tools.has("update_plan")) tools.set("update_plan", { ...this.tools.get("update_plan")!, policy: "allow" });
     }
+    // Plan mode: read-only until approved, with one extra tool that submits the plan for review.
+    const planActive = !!opts.plan && opts.plan.status !== "approved";
+    let submittedPlan: ParsedPlan | undefined;
+    if (opts.plan && planActive) {
+      tools.set("submit_plan", {
+        ...submitPlanTool((p) => {
+          const plan = opts.plan!;
+          plan.markdown = p.markdown;
+          plan.steps = p.steps;
+          plan.status = "review";
+          if (opts.sessionId) {
+            const existing = plan.artifactId ? this.artifacts.get(opts.sessionId, plan.artifactId) : undefined;
+            const a = existing
+              ? this.artifacts.update(opts.sessionId, existing.id, { content: p.markdown, title: "Plan", msg: messages.length - 1 })
+              : this.artifacts.create(opts.sessionId, { title: "Plan", type: "markdown", content: p.markdown, id: "plan", msg: messages.length - 1 });
+            plan.artifactId = a.id;
+            opts.emit({ type: "artifact", artifact: summary(a) });
+          }
+          submittedPlan = p;
+          opts.emit({ type: "plan_ready", plan: structuredClone(plan) });
+          return "Plan submitted and shown to the person for review. This run ends now; do not call more tools.";
+        }),
+        policy: "allow",
+      });
+    }
     const specs = [...tools.values()].filter((t) => t.policy !== "deny").map((t) => t.spec);
     const guard = new Guard(this.workspace, specs, this.guardSettings);
     let nudges = 0;
@@ -983,7 +1148,18 @@ export class Harness {
     const system =
       this.systemPrompt(project, { agent, memory, callable, hasSkills: tools.has("load_skill"), subagents: tools.has("spawn_subagent") }) +
       (opts.subagent ? `\n\n<subagent label=${JSON.stringify(opts.subagent.label)}>\nYou are a subagent: another assistant started you for one task and cannot talk to the person for you. You cannot see their conversation, and the person will not read your messages, only the report you finish with.\n${opts.subagent.brief}\nDo not ask questions; if something is missing or unclear, make the best assumption and say so in the report. Finish with the report itself: the answer or result first, then the evidence, kept short.\n</subagent>` : "") +
-      (opts.goal ? goalPrompt(opts.goal) : "");
+      (opts.goal ? goalPrompt(opts.goal) : "") +
+      (opts.plan ? (opts.plan.status === "approved" ? approvedPlanPrompt(opts.plan) : planPrompt(opts.plan.goal)) : "");
+
+    let stopped = false;
+    const finish = async (reason: StopReason): Promise<StopReason> => {
+      if (!stopped) {
+        stopped = true;
+        await this.fireHooks("stop", { stopReason: reason }, { emit: opts.emit, sessionId: opts.sessionId, model: `${mc.provider}/${mc.id}` });
+      }
+      return reason;
+    };
+    await this.fireHooks("session_start", {}, { emit: opts.emit, sessionId: opts.sessionId, model: `${mc.provider}/${mc.id}`, signal: opts.signal });
 
     const lim = {
       maxTurns: Math.min(agent?.limits?.maxTurns ?? Infinity, opts.limits?.maxTurns ?? Infinity),
@@ -998,12 +1174,15 @@ export class Harness {
     const stopIfAsked = () => {
       if (opts.signal?.aborted) throw Object.assign(new Error("Stopped"), { name: "AbortError" });
     };
+    let projection: { cut: number; summary: string } | undefined =
+      opts.compaction?.summary && opts.compaction.cut < messages.length ? { cut: opts.compaction.cut, summary: opts.compaction.summary } : undefined;
+    try {
     for (let turn = 0; turn < maxTurns; turn++) {
       stopIfAsked();
       if (Date.now() > deadline) {
         opts.emit({ type: "error", error: `${who} reached its time limit of ${lim.maxMinutes} min and stopped.` });
         opts.emit({ type: "done", stopReason: "max_tokens" });
-        return "max_tokens";
+        return finish("max_tokens");
       }
       if (escalateTo && nudges >= 2 && route === "small") {
         const bigger = this.providers.get(escalateTo.provider);
@@ -1016,6 +1195,7 @@ export class Harness {
       }
       opts.emit({ type: "turn_start" });
       guard.resetTurn();
+      projection = await this.maybeCompact(messages, mc, specs, system, projection, opts);
       // A turn of its own, so the guard can cut off a reply that is stuck repeating itself.
       let turnCtl = new AbortController();
       const onAbort = () => turnCtl.abort();
@@ -1046,7 +1226,7 @@ export class Harness {
           result = await provider.generate({
             model: mc.id,
             system,
-            messages: this.withImages(messages, mc),
+            messages: this.withImages(projection ? projectMessages(messages, projection.cut, projection.summary) : messages, mc),
             tools: wrapUp ? [] : specs,
             maxTokens: mc.maxTokens,
             thinking: thinking && (mc.thinking ?? this.template.providers[mc.provider]?.type === "anthropic") ? thinking : undefined,
@@ -1155,12 +1335,12 @@ export class Harness {
           continue;
         }
         opts.emit({ type: "done", stopReason: result.stopReason });
-        return result.stopReason;
+        return finish(result.stopReason);
       }
       if (isFinite(lim.maxCostUsd) && spent >= lim.maxCostUsd) {
         opts.emit({ type: "error", error: `${who} reached its budget of $${lim.maxCostUsd} for one run and stopped.` });
         opts.emit({ type: "done", stopReason: "max_tokens" });
-        return "max_tokens";
+        return finish("max_tokens");
       }
 
       // Run all calls from this turn, then return every result in one user message.
@@ -1173,6 +1353,7 @@ export class Harness {
           let content: string;
           let isError = false;
           let decision: AuditDecision = "auto";
+          let ran = false;
           const blocked: GuardNote | undefined = wrapUp ? { kind: "wrap_up", text: `Skipped ${c.name}: asked for a final answer.`, hint: Guard.wrapUpHint } : guard.beforeCall(c.name, c.input);
           if (blocked) {
             caught(blocked);
@@ -1187,28 +1368,66 @@ export class Harness {
             content = `Unknown tool: ${c.name}`;
             isError = true;
             decision = "denied";
-          } else if (levelPolicy(this.permissions.level, c.name, tool.policy) === "deny") {
-            content = `Not allowed: ${c.name} would change something, and permissions are set to read only. Say what you would have done instead.`;
-            isError = true;
-            decision = "denied";
-          } else if (levelPolicy(this.permissions.level, c.name, tool.policy) === "ask" && !(await this.ask(c, opts, change))) {
-            content = "The user declined this action.";
-            isError = true;
-            decision = "declined";
           } else {
-            if (tool.policy === "ask" && levelPolicy(this.permissions.level, c.name, tool.policy) === "ask") decision = "approved";
-            try {
-              if (opts.sessionId && (c.name === "write_file" || c.name === "edit_file") && typeof c.input.path === "string") {
-                try {
-                  this.checkpoints.record(opts.sessionId, this.workspace, c.input.path);
-                } catch {
-                  /* the tool reports a bad path itself */
-                }
-              }
-              content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir, sessionId: opts.sessionId, callId: c.id, messageIndex: messages.length - 1 });
-            } catch (e) {
-              content = `Error: ${(e as Error).message}`;
+            // Hooks run before the permission gate, so a pre_tool hook can deny what the template allows.
+            const pre = await this.fireHooks("pre_tool", { tool: c.name, input: c.input }, { emit: opts.emit, sessionId: opts.sessionId, model: `${mc.provider}/${mc.id}`, signal: opts.signal });
+            const hookDeny = pre.find((h) => h.decision === "deny");
+            const hookAsk = pre.some((h) => h.decision === "ask");
+            const planDenied = planActive ? planDenial(c.name, tool.policy) : undefined;
+            if (hookDeny) {
+              content = `Blocked by a pre_tool hook: ${hookDeny.reason ?? "denied"}`;
               isError = true;
+              decision = "denied";
+            } else if (planDenied) {
+              content = planDenied;
+              isError = true;
+              decision = "denied";
+            } else if (levelPolicy(this.permissions.level, c.name, tool.policy) === "deny") {
+              content = `Not allowed: ${c.name} would change something, and permissions are set to read only. Say what you would have done instead.`;
+              isError = true;
+              decision = "denied";
+            } else if ((levelPolicy(this.permissions.level, c.name, tool.policy) === "ask" || hookAsk) && !(await this.ask(c, opts, change))) {
+              content = "The user declined this action.";
+              isError = true;
+              decision = "declined";
+            } else {
+              ran = true;
+              if (tool.policy === "ask" && levelPolicy(this.permissions.level, c.name, tool.policy) === "ask") decision = "approved";
+              try {
+                if (opts.sessionId && (c.name === "write_file" || c.name === "edit_file") && typeof c.input.path === "string") {
+                  try {
+                    this.checkpoints.record(opts.sessionId, this.workspace, c.input.path, messages.length - 1);
+                  } catch {
+                    /* the tool reports a bad path itself */
+                  }
+                }
+                content = await tool.run(c.input, { workspace: this.workspace, signal: opts.signal, emit: opts.emit, sandbox: this.sandbox, dataDir: this.dataDir, sessionId: opts.sessionId, callId: c.id, messageIndex: messages.length - 1 });
+              } catch (e) {
+                content = `Error: ${(e as Error).message}`;
+                isError = true;
+              }
+              // The plan shown in the rail and the approved plan's progress are one source.
+              if (!isError && c.name === "update_plan" && opts.plan && Array.isArray(c.input.steps)) {
+                const steps = c.input.steps
+                  .filter((s): s is Record<string, unknown> => !!s && typeof s === "object")
+                  .map((s) => ({ step: String(s.step ?? "").trim(), status: s.status === "done" || s.status === "in_progress" ? s.status : "pending" }) as const)
+                  .filter((s) => s.step);
+                if (steps.length) opts.plan.steps = steps;
+              }
+            }
+          }
+          if (ran) {
+            // Post hooks are observers: their decisions are recorded but cannot rewrite the result.
+            const after = { tool: c.name, input: c.input, result: content, summary: content.slice(0, 300) };
+            await this.fireHooks("post_tool", after, { emit: opts.emit, sessionId: opts.sessionId, model: `${mc.provider}/${mc.id}`, signal: opts.signal });
+            // Only a write that actually succeeded, to a path inside the workspace, is a post_edit.
+            if (!isError && (c.name === "write_file" || c.name === "edit_file") && typeof c.input.path === "string") {
+              try {
+                const rel = path.relative(this.workspace, confine(this.workspace, c.input.path)).split(path.sep).join("/");
+                await this.fireHooks("post_edit", { ...after, path: rel }, { emit: opts.emit, sessionId: opts.sessionId, model: `${mc.provider}/${mc.id}`, signal: opts.signal });
+              } catch {
+                /* a refused path never reaches the hook */
+              }
             }
           }
           this.audit.append({
@@ -1247,9 +1466,17 @@ export class Harness {
       const userMsg: Message = { role: "user", content: extra ? [...results, { type: "text", text: `[guard] ${extra}`, hidden: true }] : results };
       messages.push(userMsg);
       opts.emit({ type: "message", message: userMsg });
+      if (submittedPlan) {
+        opts.emit({ type: "done", stopReason: "end_turn" });
+        return finish("end_turn");
+      }
+    }
+    } catch (e) {
+      await finish("error");
+      throw e;
     }
     opts.emit({ type: "done", stopReason: "max_tokens" });
-    return "max_tokens";
+    return finish("max_tokens");
   }
 
   /** Start a goal: the user turn that carries it. */
@@ -1437,6 +1664,10 @@ export interface RunOptions {
   agent?: string;
   /** Goal mode: this run is one round of working toward the goal. */
   goal?: Goal;
+  /** Plan mode: read-only while drafting or in review, then normal permissions once approved. */
+  plan?: PlanDraft;
+  /** A summary the chat already has, so a manual compaction also applies to later runs. */
+  compaction?: { cut: number; summary: string; tokensAfter?: number };
   /** How deep in a chain of agents calling agents this run is (max 3). */
   depth?: number;
   /** Tools and policies of the agent that called this one: a ceiling it cannot rise above. */

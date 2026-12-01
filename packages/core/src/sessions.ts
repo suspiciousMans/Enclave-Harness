@@ -21,6 +21,10 @@ export interface Session {
   project?: string;
   /** Goal mode: the goal this chat is working toward, if one was set. */
   goal?: import("./goals.js").Goal;
+  /** Plan mode: the plan being drafted, awaiting review, or approved. */
+  plan?: import("./plans.js").PlanDraft;
+  /** The last time older turns were summarized for the model, for display after a reload. */
+  lastCompaction?: { cut: number; summary: string; at: string; tokensAfter?: number };
   /** Where the chat came from when not typed, e.g. "schedule:<task id>". */
   source?: string;
 }

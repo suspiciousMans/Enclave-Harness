@@ -45,6 +45,10 @@ export interface AdminPolicy {
   sandbox?: "auto" | "required" | "off";
   /** Network inside sandboxed shell commands. */
   sandboxNetwork?: boolean;
+  /** false turns off lifecycle hooks; { allow } restricts which events may run. */
+  hooks?: boolean | { allow?: import("./hooks.js").HookEvent[] };
+  /** Run command hooks through the shell sandbox. */
+  hooksSandbox?: boolean;
   audit?: {
     /** Also append every entry to <dir>/<host>-YYYY-MM-DD.jsonl (e.g. a share collected by the SIEM). */
     dir?: string;
@@ -175,6 +179,8 @@ export function policySummary(p: LoadedPolicy | undefined) {
     userSkills: p.skills?.userSkills !== false,
     workspaceRoots: p.workspaceRoots,
     sandbox: p.sandbox,
+    hooks: p.hooks === false ? "off" : p.hooks && typeof p.hooks === "object" ? `only ${p.hooks.allow?.join(", ") ?? "none"}` : undefined,
+    hooksSandbox: p.hooksSandbox ? "on" : undefined,
     auditExport: [p.audit?.dir && `folder ${p.audit.dir}`, p.audit?.webhook && `webhook ${new URL(p.audit.webhook).host}`].filter(Boolean).join(" and ") || undefined,
   };
 }

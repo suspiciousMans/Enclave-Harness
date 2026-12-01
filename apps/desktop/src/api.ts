@@ -57,9 +57,25 @@ export interface ProjectMemory {
   entries: { id: string; text: string; source: "user" | "assistant" | "learned"; at: string }[];
   globalMemory: boolean;
 }
+export interface PlanDraft {
+  goal: string;
+  markdown: string;
+  steps: GoalStep[];
+  status: "drafting" | "review" | "approved";
+  createdAt: string;
+  createdMsg?: number;
+  approvedAt?: string;
+  approvedMsg?: number;
+  artifactId?: string;
+}
 export interface Session extends SessionSummary {
   goal?: Goal;
+  plan?: PlanDraft;
+  lastCompaction?: { cut: number; summary: string; at: string; tokensAfter?: number };
   messages: Message[];
+}
+export interface Timeline {
+  turns: { keep: number; title: string; files: string[] }[];
 }
 export interface ModelInfo {
   id: string;
@@ -71,6 +87,7 @@ export interface ModelInfo {
   ref: string;
   price?: { input: number; output: number };
   priceLabel?: string;
+  context?: number;
   speed?: { firstTokenMs?: number; tokensPerSec?: number; runs: number };
 }
 export interface FolderListing {
@@ -400,6 +417,9 @@ export type AgentEvent =
   | { type: "subagent"; id: string; phase: "start" | "progress" | "end"; kind?: string; label?: string; task?: string; queued?: boolean; turns?: number; status?: "done" | "stopped" | "error" | "limit"; ms?: number }
   | { type: "message"; message: Message }
   | { type: "plan"; steps: PlanStep[] }
+  | { type: "plan_ready"; plan: PlanDraft }
+  | { type: "hook"; event: string; phase: "start" | "end"; ok?: boolean; decision?: "allow" | "deny" | "ask"; reason?: string; ms?: number; tool?: string }
+  | { type: "compaction"; from: number; to: number; tokensBefore: number; tokensAfter: number; summary?: string }
   | { type: "goal"; goal: Goal }
   | { type: "artifact"; artifact: ArtifactSummary }
   | { type: "usage"; inputTokens?: number; outputTokens?: number }
@@ -511,6 +531,21 @@ export const api = {
   renameSession: (id: string, title: string) => req<Session>("PUT", `/api/sessions/${id}`, { title }),
   pinSession: (id: string, pinned: boolean) => req<Session>("PUT", `/api/sessions/${id}`, { pinned }),
   truncate: (id: string, keep: number) => req<Session>("POST", `/api/sessions/${id}/truncate`, { keep }),
+  hooks: () =>
+    req<{ hooks: { event: string; type?: string; command?: string; url?: string; tools?: string[]; timeoutMs?: number }[]; file: string; failures: AuditEntry[] }>(
+      "GET",
+      "/api/hooks",
+    ),
+  sendPlan: (id: string, text: string, model: string, onEvent: (e: AgentEvent) => void, files: string[] = [], thinking?: ThinkingLevel) =>
+    stream(`/api/sessions/${id}/plan`, { text, model, files, thinking }, onEvent),
+  approvePlan: (id: string) => req<Session>("POST", `/api/sessions/${id}/plan/approve`, {}),
+  editPlan: (id: string, markdown: string, steps: PlanStep[]) => req<Session>("PATCH", `/api/sessions/${id}/plan`, { markdown, steps }),
+  discardPlan: (id: string) => req<{ ok: true }>("DELETE", `/api/sessions/${id}/plan`),
+  rewind: (id: string, keep: number, files = true, artifacts = true) =>
+    req<{ session: Session; files: string[]; warnings: string[]; artifacts: number }>("POST", `/api/sessions/${id}/rewind`, { keep, files, artifacts }),
+  compact: (id: string, keepTurns?: number) =>
+    req<{ compaction: { cut: number; summary: string; tokensBefore: number; tokensAfter: number }; session: Session }>("POST", `/api/sessions/${id}/compact`, { keepTurns }),
+  timeline: (id: string) => req<Timeline>("GET", `/api/sessions/${id}/timeline`),
   schedules: () => req<ScheduledTask[]>("GET", "/api/schedules"),
   addSchedule: (t: { name: string; prompt: string; schedule: string; allowTools?: string[]; model?: string }) => req<ScheduledTask>("POST", "/api/schedules", t),
   updateSchedule: (id: string, patch: Partial<ScheduledTask>) => req<ScheduledTask>("PUT", `/api/schedules/${id}`, patch),
@@ -605,6 +640,7 @@ export const api = {
   folders: (path?: string) => req<FolderListing>("GET", `/api/folders${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   tree: (path = "") => req<{ entries: TreeEntry[]; truncated: boolean }>("GET", `/api/tree${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   open: (path: string, reveal = false) => req<{ ok: true }>("POST", "/api/open", { path, reveal }),
+  openHooks: () => req<{ ok: true }>("POST", "/api/hooks/open", {}),
   search: (q: string) => req<(SessionSummary & { snippet?: string })[]>("GET", `/api/search?q=${encodeURIComponent(q)}`),
   changes: (id: string) => req<FileChange[]>("GET", `/api/sessions/${id}/changes`),
   change: (id: string, path: string) => req<{ path: string; existedBefore: boolean; exists: boolean; diff?: DiffLine[] }>("GET", `/api/sessions/${id}/changes?path=${encodeURIComponent(path)}`),

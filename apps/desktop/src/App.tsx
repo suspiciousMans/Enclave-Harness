@@ -1,4 +1,4 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -28,6 +28,8 @@ import {
   type Message,
   type Part,
   type PlanStep,
+  type PlanDraft,
+  type Timeline as TimelineData,
   type SessionSummary,
   type SkillInfo,
   type AgentDef,
@@ -48,6 +50,8 @@ import { ConnectorsView } from "./Connectors";
 import { UsageView } from "./Usage";
 import { ChangesView } from "./Changes";
 import { GoalCard } from "./Goal";
+import { PlanCard } from "./Plan";
+import { Timeline } from "./Timeline";
 import { applySubEvent, SubagentCard, SubagentContext, type Subs } from "./Subagents";
 import { Splitter } from "./Splitter";
 import { AsideCards, QueuePanel, type Aside, type QueuedPrompt } from "./Queue";
@@ -178,9 +182,16 @@ export default function App() {
   const [approvals, setApprovals] = useState<Record<string, "pending" | "allowed" | "denied">>({});
   const [alwaysAllow, setAlwaysAllow] = useState<Set<string>>(new Set());
   const [plan, setPlan] = useState<PlanStep[]>([]);
-  // Goal mode: the goal of the open chat, and whether the next message starts one.
+  const [sessionPlan, setSessionPlan] = useState<PlanDraft>();
+  // Goal mode: the goal of the open chat, and whether the next message starts one. Plan mode reviews first.
   const [goal, setGoal] = useState<Goal>();
   const [goalNext, setGoalNext] = useState(false);
+  const [planNext, setPlanNext] = useState(false);
+  const [timeline, setTimeline] = useState<TimelineData>();
+  /** The last request's input tokens: how full the model's window is right now. */
+  const [contextUsed, setContextUsed] = useState(0);
+  /** Where the model's view was last summarized, for the divider in the transcript. */
+  const [summaryAt, setSummaryAt] = useState<number>();
   const [subs, setSubs] = useState<Subs>({});
   const [trace, setTrace] = useState<{ id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[]>([]);
   const [tokens, setTokens] = useState<{ in: number; out: number; cost?: number }>({ in: 0, out: 0, cost: 0 });
@@ -342,6 +353,61 @@ export default function App() {
     setNotice(r.restored.length ? `Put back ${r.restored.length === 1 ? r.restored[0] : `${r.restored.length} files`} as before this chat.` : "Nothing to undo.");
   };
 
+  const approvePlan = async () => {
+    if (!current || busy) return;
+    const s = await api.approvePlan(current).catch((e) => (setNotice((e as Error).message), undefined));
+    if (!s) return;
+    setSessionPlan(s.plan);
+    void send("Implement the approved plan.", []);
+  };
+
+  const savePlan = async (markdown: string, steps: PlanStep[]) => {
+    if (!current) return;
+    const s = await api.editPlan(current, markdown, steps).catch((e) => (setNotice((e as Error).message), undefined));
+    if (s) setSessionPlan(s.plan);
+  };
+
+  const discardPlan = async () => {
+    if (!current || busy) return;
+    await api.discardPlan(current).catch((e) => setNotice((e as Error).message));
+    setSessionPlan(undefined);
+    setPlan([]);
+  };
+
+  /** Put the chat, its artifacts and the files it touched back to a turn, and leave that request in the composer. */
+  const rewindTo = async (keep: number, title: string, opts: { files: boolean; artifacts: boolean } = { files: true, artifacts: true }) => {
+    if (!current || busy) return;
+    try {
+      const r = await api.rewind(current, keep, opts.files, opts.artifacts);
+      setMessages(r.session.messages);
+      setSessionPlan(r.session.plan);
+      setGoal(r.session.goal);
+      resetRun();
+      setContextUsed(0);
+      setSummaryAt(undefined);
+      setDraft(title);
+      refreshChanges(current);
+      api.artifacts(current).then(setArtifacts).catch(() => setArtifacts([]));
+      api.timeline(current).then(setTimeline).catch(() => {});
+      setPreviewRev((n) => n + 1);
+      setNotice(`Rewound to turn: ${title}. ${r.files.length ? `${r.files.length} file${r.files.length === 1 ? "" : "s"} restored.` : "No files needed restoring."}${r.warnings.length ? ` ${r.warnings.join("; ")}` : ""} The request is back in the composer.`);
+    } catch (e) {
+      setNotice((e as Error).message);
+    }
+  };
+
+  const compactNow = async () => {
+    if (!current || busy) return;
+    try {
+      const r = await api.compact(current);
+      setContextUsed(r.compaction.tokensAfter);
+      setSummaryAt(r.compaction.cut);
+      setNotice(`Summarized ${r.compaction.cut} earlier messages for the model. The chat itself is unchanged.`);
+    } catch (e) {
+      setNotice((e as Error).message);
+    }
+  };
+
   const exportChat = async (id: string) => {
     const r = await api.exportChat(id).catch((e) => (setNotice((e as Error).message), undefined));
     if (r) {
@@ -365,7 +431,12 @@ export default function App() {
     retry: async (m: Message) => {
       const i = indexOf(m);
       if (i < 0 || busy || !current) return;
-      await api.truncate(current, i).catch(() => {});
+      const s = await api.truncate(current, i).catch(() => undefined);
+      if (s) {
+        setSessionPlan(s.plan);
+        setContextUsed(s.lastCompaction?.tokensAfter ?? 0);
+        setSummaryAt(s.lastCompaction?.cut);
+      }
       setMessages((x) => x.slice(0, i));
       resetRun();
       sendRef.current(visibleText(m), filesOf(m));
@@ -389,12 +460,15 @@ export default function App() {
     trace: [] as { id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[],
     tokens: { in: 0, out: 0, cost: 0 } as { in: number; out: number; cost?: number },
     goal: undefined as Goal | undefined,
+    sessionPlan: undefined as PlanDraft | undefined,
+    contextUsed: 0,
+    summaryAt: undefined as number | undefined,
     always: new Set<string>(),
     model: "",
     agentId: "",
     thinking: "medium" as ThinkingLevel,
   });
-  latest.current = { messages, approvals, plan, trace, tokens, goal, always: alwaysAllow, model, agentId, thinking };
+  latest.current = { messages, approvals, plan, trace, tokens, goal, sessionPlan, contextUsed, summaryAt, always: alwaysAllow, model, agentId, thinking };
   type Snap = typeof latest.current;
   const bgRuns = useRef(new Map<string, { snap: Snap; events: AgentEvent[] }>());
 
@@ -426,6 +500,9 @@ export default function App() {
       currentRef.current = id;
       setCurrent(id);
       setGoal(sn.goal);
+      setSessionPlan(sn.sessionPlan);
+      setContextUsed(sn.contextUsed);
+      setSummaryAt(sn.summaryAt);
       setMessages(sn.messages);
       setApprovals(sn.approvals);
       setPlan(sn.plan);
@@ -439,6 +516,7 @@ export default function App() {
       setNeeds((n) => (n.has(id) ? new Set([...n].filter((x) => x !== id)) : n));
       refreshChanges(id);
       api.artifacts(id).then(setArtifacts).catch(() => setArtifacts([]));
+      api.timeline(id).then(setTimeline).catch(() => setTimeline(undefined));
       for (const e of bg.events) handleEvent(e);
       return;
     }
@@ -454,11 +532,15 @@ export default function App() {
     setView("chat");
     setCurrent(s.id);
     setGoal(s.goal);
+    setSessionPlan(s.plan);
+    setContextUsed(s.lastCompaction?.tokensAfter ?? 0);
+    setSummaryAt(s.lastCompaction?.cut);
     setMessages(s.messages);
     if (project && s.project !== project) setProject(s.project ?? "");
     refreshChanges(s.id);
     setArtifactId(undefined);
     api.artifacts(s.id).then(setArtifacts).catch(() => setArtifacts([]));
+    api.timeline(s.id).then(setTimeline).catch(() => setTimeline(undefined));
     if (info?.models.some((m) => m.ref === s.model)) setModel(s.model);
     setAgentId(s.agent ?? "");
     setThinking(s.thinking ?? agents.find((a) => a.id === s.agent)?.thinking ?? defaultThinking);
@@ -483,6 +565,11 @@ export default function App() {
     currentRef.current = undefined;
     setCurrent(undefined);
     setGoal(undefined);
+    setSessionPlan(undefined);
+    setTimeline(undefined);
+    setPlanNext(false);
+    setContextUsed(0);
+    setSummaryAt(undefined);
     setMessages([]);
     setChanges([]);
     setArtifacts([]);
@@ -538,14 +625,23 @@ export default function App() {
     setNotice("");
     // Goal mode: "/goal <outcome>", or the Goal switch on. Anything else is a normal message (or a reply to a goal that stopped to ask).
     const gm = text.match(/^\/goal\s+([\s\S]+)$/i);
+    const pm = text.match(/^\/plan\s+([\s\S]+)$/i);
     const asGoal = !!gm || goalNext;
+    const asPlan = !asGoal && (!!pm || planNext);
     const goalText = (gm ? gm[1] : text).trim() + (asGoal && files.length ? `\n\nAttached files: ${files.join(", ")}` : "");
+    const planText = (pm ? pm[1] : text).trim();
     if (asGoal) setGoalNext(false);
+    if (asPlan) setPlanNext(false);
+    if (asPlan && sessionPlan?.status !== "review")
+      setSessionPlan({ goal: planText, markdown: "", steps: [], status: "drafting", createdAt: new Date().toISOString(), createdMsg: messages.length });
     let id = current;
     try {
       if (id && editing) {
         // Editing an earlier message: drop it and everything after, then send the new text.
-        await api.truncate(id, editing.keep);
+        const s = await api.truncate(id, editing.keep);
+        setSessionPlan(s.plan);
+        setContextUsed(s.lastCompaction?.tokensAfter ?? 0);
+        setSummaryAt(s.lastCompaction?.cut);
         setMessages((m) => m.slice(0, editing.keep));
         setEditing(undefined);
         resetRun();
@@ -556,7 +652,7 @@ export default function App() {
         currentRef.current = id;
         setCurrent(id);
       }
-      setMessages((m) => [...m, { role: "user", content: [...(files.length && !asGoal ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text: asGoal ? `/goal ${goalText}` : text }] }]);
+      setMessages((m) => [...m, { role: "user", content: [...(files.length && !asGoal ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text: asGoal ? `/goal ${goalText}` : asPlan ? `/plan ${planText}` : text }] }]);
       lastReply.current = "";
       markBusy(id, true);
     } catch (e) {
@@ -566,11 +662,11 @@ export default function App() {
       return;
     }
     setStarting(false);
-    await runStream(id, asGoal ? { goal: goalText } : { text, files });
+    await runStream(id, asGoal ? { goal: goalText } : asPlan ? { plan: planText, files } : { text, files });
   };
 
   /** One run in one chat. Events reach the screen only while that chat is open; otherwise they are collected for when it is. */
-  const runStream = async (id: string, what: { text: string; files: string[] } | { goal: string }) => {
+  const runStream = async (id: string, what: { text: string; files: string[] } | { goal: string } | { plan: string; files: string[] }) => {
     const onEvent = (e: AgentEvent) => {
       const bg = bgRuns.current.get(id);
       if (!bg) return currentRef.current === id ? handleEvent(e) : undefined;
@@ -587,6 +683,7 @@ export default function App() {
     };
     try {
       if ("goal" in what) await api.sendGoal(id, what.goal, model, onEvent, thinking);
+      else if ("plan" in what) await api.sendPlan(id, what.plan, model, onEvent, what.files, thinking);
       else await api.send(id, what.text, model, onEvent, what.files, thinking);
       if (autoSpeak.get() && lastReply.current && currentRef.current === id) speech.say(`auto-${id}-${Date.now()}`, lastReply.current).catch(() => {});
     } catch (e) {
@@ -604,6 +701,7 @@ export default function App() {
         setMessages((m) => m.filter((x) => !(x.streaming && !x.content.length && !x.thinking)).map((x) => ({ ...x, streaming: false })));
       }
       refreshSessions();
+      if (currentRef.current === id) api.timeline(id).then(setTimeline).catch(() => {});
       drain(id);
     }
   };
@@ -755,11 +853,31 @@ export default function App() {
         break;
       case "plan":
         setPlan(e.steps);
+        setSessionPlan((p) => (p ? { ...p, steps: e.steps } : p));
+        break;
+      case "plan_ready":
+        setSessionPlan(e.plan);
+        setPlan(e.plan.steps);
+        setNotice("The plan is ready for review. Edit it or approve it to let the assistant build it.");
+        break;
+      case "hook": {
+        if (e.phase === "end") {
+          const label = `hook:${e.event}${e.tool ? ` ${e.tool}` : ""}`;
+          setTrace((t) => [...t, { id: `hook-${Date.now()}-${t.length}`, name: label, arg: e.reason ?? "", at: Date.now(), ms: e.ms, ok: e.ok, decision: e.decision === "deny" ? "denied" : e.decision }]);
+          if (!e.ok || e.decision === "deny") setNotice(`Hook ${e.event}${e.reason ? `: ${e.reason}` : " failed"}.`);
+        } else activity.set(`Hook ${e.event}`);
+        break;
+      }
+      case "compaction":
+        setContextUsed(e.tokensAfter);
+        setSummaryAt(e.from);
+        setNotice(`${e.from} earlier messages were summarized for the model (${fmt(e.tokensBefore)} → ${fmt(e.tokensAfter)} tokens). The chat itself is unchanged.`);
         break;
       case "goal":
         setGoal(e.goal);
         break;
       case "usage":
+        setContextUsed(e.inputTokens ?? 0);
         setTokens((t) => {
           const c = turnCost(info?.models.find((m) => m.ref === model), e.inputTokens, e.outputTokens);
           return { in: t.in + (e.inputTokens ?? 0), out: t.out + (e.outputTokens ?? 0), cost: t.cost === undefined || c === undefined ? undefined : t.cost + c };
@@ -1083,12 +1201,16 @@ export default function App() {
                 busy={busy}
                 productName={brand.productName}
                 skills={enabledSkills}
+                summaryAt={summaryAt}
               />
               </SubagentContext.Provider>
               </ChatActions.Provider>
             )}
             <div className="composer-dock">
               {notice && <div className="notice">{notice}</div>}
+              {sessionPlan && current && (
+                <PlanCard key={sessionPlan.createdAt} plan={sessionPlan} busy={busy} onApprove={approvePlan} onSave={savePlan} onDiscard={discardPlan} />
+              )}
               {goal && current && (
                 <GoalCard
                   goal={goal}
@@ -1115,13 +1237,29 @@ export default function App() {
                       aria-pressed={goalNext}
                       disabled={busy}
                       title="Goal mode: say what you want done and the assistant plans it, works through it on its own, checks its work, and asks before changing anything"
-                      onClick={() => setGoalNext((v) => !v)}
+                      onClick={() => (setGoalNext((v) => !v), setPlanNext(false))}
                     >
                       Goal
                     </button>
+                    <button
+                      type="button"
+                      className={`btn ghost goal-switch ${planNext ? "on" : ""}`}
+                      aria-pressed={planNext}
+                      disabled={busy}
+                      title="Plan mode: the assistant researches read-only, shows you the plan, and changes nothing until you approve it"
+                      onClick={() => (setPlanNext((v) => !v), setGoalNext(false))}
+                    >
+                      Plan
+                    </button>
                     <AgentPicker agents={agents} value={agentId} onChange={pickAgent} onManage={() => setView("agents")} />
                     <ThinkingPicker value={thinking} onChange={setThinking} />
-                    <PermissionPicker />
+                    {sessionPlan && sessionPlan.status !== "approved" ? (
+                      <span className="chip mono" title="Plan mode: research tools only until you approve">
+                        research only
+                      </span>
+                    ) : (
+                      <PermissionPicker />
+                    )}
                   </>
                 }
                 onStop={stopRun}
@@ -1129,11 +1267,21 @@ export default function App() {
                 clearDraft={() => setDraft("")}
                 editing={editing?.no}
                 cancelEdit={() => (setEditing(undefined), setDraft(""))}
-                placeholder={goalNext ? "Describe the outcome you want. It plans and works on its own." : goal && (goal.status === "blocked" || goal.status === "limit" || goal.status === "stopped") ? "Reply to let the goal carry on…" : undefined}
+                placeholder={planNext ? "Describe what you want planned. Nothing changes until you approve." : goalNext ? "Describe the outcome you want. It plans and works on its own." : goal && (goal.status === "blocked" || goal.status === "limit" || goal.status === "stopped") ? "Reply to let the goal carry on…" : undefined}
               />
               <div className="dock-foot mono">
                 <span>
                   {project && projects.find((p) => p.id === project) ? <>project <strong>{projects.find((p) => p.id === project)!.name}</strong> · </> : null}
+                  {current && currentModel?.context ? (
+                    <button
+                      className={`context-meter ${contextUsed / currentModel.context >= 0.9 ? "full" : contextUsed / currentModel.context >= 0.75 ? "warm" : ""}`}
+                      title={`The model is using about ${fmt(contextUsed)} of its ${fmt(currentModel.context)} token window. Click to summarize earlier turns now.`}
+                      onClick={compactNow}
+                      disabled={busy || !contextUsed}
+                    >
+                      context {Math.min(100, Math.round((contextUsed / currentModel.context) * 100))}%
+                    </button>
+                  ) : null}
                   {info.workspace}
                 </span>
                 <span className="nowrap">
@@ -1177,7 +1325,7 @@ export default function App() {
           ) : railOpen ? (
             <>
             <Splitter cssVar="--rail-w" pane="right" fallback={320} min={240} max={() => Math.min(560, window.innerWidth - 250 - 400)} label="Resize plan and trace" className="right-split rail-split" />
-            <Rail plan={plan} trace={trace} local={local} auto={!!currentModel?.auto} model={currentModel?.label ?? model} changes={changes} onOpen={openPreview} onUndo={undo} onClose={() => setRailOpen(false)} />
+            <Rail plan={plan} trace={trace} timeline={timeline} busy={busy} onRewind={rewindTo} local={local} auto={!!currentModel?.auto} model={currentModel?.label ?? model} changes={changes} onOpen={openPreview} onUndo={undo} onClose={() => setRailOpen(false)} />
             </>
           ) : (
             <button className="rail-toggle icon-btn" title="Show plan and trace" onClick={() => setRailOpen(true)}>
@@ -1513,6 +1661,7 @@ function Thread(props: {
   busy: boolean;
   productName: string;
   skills: string[];
+  summaryAt?: number;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -1533,16 +1682,17 @@ function Thread(props: {
 
   // One record per exchange: a visible user turn, then everything the assistant did until the next one
   // (text, tool calls, and the hidden tool-result turns in between) folds into a single numbered entry.
-  const groups: { role: "user" | "assistant"; ms: ViewMessage[] }[] = [];
-  for (const m of props.messages) {
+  const groups: { role: "user" | "assistant"; ms: ViewMessage[]; at: number }[] = [];
+  for (const [at, m] of props.messages.entries()) {
     const userVisible = m.role === "user" && m.content.some((p) => p.type === "text" && !p.hidden);
-    if (userVisible) groups.push({ role: "user", ms: [m] });
+    if (userVisible) groups.push({ role: "user", ms: [m], at });
     else if (m.role === "assistant" && (m.content.length || m.thinking || m.streaming)) {
       const g = groups[groups.length - 1];
       if (g?.role === "assistant") g.ms.push(m);
-      else groups.push({ role: "assistant", ms: [m] });
+      else groups.push({ role: "assistant", ms: [m], at });
     }
   }
+  const dividerAt = props.summaryAt === undefined ? -1 : groups.findIndex((g) => g.at >= props.summaryAt!);
   const last = props.messages[props.messages.length - 1];
   const waiting = props.busy && !last?.streaming && groups[groups.length - 1]?.role !== "assistant";
   return (
@@ -1552,7 +1702,14 @@ function Thread(props: {
     }}>
       <div className="ledger">
         {groups.map((g, i) => (
-          <Entry key={i} no={i + 1} role={g.role} ms={g.ms} prev={groups[i - 1]?.ms[0]} last={i === groups.length - 1} busy={props.busy && i === groups.length - 1} results={props.results} approvals={props.approvals} decide={props.decide} productName={props.productName} skills={props.skills} />
+          <Fragment key={i}>
+            {i === dividerAt && (
+              <div className="context-divider mono small" role="note">
+                Earlier turns summarized for the model · this chat is unchanged
+              </div>
+            )}
+            <Entry no={i + 1} role={g.role} ms={g.ms} prev={groups[i - 1]?.ms[0]} last={i === groups.length - 1} busy={props.busy && i === groups.length - 1} results={props.results} approvals={props.approvals} decide={props.decide} productName={props.productName} skills={props.skills} />
+          </Fragment>
         ))}
         {waiting && (
           <article className="entry assistant">
@@ -2182,6 +2339,9 @@ function Composer(props: {
 function Rail(props: {
   plan: PlanStep[];
   trace: { id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[];
+  timeline?: TimelineData;
+  busy?: boolean;
+  onRewind: (keep: number, title: string, opts: { files: boolean; artifacts: boolean }) => void;
   local: boolean;
   auto?: boolean;
   model: string;
@@ -2190,28 +2350,73 @@ function Rail(props: {
   onUndo: (path?: string) => void;
   onClose: () => void;
 }) {
+  const [tab, setTab] = useState<"plan" | "timeline" | "trace">("plan");
   const end = useRef<HTMLDivElement>(null);
   const changed = props.changes.filter((c) => c.status !== "unchanged");
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
-  }, [props.trace]);
+  }, [props.trace, tab]);
   return (
     <aside className="rail">
       <div className="rail-head">
-        <span className="label">Plan</span>
+        <div className="seg rail-tabs" role="tablist" aria-label="Plan, timeline and trace">
+          {(["plan", "timeline", "trace"] as const).map((t) => (
+            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
+              {t === "plan" ? "Plan" : t === "timeline" ? "Timeline" : "Trace"}
+            </button>
+          ))}
+        </div>
         <button className="icon-btn" title="Hide" onClick={props.onClose}>
           <Icon.X />
         </button>
       </div>
-      <ol className="plan ruled">
-        {props.plan.map((s, i) => (
-          <li key={i} className={s.status}>
-            <span className="sq" />
-            {s.step}
-          </li>
-        ))}
-        {!props.plan.length && <li className="muted small empty">The assistant shows its plan here for work with several steps.</li>}
-      </ol>
+      {tab === "plan" && (
+        <ol className="plan ruled">
+          {props.plan.map((s, i) => (
+            <li key={i} className={s.status}>
+              <span className="sq" />
+              {s.step}
+            </li>
+          ))}
+          {!props.plan.length && <li className="muted small empty">The assistant shows its plan here for work with several steps.</li>}
+        </ol>
+      )}
+      {tab === "timeline" && <Timeline data={props.timeline} busy={props.busy} onRewind={props.onRewind} />}
+      {tab === "trace" && (
+        <>
+          <div className="label rule-top custody-head">
+            <span>Custody</span>
+            <span>
+              {props.trace.length} call{props.trace.length === 1 ? "" : "s"} · {props.trace.filter((t) => custody(t.name).out).length} left this machine
+            </span>
+          </div>
+          <div className="custody-strip" aria-hidden="true">
+            {props.trace.map((t) => (
+              <span key={t.id} title={`${t.name} ${t.arg}`} className={custody(t.name).out ? "out" : t.ok === false ? "err" : t.ok === undefined ? "run" : ""} />
+            ))}
+            {!props.trace.length && <span className="none" />}
+          </div>
+          <div className="label rule-top">Trace</div>
+          <div className="trace instrument">
+            <div className="trace-mode mono">
+              <span>model</span> {props.model}
+              <br />
+              <span>data</span> {props.auto ? "stays here for easy tasks, goes to the cloud for hard ones" : props.local ? "stays on this machine" : "goes to the cloud provider"}
+            </div>
+            {props.trace.map((t) => (
+              <div key={t.id} className={`trace-line mono ${t.ok === false ? "err" : t.ok === undefined ? "run" : ""}`}>
+                <span className="t">{clock(t.at)}</span> <span className="n">{t.name}</span> <span className="a">{t.arg}</span>
+                <span className="r">
+                  {t.decision && t.decision !== "auto" ? `${t.decision} ` : ""}
+                  {t.ok === undefined ? "…" : t.ok ? `ok ${t.ms ?? ""}${t.ms !== undefined ? "ms" : ""}` : "error"}
+                </span>
+              </div>
+            ))}
+            {!props.trace.length && <div className="trace-line mono dim">waiting for the first tool call</div>}
+            <div ref={end} />
+          </div>
+        </>
+      )}
       <div className="label rule-top custody-head">
         <span>Changed files</span>
         {changed.some((c) => c.restorable) && (
@@ -2235,37 +2440,6 @@ function Rail(props: {
           </div>
         ))}
         {!changed.length && <div className="muted small empty">Files the assistant writes show here, with a preview and undo.</div>}
-      </div>
-      <div className="label rule-top custody-head">
-        <span>Custody</span>
-        <span>
-          {props.trace.length} call{props.trace.length === 1 ? "" : "s"} · {props.trace.filter((t) => custody(t.name).out).length} left this machine
-        </span>
-      </div>
-      <div className="custody-strip" aria-hidden="true">
-        {props.trace.map((t) => (
-          <span key={t.id} title={`${t.name} ${t.arg}`} className={custody(t.name).out ? "out" : t.ok === false ? "err" : t.ok === undefined ? "run" : ""} />
-        ))}
-        {!props.trace.length && <span className="none" />}
-      </div>
-      <div className="label rule-top">Trace</div>
-      <div className="trace instrument">
-        <div className="trace-mode mono">
-          <span>model</span> {props.model}
-          <br />
-          <span>data</span> {props.auto ? "stays here for easy tasks, goes to the cloud for hard ones" : props.local ? "stays on this machine" : "goes to the cloud provider"}
-        </div>
-        {props.trace.map((t) => (
-          <div key={t.id} className={`trace-line mono ${t.ok === false ? "err" : t.ok === undefined ? "run" : ""}`}>
-            <span className="t">{clock(t.at)}</span> <span className="n">{t.name}</span> <span className="a">{t.arg}</span>
-            <span className="r">
-              {t.decision && t.decision !== "auto" ? `${t.decision} ` : ""}
-              {t.ok === undefined ? "…" : t.ok ? `ok ${t.ms ?? ""}${t.ms !== undefined ? "ms" : ""}` : "error"}
-            </span>
-          </div>
-        ))}
-        {!props.trace.length && <div className="trace-line mono dim">waiting for the first tool call</div>}
-        <div ref={end} />
       </div>
     </aside>
   );
@@ -3391,6 +3565,8 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [subParallel, setSubParallel] = useState(3);
   const [subMax, setSubMax] = useState(8);
   const [notes, setNotes] = useState<string>();
+  const [hooks, setHooks] = useState<{ event: string; type?: string; command?: string; url?: string; tools?: string[]; timeoutMs?: number }[]>([]);
+  const [hooksFile, setHooksFile] = useState("");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -3415,6 +3591,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
+    api.hooks().then((h) => (setHooks(h.hooks), setHooksFile(h.file))).catch(() => {});
   }, [props.info.workspace]);
 
   const save = async () => {
@@ -3442,6 +3619,32 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
         </div>
 
         {props.info.policy && <ManagedPanel policy={props.info.policy} />}
+
+        <section>
+          <h3>Lifecycle hooks</h3>
+          <p className="muted small">Commands, HTTP calls or model checks that run at fixed points in a run. They are configuration, not model output; an admin policy can narrow or turn them off.</p>
+          {hooks.length ? (
+            <div className="ruled">
+              {hooks.map((h, i) => (
+                <div key={i} className="changed-row">
+                  <span className="mono small">{h.event}</span>
+                  <span className="mono small muted">{h.type ?? "command"}</span>
+                  <span className="mono small clip" title={h.command ?? h.url ?? "prompt model"}>
+                    {h.command ?? h.url ?? "prompt model"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="muted small">None in force.</p>
+          )}
+          {hooksFile && (
+            <button className="link-btn mono small" onClick={() => api.openHooks().catch((e) => setMsg((e as Error).message))}>
+              Open hooks.yaml
+            </button>
+          )}
+          {hooksFile && <span className="mono small muted"> {hooksFile}</span>}
+        </section>
 
         <section>
           <h3>Template{props.info.policy?.template && <span className="lock-tag">Locked</span>}</h3>

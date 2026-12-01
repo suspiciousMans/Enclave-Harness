@@ -112,6 +112,57 @@ State an outcome and the assistant works toward it on its own: `/goal reconcile 
 - Before it calls the goal finished, its report is checked: open plan steps, files it says it wrote (the guard's claim check), then a short second opinion from the model against the criteria. If something is missing it goes back to work (at most twice).
 - It stops and asks when it is blocked or asks you a question; reply in the chat and it carries on. It also pauses after 12 rounds or 45 minutes (reply to continue). Esc or Stop ends the run; a reply resumes it, `/goal clear` drops it.
 
+## Plan mode
+
+Ask for a plan before anything changes: `/plan migrate the notes folder into projects` in the app (or the **Plan** switch), the TUI and plain chat, or `enclave run --plan "<request>"` (add `--approve` to build it in the same command). The assistant researches read-only, writes the plan as an artifact, and sets out numbered steps.
+
+- **Nothing changes until you approve.** Plan mode is an allowlist: only the read-only research tools run (files, search, documents, web pages, read-only mail/calendar/drive, data analysis, skills). Everything else is refused, including subagents, whatever its policy says, so an unknown connector cannot slip a write through.
+- Review the Markdown and the steps above the composer (app), in the side panel (TUI) or in the terminal; edit either one, then **Approve & build**. Sending a comment while a plan is in review revises the plan instead of changing files.
+- `/plan` shows the current plan, `/plan approve` starts the build, `/plan discard` drops it. Discard a plan and the chat carries on as normal.
+- The approved plan stays attached to the chat: every later run sees it, and rewinding past the approval puts it back in review. API: `POST /api/sessions/:id/plan`, `GET|PATCH|DELETE /api/sessions/:id/plan`, `POST /api/sessions/:id/plan/approve`.
+
+## Rewind
+
+Every turn can be undone as one unit, not just one file. The rail's **Timeline** tab lists the turns and the files each one touched; **Rewind** puts the chat, the artifacts it created and those files back to how they were before that turn, then leaves that request in the composer so you can edit and resend it.
+
+- In the TUI: `/rewind` lists the turns, `/rewind <n> --yes` restores one. In plain chat: `/rewind <n> --yes [--no-files] [--no-artifacts]`. Files and artifacts are restored unless you say otherwise.
+- Snapshots are content-addressed per mutation, so rewinding restores the right version even after many edits. Up to 50 versions are kept per file; after that, and above the 200 MB chat budget, the oldest versions go first. The pre-chat original is kept separately, so `/undo` keeps working when old versions are pruned.
+- `/undo` still restores the pre-chat originals; rewind is the per-turn version. API: `POST /api/sessions/:id/rewind`, `GET /api/sessions/:id/timeline`.
+
+## Context compaction
+
+Long chats keep their full transcript on disk but show the model a smaller projection: one summary of earlier turns plus the recent ones. It happens automatically when a request passes 75% of the model's window, and the chat itself is never truncated.
+
+- The composer's **context** meter shows how full the window is (amber at 75%, red at 90%); click it to summarize now, or use `/compact` and `POST /api/sessions/:id/compact`.
+- The cut is only ever at a user-message boundary, never between a tool call and its result, and the last 4 turns stay intact. `/rewind` drops any summary that covered removed turns.
+- Tune it per template (`window`, `compactAt`, `keepTurns`, `auto`) or set `context: false` (or `auto: false`) to turn automatic compaction off.
+
+```yaml
+context:
+  window: 200000   # when the provider or model does not say
+  compactAt: 0.75  # share of the window that triggers a summary
+  keepTurns: 4     # recent user turns left untouched
+  auto: true
+```
+
+## Lifecycle hooks
+
+Hooks run fixed commands, HTTP calls or a small model check at known points in a run, so behaviour does not depend on what the model decides. Configure them in a template's `harness.yaml` or in `<data>/hooks.yaml` (merged after the template's), then see what is in force with `enclave hooks` or `GET /api/hooks`.
+
+- Events: `session_start`, `pre_tool`, `post_tool`, `post_edit`, `stop`, `pre_compact`. Only `pre_tool` can block; `post_*` and `stop` observe.
+- Types: `command` (stdin gets the JSON payload; print `{"decision":"allow|deny|ask","reason":"…"}` to decide), `http` (the payload is POSTed to the URL) and `prompt` (the routed small model is asked for the same JSON). A crash or timeout is a warning, not a stopped run.
+- Hooks are configuration, never model output, and the admin policy can turn them off (`hooks: false`) or allow only some events (`hooks: { allow: [pre_tool, post_edit] }`); `hooksSandbox: true` runs command hooks through the shell sandbox.
+
+```yaml
+hooks:
+  - event: pre_tool
+    tools: [run_shell]
+    command: node scripts/check-command.mjs
+  - event: post_edit
+    command: npm run lint --silent
+    timeoutMs: 30000
+```
+
 ## Projects
 
 A project groups chats around one piece of work, like Claude.ai Projects. Make one in the app's sidebar (double-click or "Instructions, folder, memory and files…" to edit) or with `enclave projects new "Acme rebrand" --folder ~/clients/acme`.
@@ -168,7 +219,7 @@ Attachments are copied into `attachments/` in the workspace; nothing is uploaded
 
 - **Preview pane (app):** when the assistant writes a file, the app shows it beside the chat and redraws it as it changes. It handles web pages (with Fit, Tablet and Phone widths), Word, PowerPoint, Excel, CSV, PDF, Markdown, images and code. Turn off **Follow edits** to keep it on one file. Ctrl/Cmd+\\ toggles the pane.
 - **Diff before approval:** the permit for `write_file` and `edit_file` shows the exact lines added and removed, in the app and the TUI.
-- **Undo:** before a chat first changes a file, the original is kept. Put one file or all of them back from the rail, the preview pane, or `/undo` in the TUI (`/changes` lists them). Shell commands are not tracked.
+- **Undo:** before a chat first changes a file, the original is kept. Put one file or all of them back from the rail, the preview pane, or `/undo` in the TUI (`/changes` lists them). Shell commands are not tracked. **Rewind** in the rail goes further: back to any earlier turn, with its artifacts and files.
 - **Search chats** (Ctrl/Cmd+K), **copy** buttons on replies and code blocks, and **export** of a chat as Markdown into `exports/` (Ctrl/Cmd+Shift+E, or `/export` in the TUI).
 
 ## Artifacts
