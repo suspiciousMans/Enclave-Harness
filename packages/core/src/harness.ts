@@ -1,4 +1,5 @@
 import { ASIDE_SYSTEM, asideMessages } from "./aside.js";
+import { PermissionGate, levelPolicy } from "./permissions.js";
 import { Guard, type GuardNote, type GuardSettings } from "./guard.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -74,6 +75,8 @@ export interface HarnessOptions {
   memoryAuto?: boolean;
   /** Smart routing: which models handle easy and hard tasks. */
   routing?: RoutingSettings;
+  /** The permission level and its password; one gate can be shared across reloads so the level survives them. */
+  permissions?: PermissionGate;
 }
 
 interface RegisteredTool extends Tool {
@@ -86,6 +89,8 @@ export class Harness {
   readonly tools = new Map<string, RegisteredTool>();
   skills: Skill[] = [];
   readonly workspace: string;
+  /** How much it may do without asking; checked at every tool call, so a change applies at once. */
+  readonly permissions: PermissionGate;
   /** Loop and hallucination guard settings; can be changed between runs. */
   guardSettings: GuardSettings = {};
   /** Subagent switches and limits; can be changed between runs. */
@@ -136,6 +141,7 @@ export class Harness {
     this.disabledSkills = opts.disabledSkills ?? [];
     this.starterSkills = opts.starterSkills;
     this.instructions = opts.instructions?.trim() || undefined;
+    this.permissions = opts.permissions ?? new PermissionGate();
     this.guardSettings = opts.guard ?? {};
     this.subagentSettings = opts.subagents ?? {};
     this.memory = new MemoryBook(path.join(this.dataDir, "memory", `${template.id}.md`));
@@ -1181,12 +1187,16 @@ export class Harness {
             content = `Unknown tool: ${c.name}`;
             isError = true;
             decision = "denied";
-          } else if (tool.policy === "ask" && !(await this.ask(c, opts, change))) {
+          } else if (levelPolicy(this.permissions.level, c.name, tool.policy) === "deny") {
+            content = `Not allowed: ${c.name} would change something, and permissions are set to read only. Say what you would have done instead.`;
+            isError = true;
+            decision = "denied";
+          } else if (levelPolicy(this.permissions.level, c.name, tool.policy) === "ask" && !(await this.ask(c, opts, change))) {
             content = "The user declined this action.";
             isError = true;
             decision = "declined";
           } else {
-            if (tool.policy === "ask") decision = "approved";
+            if (tool.policy === "ask" && levelPolicy(this.permissions.level, c.name, tool.policy) === "ask") decision = "approved";
             try {
               if (opts.sessionId && (c.name === "write_file" || c.name === "edit_file") && typeof c.input.path === "string") {
                 try {

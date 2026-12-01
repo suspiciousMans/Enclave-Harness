@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { cleanSubagentSettings } from "./subagents.js";
 import path from "node:path";
+import { cleanPermissions } from "./permissions.js";
 import { appDataDir, configFile } from "./paths.js";
 
 /** Per-user settings. API keys live here or in env vars, never in templates. */
@@ -36,6 +37,8 @@ export interface UserConfig {
   animation?: "shred" | "ledger" | "seal" | "minimal";
   /** Smart routing between a small and a large model. */
   routing?: import("./router.js").RoutingSettings;
+  /** How much the assistant may do without asking, and the password hash for full access. */
+  permissions?: import("./permissions.js").PermissionSettings;
   /** Pick up lasting facts from chats by itself (default on). */
   memoryAuto?: boolean;
   /** Workspaces opened recently, newest first. */
@@ -73,6 +76,7 @@ export function cleanConfig(raw: unknown): UserConfig {
   if (isObject(raw.guard)) c.guard = { ...(typeof raw.guard.enabled === "boolean" ? { enabled: raw.guard.enabled } : {}), ...(typeof raw.guard.maxNudges === "number" && raw.guard.maxNudges >= 1 && raw.guard.maxNudges <= 20 ? { maxNudges: Math.round(raw.guard.maxNudges) } : {}) };
   if (isObject(raw.subagents)) c.subagents = cleanSubagentSettings(raw.subagents);
   if (isObject(raw.routing)) c.routing = { ...(typeof raw.routing.enabled === "boolean" ? { enabled: raw.routing.enabled } : {}), ...(isText(raw.routing.small) ? { small: raw.routing.small } : {}), ...(isText(raw.routing.large) ? { large: raw.routing.large } : {}), ...(typeof raw.routing.cloud === "boolean" ? { cloud: raw.routing.cloud } : {}) };
+  if (isObject(raw.permissions)) c.permissions = cleanPermissions(raw.permissions);
   if (typeof raw.memoryAuto === "boolean") c.memoryAuto = raw.memoryAuto;
   if (isObject(raw.voice)) c.voice = raw.voice as UserConfig["voice"];
   if (isObject(raw.mcp)) c.mcp = Object.fromEntries(Object.entries(raw.mcp).filter(([, v]) => isObject(v))) as UserConfig["mcp"];

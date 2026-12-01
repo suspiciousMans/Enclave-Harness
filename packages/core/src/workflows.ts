@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { Harness } from "./harness.js";
+import { levelPolicy } from "./permissions.js";
 import { describeSchedule, nextRun, parseSchedule } from "./scheduler.js";
 import { confine } from "./tools/builtin.js";
 import type { Message } from "./types.js";
@@ -486,7 +487,9 @@ export class WorkflowRunner {
         const tool = h.tools.get(step.tool!);
         if (!tool || tool.policy === "deny") throw new Error(`the tool ${step.tool} is not available`);
         const input = fillDeep(step.input ?? {}, v) as Record<string, unknown>;
-        if (tool.policy === "ask" && !(await this.wait(run, { step: step.id, kind: "tool", message: `Run ${step.tool}?`, tool: step.tool, input }, signal))) throw new Error(`${step.tool} was declined`);
+        const eff = levelPolicy(h.permissions.level, step.tool!, tool.policy);
+        if (eff === "deny") throw new Error(`${step.tool} is not allowed: permissions are read only`);
+        if (eff === "ask" && !(await this.wait(run, { step: step.id, kind: "tool", message: `Run ${step.tool}?`, tool: step.tool, input }, signal))) throw new Error(`${step.tool} was declined`);
         return await tool.run(input, { workspace: h.workspace, signal, sandbox: h.sandbox, dataDir: h.dataDir });
       }
       case "branch":

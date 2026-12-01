@@ -440,6 +440,13 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return data as T;
 }
 
+export type PermissionLevel = "readonly" | "ask" | "edits" | "trusted" | "full";
+export interface PermissionView {
+  level: PermissionLevel;
+  hasPassword: boolean;
+  levels: { id: PermissionLevel; label: string; text: string; locked: boolean }[];
+}
+
 export const api = {
   info: () => req<Info>("GET", "/api/info"),
   templates: () => req<{ id: string; name: string; description?: string }[]>("GET", "/api/templates"),
@@ -548,6 +555,10 @@ export const api = {
   },
   btw: (id: string, question: string, model?: string) => req<{ answer: string; running: boolean }>("POST", `/api/sessions/${id}/btw`, { question, model }),
   stop: (id: string) => req<{ ok: true }>("POST", `/api/sessions/${id}/stop`),
+  permissions: () => req<PermissionView>("GET", "/api/permissions"),
+  setPermission: (level: PermissionLevel, password?: string) => req<PermissionView>("POST", "/api/permissions", { level, password }),
+  setPermissionPassword: (next: string, current?: string) => req<PermissionView>("POST", "/api/permissions/password", { next, current }),
+  clearPermissionPassword: (current?: string) => req<PermissionView>("DELETE", "/api/permissions/password", { current }),
   stopSubagent: (id: string, sub: string) => req<{ ok: boolean }>("POST", `/api/sessions/${id}/stop-subagent`, { id: sub }),
   skills: () => req<SkillInfo[]>("GET", "/api/skills"),
   skill: (name: string) => req<SkillInfo>("GET", `/api/skills/${encodeURIComponent(name)}`),

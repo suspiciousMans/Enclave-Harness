@@ -123,6 +123,20 @@ A project groups chats around one piece of work, like Claude.ai Projects. Make o
 
 Built-ins: `read_file`, `write_file`, `edit_file`, `list_dir`, `search_files` (glob + regex), `run_shell` (bash or PowerShell), `fetch_url`, `update_plan` (a checklist shown beside the chat), `memory`, `load_skill`, `save_skill`, plus every tool from configured MCP servers (stdio or HTTP). File and shell tools are confined to the workspace folder. Each tool is `allow`, `ask` or `deny` in the template; `ask` pauses for approval (a modal in the TUI, an Allow card in the app, with "always allow in this chat").
 
+### Permission slider
+
+How much the assistant may do without asking, from the composer (app), Settings, `/permissions` (CLI chat) or `enclave permissions`. It only moves tools that would ask; tools the template or admin policy deny stay denied.
+
+| Level | What happens |
+|---|---|
+| Read only | Anything that would change something is refused |
+| Ask first | The template's rules (default) |
+| Edit files | Writes and edits in the working folder, and saved skills, run without asking |
+| Trusted | Also sandboxed commands and browser actions; email, calendar and connectors still ask |
+| Full access | Never asks. Needs a password, and is never saved: the next start is back at Trusted |
+
+Set the password with `enclave permissions password` or in Settings (scrypt-hashed in `config.json`). Three wrong guesses lock the check for a minute. `enclave --permission full` unlocks one run; non-interactive runs read `ENCLAVE_PERMISSION_PASSWORD`. A change applies at once, even to a run in progress.
+
 ### Sandboxed shell commands
 
 `run_shell` runs inside the operating system's sandbox: bubblewrap on Linux (`apt install bubblewrap`) and the built-in sandbox-exec on macOS. A command can write only to the workspace and temp, cannot read the home folder or the app's data folder, and has no network. Set it per template:
