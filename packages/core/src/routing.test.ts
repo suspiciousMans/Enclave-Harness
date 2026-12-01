@@ -63,3 +63,17 @@ test("auto routing: off or half-configured routing refuses auto cleanly; usage l
   fs.appendFileSync(path.join(dir, "u", fs.readdirSync(path.join(dir, "u"))[0]), "{torn\n");
   assert.equal(log.read(1).length, 1);
 });
+
+test("auto routing: a small model the template does not list still counts, and a large one with no key falls back to it", async () => {
+  const t = resolveTiers(fakeTemplate({ models: [{ id: "big", provider: "p", price: { input: 3, output: 15 } }] }).models, "big", { small: "ollama/mine:7b" }, (ref) => (ref.startsWith("ollama/") ? { id: ref.slice(7), provider: "ollama", local: true } : undefined));
+  assert.equal(t.small?.id, "mine:7b");
+
+  const dir = tmp();
+  const tpl = fakeTemplate({ models: [{ id: "tiny", provider: "small", local: true }, { id: "big", provider: "large", price: { input: 2, output: 10 } }], defaultModel: "tiny" });
+  const h = await Harness.create(tpl, { policy: null, dataDir: dir, workspace: dir, routing: { enabled: true } });
+  h.providers.set("small", { id: "small", generate: async () => say("local answer") });
+  h.providers.set("large", { id: "large", generate: async () => { throw new Error("Could not resolve authentication method."); } });
+  const notes: string[] = [];
+  await h.run([h.userMessage("Analyse this contract and list the risks")], { emit: (e) => e.type === "notice" && notes.push(e.text), approve: async () => true, model: "auto", sessionId: "s2" });
+  assert.ok(notes.some((n) => /not set up.*Using tiny/.test(n)), notes.join(" | "));
+});

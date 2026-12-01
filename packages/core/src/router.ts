@@ -33,8 +33,9 @@ export function routeTask(text: string, o: { attachments?: number; history?: num
 }
 
 /** The models behind each tier for a template's list, with the person's choices applied. */
-export function resolveTiers(models: ModelConfig[], defaultModel: string, s: RoutingSettings = {}): { small?: ModelConfig; large?: ModelConfig } {
-  const find = (ref?: string) => (ref ? models.find((m) => m.id === ref || `${m.provider}/${m.id}` === ref) : undefined);
+export function resolveTiers(models: ModelConfig[], defaultModel: string, s: RoutingSettings = {}, adhoc?: (ref: string) => ModelConfig | undefined): { small?: ModelConfig; large?: ModelConfig } {
+  // A model the template does not list (an Ollama model pulled by hand) still counts when its provider exists.
+  const find = (ref?: string) => (ref ? models.find((m) => m.id === ref || `${m.provider}/${m.id}` === ref) ?? adhoc?.(ref) : undefined);
   const small = find(s.small) ?? models.find((m) => m.local);
   const large = find(s.large) ?? models.find((m) => !m.local && m.price && m !== small) ?? models.find((m) => m.id === defaultModel && m !== small) ?? models.find((m) => m !== small);
   return { small, large };

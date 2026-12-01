@@ -664,7 +664,13 @@ export class Harness {
 
   /** The models behind "auto" (smart routing), and whether routing is on. */
   get tiers() {
-    return resolveTiers(this.template.models, this.template.defaultModel, this.routing);
+    return resolveTiers(this.template.models, this.template.defaultModel, this.routing, (ref) => {
+      const slash = ref.indexOf("/");
+      if (slash <= 0 || !this.providers.has(ref.slice(0, slash))) return undefined;
+      const provider = ref.slice(0, slash);
+      const adhoc: ModelConfig = { id: ref.slice(slash + 1), provider, ...(["ollama", "lmstudio", "llamacpp"].includes(provider) ? { local: true } : {}) };
+      return modelAllowed(this.policy, adhoc, this.template) ? adhoc : undefined;
+    });
   }
 
   get routingOn(): boolean {
@@ -685,7 +691,7 @@ export class Harness {
     // Allow ad-hoc "provider/model" references not listed in the template.
     const slash = want.indexOf("/");
     if (slash > 0 && this.providers.has(want.slice(0, slash))) {
-      const adhoc = { id: want.slice(slash + 1), provider: want.slice(0, slash) };
+      const adhoc: ModelConfig = { id: want.slice(slash + 1), provider: want.slice(0, slash), ...(["ollama", "lmstudio", "llamacpp"].includes(want.slice(0, slash)) ? { local: true } : {}) };
       if (!modelAllowed(this.policy, adhoc, this.template)) throw new Error(`Your organisation's policy does not allow the model ${want}.`);
       return adhoc;
     }
@@ -1060,6 +1066,16 @@ export class Harness {
             const kept = guard.takeText().trim();
             result = { message: { role: "assistant", content: [{ type: "text", text: kept || "…" }] }, stopReason: "end_turn" };
             break;
+          }
+          // Auto picked the large model but it cannot be used (no key set): answer with the small one instead of failing.
+          const small = this.tiers.small;
+          if (route === "large" && first < 0 && !opts.signal?.aborted && small && small !== mc && /authentication|api key|apikey|401|unauthori[sz]ed/i.test(String((e as Error).message))) {
+            opts.emit({ type: "notice", text: `${mc.label ?? mc.id} is not set up (${(e as Error).message.slice(0, 80)}). Using ${small.label ?? small.id} instead.` });
+            mc = small;
+            provider = this.providers.get(small.provider) ?? provider;
+            route = "small";
+            escalateTo = undefined;
+            continue;
           }
           // Before anything streamed, an unreachable model falls back to the agent's next one.
           if (opts.signal?.aborted || first >= 0 || ci + 1 >= candidates.length) throw e;
