@@ -650,9 +650,9 @@ export async function startServer(opts: ServerOptions) {
       if (a === "routing") {
         if (req.method === "GET") return send(res, 200, routingView());
         if (req.method === "PUT") {
-          const { enabled, small, large } = await body(req);
+          const { enabled, small, large, cloud } = await body(req);
           const ok = (v: unknown) => typeof v === "string" && v.length < 200;
-          cfg = { ...cfg, routing: { enabled: !!enabled, ...(ok(small) && small ? { small } : {}), ...(ok(large) && large ? { large } : {}) } };
+          cfg = { ...cfg, routing: { enabled: !!enabled, ...(ok(small) && small ? { small } : {}), ...(ok(large) && large ? { large } : {}), ...(typeof cloud === "boolean" ? { cloud } : {}) } };
           writeConfig(cfg, base);
           harness!.routing = cfg.routing!;
           return send(res, 200, routingView());

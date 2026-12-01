@@ -7,6 +7,8 @@ export interface RoutingSettings {
   small?: string;
   /** Model ref for hard tasks. Default: the first cloud model with a price, else the template default. */
   large?: string;
+  /** Let Auto send hard requests to a cloud model. Off unless turned on: by default Auto never leaves this machine. */
+  cloud?: boolean;
 }
 
 export type Tier = "small" | "large";

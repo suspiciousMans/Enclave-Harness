@@ -567,7 +567,8 @@ export class Harness {
   /** One plain question to a model, with no tools: the small model for quick jobs, the large one when quality matters. */
   async complete(system: string, prompt: string, o: { quality?: boolean; model?: string; maxTokens?: number; signal?: AbortSignal } = {}): Promise<string> {
     const tiers = this.routingOn ? this.tiers : undefined;
-    const mc = o.model ? this.model(o.model) : o.quality ? tiers?.large ?? this.model() : tiers?.small ?? this.model();
+    const large = tiers?.large && this.mayUse(tiers.large) ? tiers.large : undefined;
+    const mc = o.model ? this.model(o.model) : o.quality ? large ?? tiers?.small ?? this.model() : tiers?.small ?? this.model();
     const provider = this.providers.get(mc.provider);
     if (!provider) throw new Error(`Provider not configured: ${mc.provider}`);
     const turn = await provider.generate({ model: mc.id, system, messages: [{ role: "user", content: [{ type: "text", text: prompt }] }], tools: [], maxTokens: o.maxTokens ?? 800, signal: o.signal });
@@ -671,6 +672,11 @@ export class Harness {
       const adhoc: ModelConfig = { id: ref.slice(slash + 1), provider, ...(["ollama", "lmstudio", "llamacpp"].includes(provider) ? { local: true } : {}) };
       return modelAllowed(this.policy, adhoc, this.template) ? adhoc : undefined;
     });
+  }
+
+  /** Auto only uses a cloud model when the person turned that on; local models are always fine. */
+  mayUse(m: ModelConfig): boolean {
+    return !!m.local || !!this.routing.cloud;
   }
 
   get routingOn(): boolean {
@@ -896,10 +902,12 @@ export class Harness {
       const lastText = last?.content.map((p) => (p.type === "text" && !p.hidden ? p.text : "")).join("\n") ?? "";
       const attachments = last?.content.filter((p) => p.type === "image" || (p.type === "text" && p.files?.length)).length ?? 0;
       const pick = routeTask(lastText, { attachments, history: messages.length });
-      route = pick.tier;
-      mc = pick.tier === "small" ? tiers.small : tiers.large;
-      if (pick.tier === "small") escalateTo = tiers.large;
-      opts.emit({ type: "notice", text: `Auto: ${mc.label ?? mc.id} (${pick.reason}).` });
+      // Local-only (the default): a hard request stays on the small model unless the person allowed the cloud for Auto.
+      const kept = pick.tier === "large" && !this.mayUse(tiers.large);
+      route = kept ? "small" : pick.tier;
+      mc = route === "small" ? tiers.small : tiers.large;
+      if (route === "small" && this.mayUse(tiers.large)) escalateTo = tiers.large;
+      opts.emit({ type: "notice", text: `Auto: ${mc.label ?? mc.id} (${pick.reason}${kept ? "; kept on this machine, cloud is off for Auto" : ""}).` });
     } else mc = this.model(candidates[0]);
     let provider = this.providers.get(mc.provider);
     if (!provider) throw new Error(`Provider not configured: ${mc.provider}`);

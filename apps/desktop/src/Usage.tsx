@@ -128,8 +128,8 @@ function RoutingCard(props: { info: Info; routing: UsageSummary["routing"]; onCh
   const r = props.routing;
   const [err, setErr] = useState("");
   const models = props.info.models.filter((m) => !m.auto);
-  const save = (patch: Partial<{ enabled: boolean; small: string; large: string }>) =>
-    api.setRouting({ enabled: r.wanted, small: r.settings.small, large: r.settings.large, ...patch }).then(
+  const save = (patch: Partial<{ enabled: boolean; small: string; large: string; cloud: boolean }>) =>
+    api.setRouting({ enabled: r.wanted, small: r.settings.small, large: r.settings.large, cloud: !!r.settings.cloud, ...patch }).then(
       () => (setErr(""), props.onChanged()),
       (e) => setErr((e as Error).message),
     );
@@ -145,7 +145,14 @@ function RoutingCard(props: { info: Info; routing: UsageSummary["routing"]; onCh
         <span className={`switch ${r.wanted ? "on" : ""}`} />
         <span className="grow">
           <span className="label">Use Auto for new chats</span>
-          <span className="muted small"> Hard tasks may go to the cloud model. Chats on a local model alone never leave this machine.</span>
+          <span className="muted small"> Easy and hard tasks run on this machine unless you allow the cloud below.</span>
+        </span>
+      </button>
+      <button className="memory-auto" role="switch" aria-checked={!!r.settings.cloud} onClick={() => save({ cloud: !r.settings.cloud })}>
+        <span className={`switch ${r.settings.cloud ? "on" : ""}`} />
+        <span className="grow">
+          <span className="label">Let Auto use the cloud for hard tasks</span>
+          <span className="muted small"> Off by default. When on, requests Auto rates as hard (and chats where the small model struggles) are sent to the large model if it is a cloud model.</span>
         </span>
       </button>
       <div className="route-pick">

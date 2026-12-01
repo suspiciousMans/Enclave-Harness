@@ -27,7 +27,7 @@ test("router: short questions go small, analysis, code and attachments go large"
 test("auto routing: picks by request and logs usage and what it saved", async () => {
   const dir = tmp();
   const tpl = fakeTemplate({ models: [{ id: "tiny", provider: "small", local: true }, { id: "big", provider: "large", price: { input: 2, output: 10 } }], defaultModel: "tiny" });
-  const h = await Harness.create(tpl, { policy: null, dataDir: dir, workspace: dir, routing: { enabled: true } });
+  const h = await Harness.create(tpl, { policy: null, dataDir: dir, workspace: dir, routing: { enabled: true, cloud: true } });
   assert.equal(h.routingOn, true);
   const used: string[] = [];
   h.providers.set("small", { id: "small", generate: async () => (used.push("small"), say("4")) });
@@ -55,7 +55,7 @@ test("auto routing: picks by request and logs usage and what it saved", async ()
 
 test("auto routing: off or half-configured routing refuses auto cleanly; usage log survives torn lines", async () => {
   const dir = tmp();
-  const h = await Harness.create(fakeTemplate(), { policy: null, dataDir: dir, workspace: dir, routing: { enabled: true } });
+  const h = await Harness.create(fakeTemplate(), { policy: null, dataDir: dir, workspace: dir, routing: { enabled: true, cloud: true } });
   assert.equal(h.routingOn, false, "one model cannot be routed");
   await assert.rejects(h.run([h.userMessage("hi")], { emit: () => {}, approve: async () => true, model: "auto" }), /small and a large/);
   const log = new UsageLog(path.join(dir, "u"));
@@ -70,10 +70,23 @@ test("auto routing: a small model the template does not list still counts, and a
 
   const dir = tmp();
   const tpl = fakeTemplate({ models: [{ id: "tiny", provider: "small", local: true }, { id: "big", provider: "large", price: { input: 2, output: 10 } }], defaultModel: "tiny" });
-  const h = await Harness.create(tpl, { policy: null, dataDir: dir, workspace: dir, routing: { enabled: true } });
+  const h = await Harness.create(tpl, { policy: null, dataDir: dir, workspace: dir, routing: { enabled: true, cloud: true } });
   h.providers.set("small", { id: "small", generate: async () => say("local answer") });
   h.providers.set("large", { id: "large", generate: async () => { throw new Error("Could not resolve authentication method."); } });
   const notes: string[] = [];
   await h.run([h.userMessage("Analyse this contract and list the risks")], { emit: (e) => e.type === "notice" && notes.push(e.text), approve: async () => true, model: "auto", sessionId: "s2" });
   assert.ok(notes.some((n) => /not set up.*Using tiny/.test(n)), notes.join(" | "));
+});
+
+test("auto routing: local-only by default, hard requests never reach the cloud model", async () => {
+  const dir = tmp();
+  const tpl = fakeTemplate({ models: [{ id: "tiny", provider: "small", local: true }, { id: "big", provider: "large", price: { input: 2, output: 10 } }], defaultModel: "tiny" });
+  const h = await Harness.create(tpl, { policy: null, dataDir: dir, workspace: dir, routing: { enabled: true } });
+  const used: string[] = [];
+  h.providers.set("small", { id: "small", generate: async () => (used.push("small"), say("ok")) });
+  h.providers.set("large", { id: "large", generate: async () => (used.push("large"), say("cloud")) });
+  const notes: string[] = [];
+  await h.run([h.userMessage("Analyse this contract and list the risks")], { emit: (e) => e.type === "notice" && notes.push(e.text), approve: async () => true, model: "auto", sessionId: "s3" });
+  assert.deepEqual(used, ["small"]);
+  assert.match(notes[0], /kept on this machine/);
 });
