@@ -63,6 +63,8 @@ export class OpenAICompatProvider implements Provider {
         model: req.model,
         max_tokens: req.maxTokens,
         stream: true,
+        // Without this, streamed replies carry no token counts (OpenAI, Ollama, LM Studio, OpenRouter...), so usage and cost stay empty.
+        stream_options: { include_usage: true },
         messages: toOpenAI(req.system, req.messages) as never,
         // Only sent when the template says the model can reason; servers differ on the lowest step.
         ...(req.thinking && withThinking ? { reasoning_effort: req.thinking === "off" ? (this.local ? "none" : "minimal") : req.thinking === "max" ? "high" : req.thinking } : {}),

@@ -213,7 +213,7 @@ export interface RoutingView {
   wanted: boolean;
   small?: string;
   large?: string;
-  settings: { enabled?: boolean; small?: string; large?: string };
+  settings: { enabled?: boolean; small?: string; large?: string; cloud?: boolean };
 }
 export interface UsageSummary {
   days: number;
@@ -580,7 +580,7 @@ export const api = {
   patchMcp: (name: string, b: { disabled?: boolean; policy?: ToolPolicy; tool?: { name: string; policy: ToolPolicy } }) => req<McpState>("PATCH", `/api/mcp/${encodeURIComponent(name)}`, b),
   removeMcp: (name: string) => req<McpState>("DELETE", `/api/mcp/${encodeURIComponent(name)}`),
   usage: (days: number) => req<UsageSummary>("GET", `/api/usage?days=${days}`),
-  setRouting: (r: { enabled: boolean; small?: string; large?: string }) => req<RoutingView>("PUT", "/api/routing", r),
+  setRouting: (r: { enabled: boolean; small?: string; large?: string; cloud?: boolean }) => req<RoutingView>("PUT", "/api/routing", r),
   git: () => req<GitState>("GET", "/api/git"),
   gitDiff: (path?: string) => req<{ lines: DiffLine[]; truncated: boolean }>("GET", `/api/git/diff${path ? `?path=${encodeURIComponent(path)}` : ""}`),
   gitInit: () => req<GitState>("POST", "/api/git/init", {}),

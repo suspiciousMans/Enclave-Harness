@@ -169,7 +169,7 @@ ${ui.label("usage")}
               [--project <id>]         Chat or run inside a project (its instructions and files)
 ${GIT_HELP}
   enclave usage [--days 30]           Tokens and cost by model, and what auto routing saved
-  enclave routing [on|off|small|large <model>]   Easy tasks on a small model, hard ones on a large one
+  enclave routing [on|off|cloud on|off|small|large <model>]   Easy tasks on a small model, hard ones on a large one
   enclave connectors [test <name>]    Email, calendar and drive connectors and MCP servers
 ${CONNECTOR_HELP}
   enclave mcp serve <name>            Serve a built-in connector over MCP (stdio) to other apps

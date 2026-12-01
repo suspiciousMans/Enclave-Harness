@@ -31,6 +31,7 @@ export function routingLines(harness: Harness, args: string[]): string[] {
   const r = { ...(cfg.routing ?? {}) };
   const out: string[] = [];
   if (sub === "on" || sub === "off") r.enabled = sub === "on";
+  else if (sub === "cloud" && (v === "on" || v === "off")) r.cloud = v === "on";
   else if ((sub === "small" || sub === "large") && v) {
     try {
       harness.model(v);
@@ -41,7 +42,7 @@ export function routingLines(harness: Harness, args: string[]): string[] {
   } else if (sub === "reset") {
     r.small = undefined;
     r.large = undefined;
-  } else if (sub) out.push(ui.red("usage: routing [on|off|small <model>|large <model>|reset]"));
+  } else if (sub) out.push(ui.red("usage: routing [on|off|cloud on|cloud off|small <model>|large <model>|reset]"));
   if (sub) {
     writeConfig({ ...cfg, routing: JSON.parse(JSON.stringify(r)) });
     harness.routing = r;
@@ -49,6 +50,7 @@ export function routingLines(harness: Harness, args: string[]): string[] {
   const t = harness.tiers;
   const ref = (m?: { provider: string; id: string }) => (m ? `${m.provider}/${m.id}` : ui.mute("none"));
   out.push(` ${ui.label("smart routing")} ${harness.routingOn ? ui.bold("on") : r.enabled ? ui.amber("on, but needs a small and a large model") : "off"}`);
+  out.push(` ${ui.label("cloud")}         ${r.cloud ? ui.amber("on: hard requests may go to the large model if it is a cloud model") : "off: Auto stays on this machine"}`);
   out.push(` ${ui.label("easy tasks")}    ${ref(t.small)}`, ` ${ui.label("hard tasks")}    ${ref(t.large)}`);
   out.push(ui.mute(" Use it with: -m auto (the default while it is on). Easy = short, simple requests; the small model hands over to the large one if it struggles."));
   return out;
