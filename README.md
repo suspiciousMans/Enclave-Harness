@@ -20,6 +20,8 @@ packages/cli          `enclave` command: full-screen terminal UI, run, skills, l
 apps/desktop          Tauri + React desktop app (launches the engine as a sidecar)
 ```
 
+Planning: [docs/ROADMAP.md](docs/ROADMAP.md) for the milestone plan (hooks, plan mode, rewind, compaction) and its ranked backlog, and [docs/IMPROVEMENT-PLAN.md](docs/IMPROVEMENT-PLAN.md) for the wider list of proposed improvements.
+
 ## Quick start
 
 ```bash
