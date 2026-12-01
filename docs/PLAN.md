@@ -6,9 +6,9 @@ This is the single plan for Enclave Harness. It merges the two planning document
 used to sit side by side — `docs/ROADMAP.md`, which planned four control features and
 ranked the work after them, and `docs/IMPROVEMENT-PLAN.md`, a ten-item review of the
 same runtime — into one document with one ranked backlog. Nothing from either is lost:
-work that appeared in both is folded into a single entry carrying both references, the
-review's ten ideas are ranked alongside everything else, items the code already ships
-are marked done, and §13 maps every old number to its new home. The source files are
+work that appeared in both is folded into a single entry carrying both references,
+each of the review's ten ideas is accounted for (nine ranked, one shipped), and §13
+maps every old number to its new home. The source files are
 superseded by this one; their full text stays in Git history.
 
 The first four milestones close table-stakes gaps against current harnesses —
@@ -23,8 +23,8 @@ ranked backlog (§8) then orders everything else by value, fit and effort.
 ## 1. What exists today
 
 Enclave Harness is a local-first agent runtime with a CLI and a desktop app (Tauri +
-React). Everything the plan touches is in the engine both surfaces run
-(`packages/core`); the plan extends it, it does not replace it.
+React). The engine work is in `packages/core`, which both surfaces run; the plan
+extends it, it does not replace it.
 
 - `packages/core` — agent loop, LLM providers (Anthropic, OpenAI-compatible, Ollama,
   Enclave OS), tool registry, MCP connectors, approvals, audit log, memory, skills,
@@ -479,7 +479,7 @@ Waves are batches by rank; the four milestones come before Wave 2.
 
 | Wave | Ranks | What it is for |
 |---|---|---|
-| **Wave 2** | 1–6 | Do immediately after Milestone D: each removes a failure we can reproduce today, or is a 1–2 day observability win. |
+| **Wave 2** | 1–6 | Do immediately after Milestone D: each removes a failure we can reproduce today (unsupported models, no CI path, unevidenced fixes, no interop context), or is a 1–2 day observability win. |
 | **Wave 3** | 7–14 | Cheap and self-contained capability work; do it between larger bets. |
 | **Wave 4** | 15–18 | Needs security or design work before code (push approval, key storage, signing, eval baselines). |
 | **Wave 5** | 19–22 | Parity/quality, each large enough to be its own release. |
@@ -496,7 +496,7 @@ merged here.
 | 3 | **Headless contract**: `enclave run --json` JSONL events, `--output-schema`, exit codes, `--max-cost`, `--resume` | CI, scripting, integration tests; Codex's `exec` is the benchmark | S–M | 10.0 | 2 | R3 |
 | 4 | **`about` tool for the assistant** (version, template, model, permission level, sandbox, routing) | The assistant cannot report its own runtime; the local API already knows these facts | S | 10.0 | 2 | I1 |
 | 5 | **Verification loop** (`checks: test/lint/typecheck`, run after edits, feed failures back) | Turns "it says it fixed it" into evidence; pairs with goal mode | M | 8.3 | 2 | R4 |
-| 6 | **Streaming shell output** (emit deltas from `run_shell`; keep the buffered result for compatibility) | Builds, test suites and installs show no live progress today, and stdout/stderr arrive merged | M | 8.0 | 2 | I2 |
+| 6 | **Streaming shell output** (emit deltas from `run_shell`; keep the buffered result for compatibility) | Builds, test suites and installs show no live progress today, and stdout/stderr arrive merged | S–M | 8.0 | 2 | I2 |
 | 7 | **Session recall tool** (`search_sessions` over `SessionStore.search`) | Memory covers facts, not history; cheap and immediately useful | S | 7.5 | 3 | R5 |
 | 8 | **Local OCR** (tesseract) for scanned PDFs | README already names it as a gap; common document workflow | S–M | 7.5 | 3 | R6 + I7 |
 | 9 | **Local model manager** (pull/remove, context/VRAM fit, quant hints, capability badges) | Makes Ollama failures self-explanatory; pairs with #1 | S–M | 7.5 | 3 | R7 |
@@ -587,7 +587,7 @@ result for backward compatibility.
 
 **Impact:** Makes the shell tool usable for long jobs; big quality-of-life improvement.
 
-**Effort:** Medium (2–4 days).
+**Effort:** Small–medium (2–4 days).
 
 ### 3. Memory summarization and roll-up — rank 11
 
@@ -731,14 +731,14 @@ the owner's sign-off before they become decisions.
 5. Should compaction summaries be user-editable? Proposal: show them, allow "compact
    differently" by editing the summary on retry — defer.
 6. Which template should backlog work target first — the default one or a
-   client-specific one? Proposal (new here): the default template, since client templates extend
-   it; `client-example` only for branding-specific checks.
-7. Which search API should back `search_web`? Proposal (new here): keep the tool provider-agnostic
-   (a `search:` template field), default to the existing Brave connector key, and allow
-   any HTTP endpoint.
+   client-specific one? Proposal (new here): the default template, since client
+   templates extend it; `client-example` only for branding-specific checks.
+7. Which search API should back `search_web`? Proposal (new here): keep the tool
+   provider-agnostic (a `search:` template field), default to the existing Brave
+   connector key, and allow any HTTP endpoint.
 8. For OCR, is Tesseract acceptable, or should it go through a local vision model via
-   Ollama / Enclave OS? Proposal (new here): Tesseract first (offline, no model download), vision
-   model as a fallback when one is installed.
+   Ollama / Enclave OS? Proposal (new here): Tesseract first (offline, no model
+   download), vision model as a fallback when one is installed.
 9. Which git hosts matter most for remote git (GitHub, GitLab, self-hosted)? Proposal
    (new here): GitHub first (this repo's host), GitLab second, self-hosted via plain
    `git push`.
@@ -826,7 +826,7 @@ so a range such as `#10–#16` covers the seven ranks listed beside it.
 | improvement plan | #8 auto-persist artifacts | Rank 13, §9.8 |
 | improvement plan | #9 remote git | Rank 15, merged with roadmap #9; §9.9 |
 | improvement plan | #10 eval harness | Rank 18, merged with roadmap #12; §9.10 |
-| improvement plan | Tier 1 (#1–#3) and Tier 2 (#4–#10) | Tier 1 → ranks 4, 6, 11; Tier 2 → ranks 12, 14, 8, 13, 15, 18, plus shipped #6 |
+| improvement plan | Tier 1 (#1–#3) and Tier 2 (#4–#10) | Tier 1 → ranks 4, 6, 11; Tier 2 → ranks 12, 14, 8, 13, 15, 18, plus shipped review #6 |
 | improvement plan | Suggested rollout phases | Replaced by the waves in §8 |
 | improvement plan | Open questions 1–4 | §10 questions 6–9 |
 | improvement plan | How to use this plan | §12 |
