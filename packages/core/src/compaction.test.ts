@@ -159,6 +159,19 @@ test("compaction: manual compaction is explicit, refuses a short chat, and leave
   assert.ok(r.tokensAfter < r.tokensBefore);
 });
 
+test("compaction: manual compaction reports the measured prompt, including system and tool overhead", async () => {
+  const dir = tmp();
+  const h = await Harness.create(fakeTemplate({ context: { window: 100000, keepTurns: 2 } }), { policy: null, dataDir: tmp(), workspace: dir });
+  h.providers.set("fake", { id: "fake", generate: async () => say("summary text") });
+  const messages = history(6);
+  const transcript = estimateTokens(messages);
+  const overhead = 9000;
+  const r = await h.compact(messages, { reported: transcript + overhead });
+  assert.ok(r.tokensBefore >= transcript + overhead, "before keeps the measured prompt");
+  assert.ok(r.tokensAfter > overhead, "after keeps the fixed system/tool overhead");
+  assert.ok(r.tokensAfter < r.tokensBefore);
+});
+
 test("compaction: a manual summary is what the next run sends, without summarizing again", async () => {
   const dir = tmp();
   const h = await Harness.create(fakeTemplate({ context: { window: 100000, keepTurns: 2 } }), { policy: null, dataDir: tmp(), workspace: dir });

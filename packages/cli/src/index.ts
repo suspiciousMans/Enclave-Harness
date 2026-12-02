@@ -1224,7 +1224,11 @@ async function chat(harness: Harness) {
         for (const e of entries) console.log(` ${e.ok ? ui.ink("ok ") : red("err")} ${ui.pad(bold(e.tool), 16)} ${mute(e.decision)}  ${mute(short(JSON.stringify(e.input), 60))}`);
       } else if (cmd === "compact") {
         try {
-          const r = await harness.compact(session.messages, { sessionId: session.id });
+          const r = await harness.compact(session.messages, {
+            sessionId: session.id,
+            current: session.lastCompaction ? { cut: session.lastCompaction.cut, summary: session.lastCompaction.summary } : undefined,
+            reported: session.contextUsed ?? session.lastCompaction?.tokensAfter,
+          });
           session.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
           delete session.contextUsed;
           store.save(session);

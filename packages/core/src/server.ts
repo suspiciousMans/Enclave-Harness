@@ -1316,7 +1316,12 @@ export async function startServer(opts: ServerOptions) {
           if (running.has(s.id)) return send(res, 409, { error: "Stop the run before compacting." });
           const { keepTurns } = await body(req);
           try {
-            const r = await harness!.compact(s.messages, { sessionId: s.id, keepTurns: Number(keepTurns) || undefined });
+            const r = await harness!.compact(s.messages, {
+              sessionId: s.id,
+              keepTurns: Number(keepTurns) || undefined,
+              current: s.lastCompaction ? { cut: s.lastCompaction.cut, summary: s.lastCompaction.summary } : undefined,
+              reported: s.contextUsed ?? s.lastCompaction?.tokensAfter,
+            });
             s.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
             delete s.contextUsed;
             store.save(s);

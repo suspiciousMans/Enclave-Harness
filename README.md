@@ -117,13 +117,13 @@ State an outcome and the assistant works toward it on its own: `/goal reconcile 
 Ask for a plan before anything changes: `/plan migrate the notes folder into projects` in the app (or the **Plan** switch), the TUI and plain chat, or `enclave run --plan "<request>"` (add `--approve` to build it in the same command). The assistant researches read-only, writes the plan as an artifact, and sets out numbered steps.
 
 - **Nothing changes until you approve.** Plan mode is an allowlist: only the read-only research tools run (files, search, documents, web pages, read-only mail/calendar/drive, data analysis, skills). Everything else is refused, including subagents, whatever its policy says, so an unknown connector cannot slip a write through.
-- Review the Markdown and the steps above the composer (app), in the side panel (TUI) or in the terminal; edit either one, then **Approve & build**. Sending a comment while a plan is in review revises the plan instead of changing files.
+- Review the Markdown and the steps above the composer (app), in the side panel (TUI) or in the terminal. In the app you can edit either one, then **Approve & build**; edits update the draft in place. The TUI and plain chat show the plan and take `/plan approve` or `/plan discard`. Sending a comment while a plan is in review still runs read-only, so the assistant can revise the plan instead of changing files.
 - `/plan` shows the current plan, `/plan approve` starts the build, `/plan discard` drops it. Discard a plan and the chat carries on as normal.
 - The approved plan stays attached to the chat: every later run sees it, and rewinding past the approval puts it back in review. API: `POST /api/sessions/:id/plan`, `GET|PATCH|DELETE /api/sessions/:id/plan`, `POST /api/sessions/:id/plan/approve`.
 
 ## Rewind
 
-Every turn can be undone as one unit, not just one file. The rail's **Timeline** tab lists the turns and the files each one touched; **Rewind** puts the chat, the artifacts it created and those files back to how they were before that turn, then leaves that request in the composer so you can edit and resend it.
+Every turn can be undone as one unit, not just one file. The rail's **Timeline** tab lists the turns and the files the chat wrote or edited with its file tools; **Rewind** puts the chat, the artifacts it created and those files back to how they were before that turn, then leaves that request in the composer so you can edit and resend it. Changes made through the shell or outside the chat are not tracked.
 
 - In the TUI: `/rewind` lists the turns, `/rewind <n> --yes` restores one. In plain chat: `/rewind <n> --yes [--no-files] [--no-artifacts]`. Files and artifacts are restored unless you say otherwise.
 - Snapshots are content-addressed per mutation, so rewinding restores the right version even after many edits. Up to 50 versions are kept per file; after that, and above the 200 MB chat budget, the oldest versions go first. The pre-chat original is kept separately, so `/undo` keeps working when old versions are pruned.

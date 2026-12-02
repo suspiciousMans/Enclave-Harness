@@ -1021,19 +1021,32 @@ export class Harness {
   /** Compact a chat on request. The transcript is unchanged; only the model's view of it is projected. */
   async compact(
     messages: Message[],
-    opts: { sessionId?: string; keepTurns?: number; signal?: AbortSignal; emit?: (e: AgentEvent) => void } = {},
+    opts: {
+      sessionId?: string;
+      keepTurns?: number;
+      signal?: AbortSignal;
+      emit?: (e: AgentEvent) => void;
+      /** The projection the last provider call saw, when the chat is already compacted. */
+      current?: { cut: number; summary: string };
+      /** The last prompt size the provider reported, which includes the fixed system and tool overhead. */
+      reported?: number;
+    } = {},
   ): Promise<{ cut: number; summary: string; tokensBefore: number; tokensAfter: number }> {
     const keepTurns = opts.keepTurns ?? (typeof this.contextSettings === "object" ? this.contextSettings.keepTurns : undefined) ?? CONTEXT_DEFAULTS.keepTurns;
     const cut = safeCut(messages, Math.max(1, keepTurns));
     if (!cut) throw new Error("This chat needs more turns before it can be compacted.");
     const mc = this.model();
-    const before = estimateTokens(messages);
+    // Report the prompt the next run will send: the transcript plus the system/tool overhead,
+    // which only a measured count (or the previous compaction's after count) tells us.
+    const sent = opts.current && opts.current.cut < messages.length ? projectMessages(messages, opts.current.cut, opts.current.summary) : messages;
+    const overhead = Math.max(0, (opts.reported ?? 0) - estimateTokens(sent));
+    const before = estimateTokens(sent) + overhead;
     await this.fireHooks("pre_compact", { summary: `manual compaction of ${cut} messages` }, { emit: opts.emit, sessionId: opts.sessionId, model: `${mc.provider}/${mc.id}` });
     const key = this.summaryKey(messages, cut, opts.sessionId);
     const summary = this.summaryCache.get(key) ?? (await this.summarize(messages, cut, opts.signal));
     this.summaryCache.set(key, summary);
     if (this.summaryCache.size > 50) this.summaryCache.delete(this.summaryCache.keys().next().value!);
-    return { cut, summary, tokensBefore: before, tokensAfter: estimateTokens(projectMessages(messages, cut, summary)) };
+    return { cut, summary, tokensBefore: before, tokensAfter: estimateTokens(projectMessages(messages, cut, summary)) + overhead };
   }
 
   /**

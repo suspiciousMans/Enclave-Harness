@@ -217,9 +217,9 @@ session field stays the source of truth for status.
 3. On submit, the loop stores the plan as `review`, emits `plan_ready`, and ends the
    run (same pattern as `goal_report`: consume the sentinel after tool results).
 4. GUI shows a plan card above the composer (reuse `GoalCard` layout): rendered
-   markdown, steps, **Approve**, **Edit**, **Discard**. Edits update the plan and push
-   a "revise the plan" turn, still read-only. CLI prints the plan and prompts
-   `[a]pprove [e]dit [d]iscard`.
+   markdown, steps, **Approve**, **Edit**, **Discard**. Edits update the draft in place;
+   they do not start a model turn. The CLI and TUI print the plan and offer
+   `/plan approve` or `/plan discard`; they do not edit it.
 5. Approve sets `status = "approved"` and sends one user turn
    `Implement the approved plan.`; the plan is injected into the system prompt until
    the work ends. Normal permissions return.
@@ -859,3 +859,9 @@ from; the original text remains in Git history.
   but the GUI timeline lists only files and the CLI `/rewind` lists only turn titles.
   The transcript divider reports that earlier turns were summarized but does not expand
   the summary; the summary is stored on the session and sent to the model.
+- **Plan editing.** The app's Edit saves the Markdown and steps in place, with no model
+  turn. The CLI and TUI only show, approve or discard a plan.
+- **Rewind's file scope.** Snapshots are taken by `write_file` and `edit_file`, so the
+  timeline and file restore cover files the chat wrote or edited with those tools.
+  Changes made through `run_shell` or outside the chat are not captured or restored;
+  artifacts are still restored.

@@ -947,7 +947,11 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
       }
       case "compact": {
         void harness
-          .compact(session.messages, { sessionId: session.id })
+          .compact(session.messages, {
+            sessionId: session.id,
+            current: session.lastCompaction ? { cut: session.lastCompaction.cut, summary: session.lastCompaction.summary } : undefined,
+            reported: session.contextUsed ?? session.lastCompaction?.tokensAfter,
+          })
           .then((r) => {
             session.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
             delete session.contextUsed;
