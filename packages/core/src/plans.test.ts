@@ -149,7 +149,10 @@ test("plan cleanup follows the cut: before birth drops it, before approval retur
 
 test("plan mode: input validation and artifact revisions", async () => {
   assert.throws(() => parsePlanInput({ markdown: "short", steps: ["a"] }), /full plan/);
-  assert.throws(() => parsePlanInput({ markdown: "a".repeat(40), steps: [] }), /steps/);
+  assert.throws(() => parsePlanInput({ markdown: "a".repeat(40), steps: [] }), /3 to 8/);
+  assert.throws(() => parsePlanInput({ markdown: "a".repeat(40), steps: ["one"] }), /3 to 8/);
+  assert.throws(() => parsePlanInput({ markdown: "a".repeat(40), steps: ["one", "two"] }), /3 to 8/);
+  assert.throws(() => parsePlanInput({ markdown: "a".repeat(40), steps: Array.from({ length: 9 }, (_, i) => `step ${i}`) }), /3 to 8/);
   assert.equal(parsePlanInput(PLAN_INPUT).steps.length, 3);
 
   const { h, script } = await setup();

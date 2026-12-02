@@ -1196,11 +1196,13 @@ export async function startServer(opts: ServerOptions) {
                 sessionId: s.id,
                 project: s.project,
                 plan: s.plan,
+                contextUsed: s.contextUsed,
                 compaction: s.lastCompaction ? { cut: s.lastCompaction.cut, summary: s.lastCompaction.summary, tokensAfter: s.lastCompaction.tokensAfter } : undefined,
                 emit: (e: AgentEvent) => {
                   emit(e);
                   if (e.type === "compaction") {
                     s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+                    delete s.contextUsed;
                     store.save(s);
                   } else if (e.type === "usage" && noteUsage(s, e.inputTokens)) {
                     store.save(s);
@@ -1307,7 +1309,6 @@ export async function startServer(opts: ServerOptions) {
           } catch (e) {
             return send(res, 409, { error: (e as Error).message });
           }
-          delete s.contextUsed;
           store.save(s);
           return send(res, 200, { session: withContext(s, effectiveKeepTurns(harness)), files: restored, warnings, artifacts: droppedArtifacts });
         }
@@ -1317,6 +1318,7 @@ export async function startServer(opts: ServerOptions) {
           try {
             const r = await harness!.compact(s.messages, { sessionId: s.id, keepTurns: Number(keepTurns) || undefined });
             s.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
+            delete s.contextUsed;
             store.save(s);
             return send(res, 200, { compaction: r, session: s });
           } catch (e) {
@@ -1402,11 +1404,13 @@ export async function startServer(opts: ServerOptions) {
               sessionId: s.id,
               project: s.project,
               plan: s.plan,
+              contextUsed: s.contextUsed,
               compaction: s.lastCompaction ? { cut: s.lastCompaction.cut, summary: s.lastCompaction.summary, tokensAfter: s.lastCompaction.tokensAfter } : undefined,
               emit: (e: AgentEvent) => {
                 emit(e);
                 if (e.type === "compaction") {
                   s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+                  delete s.contextUsed;
                   store.save(s);
                 } else if (e.type === "usage" && noteUsage(s, e.inputTokens)) {
                   store.save(s);

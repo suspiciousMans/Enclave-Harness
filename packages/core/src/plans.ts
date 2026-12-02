@@ -106,8 +106,7 @@ export function parsePlanInput(input: Record<string, unknown>): ParsedPlan {
   const steps: GoalStep[] = raw.flatMap((s): GoalStep[] =>
     typeof s === "string" && s.trim() ? [{ step: s.trim(), status: "pending" }] : [],
   );
-  if (!steps.length) throw new Error("steps must be a list of 3 to 8 short steps.");
-  if (steps.length > 12) throw new Error("use at most 12 steps; group related work.");
+  if (steps.length < 3 || steps.length > 8) throw new Error("steps must be a list of 3 to 8 short steps.");
   return { markdown, steps };
 }
 

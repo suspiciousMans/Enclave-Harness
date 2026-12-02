@@ -180,6 +180,33 @@ test("compaction: a manual summary is what the next run sends, without summarizi
   assert.equal(summaries, 1, "the cached manual summary is reused");
 });
 
+test("compaction: a provider-reported count is a floor above the local estimate", async () => {
+  const dir = tmp();
+  const h = await Harness.create(fakeTemplate({ context: { window: 20000, compactAt: 0.5, keepTurns: 1 } }), {
+    policy: null,
+    dataDir: tmp(),
+    workspace: dir,
+  });
+  const reqs: GenerateRequest[] = [];
+  let summaries = 0;
+  h.providers.set("fake", {
+    id: "fake",
+    generate: async (req) => {
+      reqs.push(req);
+      if (req.system.includes("compact long conversations")) {
+        summaries++;
+        return say("SUMMARY: the provider count says this prompt is full.");
+      }
+      return say("done");
+    },
+  });
+  const messages = history(4, 50);
+  await h.run(messages, { emit: () => {}, approve: async () => true, contextUsed: 15000 });
+  assert.equal(summaries, 1, "the measured prompt size triggers compaction even when the estimate is smaller");
+  const sent = reqs.filter((r) => !r.system.includes("compact long conversations")).at(-1)!;
+  assert.match((sent.messages[0].content[0] as { text: string }).text, /^\[earlier conversation, summarized\]/);
+});
+
 test("compaction: below the threshold no summary call is made", async () => {
   const dir = tmp();
   const h = await Harness.create(fakeTemplate({ context: { window: 100000, compactAt: 0.75, keepTurns: 4 } }), { policy: null, dataDir: tmp(), workspace: dir });

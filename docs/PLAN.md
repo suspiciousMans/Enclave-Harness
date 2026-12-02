@@ -5,11 +5,12 @@ Status: milestones A–D implemented on main · Baseline: release v0.2.120 (engi
 This is the single plan for Enclave Harness. It merges the two planning documents that
 used to sit side by side — `docs/ROADMAP.md`, which planned four control features and
 ranked the work after them, and `docs/IMPROVEMENT-PLAN.md`, a ten-item review of the
-same runtime — into one document with one ranked backlog. Nothing from either is lost:
-work that appeared in both is folded into a single entry carrying both references,
-each of the review's ten ideas is accounted for (nine ranked, one shipped), and §13
-maps every old number to its new home. The source files are superseded by this one;
-their full text stays in Git history.
+same runtime — into one document with one ranked backlog. Every item from either is
+accounted for: work that appeared in both is folded into a single entry carrying both
+references, each of the review's ten ideas has a home (nine ranked, one shipped), and
+§13 maps every old number to its new home. §14 records the few places where the shipped
+implementation deliberately differs from the original sketch. The source files are
+superseded by this one; their full text stays in Git history.
 
 The first four milestones close table-stakes gaps against current harnesses —
 **lifecycle hooks, plan mode, unified rewind, context compaction**. They are ordered
@@ -232,13 +233,15 @@ planActive = opts.plan && opts.plan.status !== "approved"
 ```
 
 In the tool block, before `levelPolicy`: if `planActive` and
-(`tool.policy !== "allow"` or the tool matches a mutating set), deny with
-"Plan mode: research only. Put this in the plan." The mutating set reuses the goal
-risk regex plus `write_file`, `edit_file`, `run_shell`, `save_skill`, `browser_click`,
-`browser_type`, `email_send`, `email_draft`, `calendar_add_event`. `read_file`,
-`list_dir`, `search_files`, `search_documents`, `fetch_url`, `memory` (read/add),
-`load_skill`, `agent_knowledge` and `submit_plan` stay allowed. Because `ask` tools are
-denied, unknown MCP servers cannot slip a write through in plan mode.
+(`tool.policy !== "allow"` or the tool is not on the read-only allowlist), deny with
+"Plan mode: research only. Put this in the plan." The shipped allowlist is `read_file`,
+`list_dir`, `search_files`, `search_documents`, `fetch_url`, `analyze_data`, `load_skill`,
+`project_files`, `agent_knowledge`, `email_read`, `email_search`, `email_folders`,
+`calendar_events`, `calendar_free_time`, `drive_list`, `drive_read`, `drive_search`,
+`update_plan`, `submit_plan`, and the read-only browser tools (`browser_open`,
+`browser_back`, `browser_read`, `browser_scroll`). `memory` is not allowed because it
+can write. Because unknown tools and every `ask` policy are denied, an MCP server
+cannot slip a write through in plan mode.
 
 ### Prompt
 
@@ -336,10 +339,10 @@ on by default in every client, with `--no-files` / `--no-artifacts` in the CLI.
 ### UI
 
 - **GUI:** a Timeline panel in the chat rail (tabs: Plan · Timeline · Trace). One row
-  per user turn with the title, files touched, artifact versions and a
-  **Restore here** action; checkboxes for "files" and "artifacts"; a confirmation
-  naming what will change. After rewind, the composer is prefilled with that turn's
-  text so it can be edited and resent.
+  per user turn with the title, files touched and a **Restore here** action; artifact
+  versions are restored by the same control but not listed. Checkboxes for "files" and
+  "artifacts"; a confirmation naming what will change. After rewind, the composer is
+  prefilled with that turn's text so it can be edited and resent.
 - **CLI:** `/rewind` lists numbered turns with changed files; `/rewind <n> --yes`
   confirms and restores; `/undo` stays as the "everything this chat" shortcut.
 
@@ -409,13 +412,16 @@ oldest whole turns with a truncation notice — never block the run. `pre_compac
 fire before summarization (notification only in v1).
 
 Manual: `POST /api/sessions/:id/compact`, CLI `/compact`, GUI "Compact now" in the
-context menu. Shows the summary and how many turns were folded.
+context menu. Shows how many turns were folded; the CLI and TUI also print the summary,
+which stays stored on the session for the model.
 
 ### UI
 
 - Composer meter: tokens used / window, amber at 75%, red at 90%; tooltip shows the
   estimate source (provider usage vs local estimate).
-- A divider in the transcript: "N earlier turns summarized · show summary".
+- A divider in the transcript: "Earlier turns summarized for the model · this chat is
+  unchanged". The summary is stored on the session and sent to the model; the divider
+  does not expand it.
 - Settings: auto-compact on/off, threshold, turns to keep.
 
 ### Tests
@@ -435,7 +441,7 @@ original instructions and recent turns intact, and the user can see that it happ
 
 ---
 
-## 7. Sequencing and release
+## 7. How the milestones were sequenced
 
 | Week | Work | Exit criteria |
 |---|---|---|
@@ -443,12 +449,13 @@ original instructions and recent turns intact, and the user can see that it happ
 | 2 | Milestone B (plan mode) | Read-only enforced; approve-to-build works in GUI and CLI |
 | 3 | Milestone C (rewind) | Timeline restores files + artifacts + messages |
 | 4 | Milestone D (compaction) | Threshold, projection, manual + auto paths tested |
-| 5 | Polish, docs, release 0.3.0 | README, policy example, template reference; CI green on 3 OSes |
+| 5 | Polish and docs | README, policy example, template reference; CI green on 3 OSes |
 
-One PR per milestone, each with its tests; keep `npm test -w @enclave/core` and
-`npm run typecheck` green throughout. GUI work is typechecked via
-`npm run build -w @enclave/desktop` even though Tauri packaging is not needed for CI.
-After week 5 the ranked backlog takes over, in wave order.
+The work landed as direct merges to `main`, one milestone at a time, each with its
+tests, with `npm test -w @enclave/core` and `npm run typecheck` green throughout. GUI
+work is typechecked via `npm run build -w @enclave/desktop` even though Tauri packaging
+is not needed for CI. No separate 0.3.0 release was cut. After the four milestones the
+ranked backlog takes over, in wave order.
 
 Risks and mitigations:
 
@@ -808,7 +815,7 @@ so a range such as `#10–#16` covers the seven ranks listed beside it.
 
 | Source | Item | Here |
 |---|---|---|
-| roadmap | Milestones A–D | §3–§6, content unchanged |
+| roadmap | Milestones A–D | §3–§6, merged; §14 records the implementation deltas |
 | roadmap | Groundwork | §2 |
 | roadmap | Sequencing and release, risks | §7 |
 | roadmap | Backlog #1–#4 (in order) | Ranks 1, 2, 3, 5 |
@@ -833,3 +840,22 @@ so a range such as `#10–#16` covers the seven ranks listed beside it.
 | improvement plan | Suggested rollout phases | Replaced by the waves in §8 |
 | improvement plan | Open questions 1–4 | §10 questions 6–9 |
 | improvement plan | How to use this plan | §12 |
+
+---
+
+## 14. Implementation deltas
+
+The milestones shipped with a few narrower contracts than the source roadmap. They are
+recorded here so the plan describes the code that exists, not only the sketch it came
+from; the original text remains in Git history.
+
+- **Events and plan status.** There is no separate `rewound` event, and `PlanStatus`
+  has no `discarded` value. Rewind returns restored files and warnings from its route
+  and audit entry; discarding deletes the plan.
+- **Plan-mode allowlist.** The shipped check is an allowlist, not a denylist, so an
+  unknown connector or MCP tool cannot write before approval. `memory` is denied
+  because it can write; the full list is in §4.
+- **Timeline and summary display.** Rewind restores artifact versions as well as files,
+  but the timeline lists only files. The transcript divider reports that earlier turns
+  were summarized but does not expand the summary; the summary is stored on the
+  session and sent to the model.

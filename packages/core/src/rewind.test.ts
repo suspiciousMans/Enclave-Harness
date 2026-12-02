@@ -123,6 +123,25 @@ test("rewind: going back to the plan request removes the plan and its stale arti
   assert.equal(session.messages.length, 0);
 });
 
+test("rewind: clears the provider count for the messages it removed", () => {
+  const dir = tmp();
+  const cp = new Checkpoints(path.join(dir, "checkpoints"));
+  const now = new Date().toISOString();
+  const session: Session = {
+    id: "counted",
+    title: "counted",
+    template: "t",
+    model: "fake/m",
+    createdAt: now,
+    updatedAt: now,
+    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    contextUsed: 999,
+  };
+  const host = { workspace: dir, checkpoints: cp, artifacts: { list: () => [], rollback: () => 0 } };
+  rewindSession(session, 0, host);
+  assert.equal(session.contextUsed, undefined, "the old prompt size no longer describes the chat");
+});
+
 test("rewind: a workspace mismatch refuses instead of restoring into the wrong folder", () => {
   const dir = tmp();
   const cp = new Checkpoints(path.join(dir, "checkpoints"));

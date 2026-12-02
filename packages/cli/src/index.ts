@@ -1226,6 +1226,7 @@ async function chat(harness: Harness) {
         try {
           const r = await harness.compact(session.messages, { sessionId: session.id });
           session.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
+          delete session.contextUsed;
           store.save(session);
           console.log(`${ui.label("compacted")} ${r.cut} earlier messages · ${ui.fmtTokens(r.tokensBefore)} → ${ui.fmtTokens(r.tokensAfter)} tokens\n${mute(r.summary)}`);
         } catch (e) {
@@ -1296,13 +1297,16 @@ async function chat(harness: Harness) {
         signal: ac.signal,
         sessionId: session.id,
         plan: session.plan,
+        contextUsed: session.contextUsed,
         compaction: session.lastCompaction ? { cut: session.lastCompaction.cut, summary: session.lastCompaction.summary, tokensAfter: session.lastCompaction.tokensAfter } : undefined,
         emit: speakReplies(harness, (e) => {
           render(e);
           if (e.type === "compaction") {
             session!.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+            delete session!.contextUsed;
             store.save(session!);
-          } else if (e.type === "message" || e.type === "goal" || e.type === "plan") store.save(session!);
+          } else if (e.type === "usage" && e.inputTokens && e.inputTokens > 0) session!.contextUsed = e.inputTokens;
+          else if (e.type === "message" || e.type === "goal" || e.type === "plan") store.save(session!);
         }),
         approve: (call: { name: string; input: Record<string, unknown> }) => confirm(rl, call.name, call.input),
       };

@@ -988,6 +988,7 @@ export class Harness {
     system: string,
     current: { cut: number; summary: string } | undefined,
     opts: RunOptions,
+    reported = 0,
   ): Promise<{ cut: number; summary: string } | undefined> {
     try {
       if (this.contextSettings === false) return current;
@@ -997,7 +998,8 @@ export class Harness {
       const threshold = settings.compactAt ?? CONTEXT_DEFAULTS.compactAt;
       const keepTurns = settings.keepTurns ?? CONTEXT_DEFAULTS.keepTurns;
       const projected = current ? projectMessages(messages, current.cut, current.summary) : messages;
-      const before = estimateTokens(projected, system, specs);
+      // A provider count is measured, not estimated: use the larger so a tokenizer mismatch cannot hide a full prompt.
+      const before = Math.max(estimateTokens(projected, system, specs), reported);
       if (before <= window * threshold) return current;
       const cut = safeCut(messages, keepTurns);
       if (cut < 2 || cut <= (current?.cut ?? 0)) return current;
@@ -1183,6 +1185,8 @@ export class Harness {
     };
     let projection: { cut: number; summary: string } | undefined =
       opts.compaction?.summary && opts.compaction.cut < messages.length ? { cut: opts.compaction.cut, summary: opts.compaction.summary } : undefined;
+    // The last prompt size the provider reported, when the caller kept it across runs.
+    let reported = opts.contextUsed && opts.contextUsed > 0 ? opts.contextUsed : 0;
     try {
     for (let turn = 0; turn < maxTurns; turn++) {
       stopIfAsked();
@@ -1202,7 +1206,7 @@ export class Harness {
       }
       opts.emit({ type: "turn_start" });
       guard.resetTurn();
-      projection = await this.maybeCompact(messages, mc, specs, system, projection, opts);
+      projection = await this.maybeCompact(messages, mc, specs, system, projection, opts, reported);
       // A turn of its own, so the guard can cut off a reply that is stuck repeating itself.
       let turnCtl = new AbortController();
       const onAbort = () => turnCtl.abort();
@@ -1300,7 +1304,10 @@ export class Harness {
       stopIfAsked();
       if (first >= 0 && !runaway) this.stats.record(`${mc.provider}/${mc.id}`, first - t0, result.usage?.outputTokens, Date.now() - first);
       messages.push(result.message);
-      if (result.usage) opts.emit({ type: "usage", ...result.usage });
+      if (result.usage) {
+        opts.emit({ type: "usage", ...result.usage });
+        if (result.usage.inputTokens && result.usage.inputTokens > 0) reported = result.usage.inputTokens;
+      }
       opts.emit({ type: "message", message: result.message });
       const turnCostUsd = tokenCost(mc, result.usage?.inputTokens, result.usage?.outputTokens) ?? 0;
       spent += turnCostUsd;
@@ -1675,6 +1682,8 @@ export interface RunOptions {
   plan?: PlanDraft;
   /** A summary the chat already has, so a manual compaction also applies to later runs. */
   compaction?: { cut: number; summary: string; tokensAfter?: number };
+  /** The provider's input count for this chat's last request; automatic compaction uses it as a floor. */
+  contextUsed?: number;
   /** How deep in a chain of agents calling agents this run is (max 3). */
   depth?: number;
   /** Tools and policies of the agent that called this one: a ceiling it cannot rise above. */

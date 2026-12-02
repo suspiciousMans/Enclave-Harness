@@ -950,6 +950,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
           .compact(session.messages, { sessionId: session.id })
           .then((r) => {
             session.lastCompaction = { cut: r.cut, summary: r.summary, at: new Date().toISOString(), tokensAfter: r.tokensAfter };
+            delete session.contextUsed;
             store.save(session);
             notice("Context", [ui.mute(`${r.cut} earlier messages summarized · ${ui.fmtTokens(r.tokensBefore)} → ${ui.fmtTokens(r.tokensAfter)} tokens`), "", ...r.summary.split("\n")]);
             draw();
@@ -1170,6 +1171,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
           break;
         case "compaction":
           session.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+          delete session.contextUsed;
           store.save(session);
           notice("Context", [ui.mute(`${e.from} earlier messages summarized for the model · ${ui.fmtTokens(e.tokensBefore)} → ${ui.fmtTokens(e.tokensAfter)} tokens`)].concat(e.summary ? ["", ...e.summary.split("\n")] : []));
           break;
@@ -1184,6 +1186,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         case "usage":
           tokens.in += e.inputTokens ?? 0;
           tokens.out += e.outputTokens ?? 0;
+          if (e.inputTokens && e.inputTokens > 0) session.contextUsed = e.inputTokens;
           break;
         case "message":
           store.save(session);
@@ -1210,6 +1213,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         signal: running.signal,
         sessionId: session.id,
         plan: session.plan,
+        contextUsed: session.contextUsed,
         compaction: session.lastCompaction ? { cut: session.lastCompaction.cut, summary: session.lastCompaction.summary, tokensAfter: session.lastCompaction.tokensAfter } : undefined,
         emit: onEvent,
         approve: (call: { id: string; name: string; input: Record<string, unknown> }) => {

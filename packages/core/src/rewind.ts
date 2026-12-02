@@ -43,6 +43,8 @@ export function rewindSession(
     artifacts = before - host.artifacts.list(session.id).length;
   }
   session.messages = session.messages.slice(0, keep);
+  // The provider count described the messages that were just removed.
+  delete session.contextUsed;
   if (session.lastCompaction && keep <= session.lastCompaction.cut) delete session.lastCompaction;
   if (session.plan) {
     // Rewinding to or before the request that created the plan removes the plan itself.
