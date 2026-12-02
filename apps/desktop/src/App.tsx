@@ -30,6 +30,7 @@ import {
   type PlanStep,
   type PlanDraft,
   type Timeline as TimelineData,
+  type Session,
   type SessionSummary,
   type SkillInfo,
   type AgentDef,
@@ -85,6 +86,8 @@ const FILE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /** A message as shown in the UI: neutral message + live thinking text. */
 type ViewMessage = Message & { thinking?: string; streaming?: boolean; guards?: string[]; thinkStart?: number; thinkEnd?: number };
+
+const DEFAULT_KEEP_TURNS = 4;
 
 /** Mirrors safeCut in the core: a compaction needs more user turns than it would keep, and a cut after the first. */
 function canCompactChat(messages: Message[], keepTurns: number): boolean {
@@ -203,9 +206,22 @@ export default function App() {
   const [contextUsed, setContextUsed] = useState(0);
   const [contextApprox, setContextApprox] = useState(false);
   /** The effective keep-turns setting the engine uses for manual compaction. */
-  const [compactKeepTurns, setCompactKeepTurns] = useState(4);
+  const [compactKeepTurns, setCompactKeepTurns] = useState(DEFAULT_KEEP_TURNS);
   /** Where the model's view was last summarized, for the divider in the transcript. */
   const [summaryAt, setSummaryAt] = useState<number>();
+  /** Hydrate every derived context field from one session response. */
+  const applySessionContext = (s: Session) => {
+    setContextUsed(s.context ?? s.lastCompaction?.tokensAfter ?? 0);
+    setContextApprox(!!s.contextApprox);
+    setCompactKeepTurns(s.compactKeepTurns ?? DEFAULT_KEEP_TURNS);
+    setSummaryAt(s.lastCompaction?.cut);
+  };
+  const resetSessionContext = () => {
+    setContextUsed(0);
+    setContextApprox(false);
+    setCompactKeepTurns(DEFAULT_KEEP_TURNS);
+    setSummaryAt(undefined);
+  };
   const [subs, setSubs] = useState<Subs>({});
   const [trace, setTrace] = useState<{ id: string; name: string; arg: string; at: number; ms?: number; ok?: boolean; decision?: string }[]>([]);
   const [tokens, setTokens] = useState<{ in: number; out: number; cost?: number }>({ in: 0, out: 0, cost: 0 });
@@ -397,10 +413,7 @@ export default function App() {
       setSessionPlan(r.session.plan);
       setGoal(r.session.goal);
       resetRun();
-      setContextUsed(r.session.context ?? r.session.lastCompaction?.tokensAfter ?? 0);
-      setContextApprox(!!r.session.contextApprox);
-      setCompactKeepTurns(r.session.compactKeepTurns ?? 4);
-      setSummaryAt(r.session.lastCompaction?.cut);
+      applySessionContext(r.session);
       setDraft(title);
       refreshChanges(current);
       api.artifacts(current).then(setArtifacts).catch(() => setArtifacts([]));
@@ -451,10 +464,7 @@ export default function App() {
       const s = await api.truncate(current, i).catch(() => undefined);
       if (s) {
         setSessionPlan(s.plan);
-        setContextUsed(s.context ?? 0);
-        setContextApprox(!!s.contextApprox);
-        setCompactKeepTurns(s.compactKeepTurns ?? 4);
-        setSummaryAt(s.lastCompaction?.cut);
+        applySessionContext(s);
       }
       setMessages((x) => x.slice(0, i));
       resetRun();
@@ -482,7 +492,7 @@ export default function App() {
     sessionPlan: undefined as PlanDraft | undefined,
     contextUsed: 0,
     contextApprox: false,
-    compactKeepTurns: 4,
+    compactKeepTurns: DEFAULT_KEEP_TURNS,
     summaryAt: undefined as number | undefined,
     always: new Set<string>(),
     model: "",
@@ -556,10 +566,7 @@ export default function App() {
     setCurrent(s.id);
     setGoal(s.goal);
     setSessionPlan(s.plan);
-    setContextUsed(s.context ?? s.lastCompaction?.tokensAfter ?? 0);
-    setContextApprox(!!s.contextApprox);
-    setCompactKeepTurns(s.compactKeepTurns ?? 4);
-    setSummaryAt(s.lastCompaction?.cut);
+    applySessionContext(s);
     setMessages(s.messages);
     if (project && s.project !== project) setProject(s.project ?? "");
     refreshChanges(s.id);
@@ -593,10 +600,7 @@ export default function App() {
     setSessionPlan(undefined);
     setTimeline(undefined);
     setPlanNext(false);
-    setContextUsed(0);
-    setContextApprox(false);
-    setCompactKeepTurns(4);
-    setSummaryAt(undefined);
+    resetSessionContext();
     setMessages([]);
     setChanges([]);
     setArtifacts([]);
@@ -625,6 +629,7 @@ export default function App() {
         const s = await api.createSession(model, project, agentId || undefined, thinking);
         sid = s.id;
         setCurrent(sid);
+        applySessionContext(s);
       }
       const r = await api.btw(sid, question, model);
       setAsides((a) => a.map((x) => (x.id === id ? { ...x, answer: r.answer || "(no answer)" } : x)));
@@ -667,10 +672,7 @@ export default function App() {
         // Editing an earlier message: drop it and everything after, then send the new text.
         const s = await api.truncate(id, editing.keep);
         setSessionPlan(s.plan);
-        setContextUsed(s.context ?? s.lastCompaction?.tokensAfter ?? 0);
-        setContextApprox(!!s.contextApprox);
-        setCompactKeepTurns(s.compactKeepTurns ?? 4);
-        setSummaryAt(s.lastCompaction?.cut);
+        applySessionContext(s);
         setMessages((m) => m.slice(0, editing.keep));
         setEditing(undefined);
         resetRun();
@@ -680,6 +682,7 @@ export default function App() {
         id = s.id;
         currentRef.current = id;
         setCurrent(id);
+        applySessionContext(s);
       }
       setMessages((m) => [...m, { role: "user", content: [...(files.length && !asGoal ? [{ type: "text" as const, text: "", hidden: true, files }] : []), { type: "text", text: asGoal ? `/goal ${goalText}` : asPlan ? `/plan ${planText}` : text }] }]);
       lastReply.current = "";
@@ -748,7 +751,7 @@ export default function App() {
         const s = await api.session(id);
         const user: ViewMessage = { role: "user", content: [...(next.files.length ? [{ type: "text" as const, text: "", hidden: true, files: next.files }] : []), { type: "text", text: next.text }] };
         bgRuns.current.set(id, {
-          snap: { ...latest.current, messages: [...s.messages, user], approvals: {}, plan: [], trace: [], tokens: { in: 0, out: 0, cost: 0 }, goal: s.goal, sessionPlan: s.plan, contextUsed: s.context ?? 0, contextApprox: !!s.contextApprox, compactKeepTurns: s.compactKeepTurns ?? 4, summaryAt: s.lastCompaction?.cut, always: new Set(), model: s.model, agentId: s.agent ?? "", thinking: s.thinking ?? latest.current.thinking },
+          snap: { ...latest.current, messages: [...s.messages, user], approvals: {}, plan: [], trace: [], tokens: { in: 0, out: 0, cost: 0 }, goal: s.goal, sessionPlan: s.plan, contextUsed: s.context ?? 0, contextApprox: !!s.contextApprox, compactKeepTurns: s.compactKeepTurns ?? DEFAULT_KEEP_TURNS, summaryAt: s.lastCompaction?.cut, always: new Set(), model: s.model, agentId: s.agent ?? "", thinking: s.thinking ?? latest.current.thinking },
           events: [],
         });
         markBusy(id, true);
@@ -1305,11 +1308,15 @@ export default function App() {
                     <button
                       className={`context-meter ${contextUsed / currentModel.context >= 0.9 ? "full" : contextUsed / currentModel.context >= 0.75 ? "warm" : ""}`}
                       title={`The model is using about ${fmt(contextUsed)} of its ${fmt(currentModel.context)} token window${contextApprox ? " (estimated from the transcript until the next run reports an exact count)" : ""}. ${canCompactNow ? "Click to summarize earlier turns now." : `This chat needs more turns before it can be compacted; it keeps the last ${compactKeepTurns}.`}`}
+                      aria-describedby={!canCompactNow ? "context-note" : undefined}
                       onClick={compactNow}
                       disabled={busy || !contextUsed || !canCompactNow}
                     >
                       context {contextApprox ? "~" : ""}{contextUsed / currentModel.context < 0.005 ? "<1" : Math.min(100, Math.round((contextUsed / currentModel.context) * 100))}%
                     </button>
+                  ) : null}
+                  {current && currentModel?.context && contextUsed > 0 && !canCompactNow ? (
+                    <span id="context-note" className="context-note">needs more turns · keeps last {compactKeepTurns}</span>
                   ) : null}
                   {info.workspace}
                 </span>
@@ -1410,6 +1417,12 @@ export default function App() {
           onChanged={async () => {
             await loadInfo();
             await refreshSessions();
+            if (current) {
+              const sid = current;
+              const s = await api.session(sid).catch(() => undefined);
+              // The save may finish after the person closed Settings and moved to another chat.
+              if (s && currentRef.current === sid) applySessionContext(s);
+            }
             const t = await loadPrefs();
             if (!current) setThinking(agents.find((a) => a.id === agentId)?.thinking ?? t);
             setNoticeKey((k) => k + 1);
