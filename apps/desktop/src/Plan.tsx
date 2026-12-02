@@ -92,7 +92,16 @@ export function PlanCard(props: {
         )}
         {p.status === "review" && !editing && (
           <>
-            <button className="link-btn mono small" onClick={() => setEditing(true)} disabled={props.busy}>
+            <button
+              className="link-btn mono small"
+              onClick={() => {
+                setMarkdown(p.markdown);
+                setSteps(p.steps.map((s) => s.step).join("\n"));
+                setOpen(true);
+                setEditing(true);
+              }}
+              disabled={props.busy}
+            >
               Edit
             </button>
             <button className="link-btn mono small" onClick={() => setOpen(true)}>

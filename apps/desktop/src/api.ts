@@ -72,6 +72,10 @@ export interface Session extends SessionSummary {
   goal?: Goal;
   plan?: PlanDraft;
   lastCompaction?: { cut: number; summary: string; at: string; tokensAfter?: number };
+  /** Prompt-size estimate at load, so the context meter is useful before the next run. */
+  context?: number;
+  /** True when `context` is a transcript-only estimate, not a provider-reported count. */
+  contextApprox?: boolean;
   messages: Message[];
 }
 export interface Timeline {

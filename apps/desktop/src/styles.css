@@ -1254,6 +1254,13 @@ body.resizing iframe {
   position: fixed;
   right: 12px;
   top: 68px;
+  display: inline-flex;
+}
+.rail-open .rail-toggle {
+  display: none;
+}
+.rail-scrim {
+  display: none;
 }
 .plan {
   list-style: none;
@@ -1671,7 +1678,8 @@ table.audit .num {
   background: var(--scrim);
   display: grid;
   place-items: center;
-  z-index: 20;
+  /* Above the rail drawer (21), the left drawer (30) and the notices panel (60). */
+  z-index: 70;
 }
 .modal {
   width: min(620px, 100% - 32px);
@@ -1726,7 +1734,7 @@ table.audit .num {
   padding-top: 16px;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 1240px) {
   .chat-layout,
   .chat-layout.no-rail {
     --right-w: 0px;
@@ -1735,12 +1743,39 @@ table.audit .num {
   .side-split {
     left: calc(min(var(--side-w), 28vw) - 4px);
   }
-  .rail,
   .rail-split {
     display: none;
   }
+  /* Narrow windows (the desktop app goes down to 720px): the rail becomes a drawer so the plan and rewind stay reachable. */
+  .rail {
+    position: fixed;
+    top: 56px;
+    right: 0;
+    bottom: 0;
+    width: min(360px, calc(100vw - 56px));
+    z-index: 21;
+    background: var(--bg);
+    border-left: 1px solid var(--ink);
+    box-shadow: -10px 0 30px rgba(0, 0, 0, .14);
+  }
+  .rail-scrim {
+    display: block;
+    position: fixed;
+    inset: 56px 0 0;
+    z-index: 20;
+    border: 0;
+    background: rgba(0, 0, 0, .18);
+    cursor: default;
+  }
   .rail-toggle {
-    display: none;
+    display: inline-flex;
+    z-index: 19;
+  }
+}
+@media (min-width: 1241px) {
+  /* With the inline rail open, a toast moves left of it instead of covering its tabs. */
+  .rail-open .notice-toast {
+    right: calc(var(--rail-w) + 18px);
   }
 }
 @media (max-width: 760px) {
@@ -3226,7 +3261,8 @@ section.drop-on {
 .notice-actions { display: flex; gap: 10px; align-items: center; margin-top: 8px; }
 .notice-actions:empty { display: none; }
 .notice-toast {
-  position: fixed; right: 18px; top: 58px; width: 340px; z-index: 19; padding: 0;
+  /* Below the topbar, so it never hides the bell, settings gear or the rail toggle. */
+  position: fixed; right: 18px; top: 116px; width: 340px; z-index: 19; padding: 0;
   background: var(--surface); border: 1px solid var(--ink); border-radius: var(--r); box-shadow: 4px 4px 0 var(--line);
   animation: toast-in 180ms ease-out;
 }
@@ -4629,10 +4665,17 @@ select.input:disabled {
 .plan-card.approved { border-left-color: var(--inside); }
 .plan-card .goal-head .btn.small { padding: 3px 10px; font-size: 12.5px; }
 .plan-edit { margin-top: 10px; display: grid; gap: 10px; }
-.plan-md { max-height: 34vh; overflow-y: auto; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.plan-md { max-height: 18vh; overflow-y: auto; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .plan-md > :first-child { margin-top: 0; }
-.plan-steps { max-height: 24vh; margin-top: 8px; border-top: 1px solid var(--line); }
-.plan-steps li { padding: 5px 0; }
+.plan-steps { max-height: 10vh; overflow-y: auto; margin-top: 8px; border-top: 1px solid var(--line); }
+.plan-steps li { padding: 4px 0; }
+.setting-row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; margin-top: 8px; }
+.setting-row.off { opacity: .5; }
+.setting-row label { display: inline-flex; align-items: center; gap: 6px; }
+.setting-row .input { width: 62px; padding: 5px 8px; }
+.hook-row { gap: 8px; }
+.hook-row .clip { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hook-row .hook-scope { flex: none; }
 .rail-tabs { font-size: 12px; padding: 2px; }
 .rail-tabs button { padding: 3px 9px; font-size: 12.5px; white-space: nowrap; }
 .rail-head { gap: 8px; }

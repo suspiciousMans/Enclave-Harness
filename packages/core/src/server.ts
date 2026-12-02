@@ -6,7 +6,7 @@ import { Harness } from "./harness.js";
 import { PERMISSION_LEVELS, LEVEL_INFO, PermissionError, PermissionGate, isPermissionLevel } from "./permissions.js";
 import { cleanConfig, readConfig, writeConfig, type UserConfig } from "./config.js";
 import { appDataDir, sessionsDir, userTemplatesDir } from "./paths.js";
-import { SessionStore, sessionMarkdown, titleFrom } from "./sessions.js";
+import { SessionStore, sessionMarkdown, titleFrom, type Session } from "./sessions.js";
 import { mimeFor, preview } from "./preview.js";
 import { lineDiff } from "./changes.js";
 import { confine } from "./tools/builtin.js";
@@ -15,7 +15,7 @@ import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { newGoal, type GoalStep } from "./goals.js";
 import { newPlan, type PlanDraft } from "./plans.js";
-import { isTurnBoundary, windowFor } from "./context.js";
+import { estimateTokens, isTurnBoundary, windowFor } from "./context.js";
 import { rewindSession } from "./rewind.js";
 import { copySkill, createSkill, deleteSkill, starterSkillsDir } from "./skills.js";
 import { listTemplates, loadTemplate, type McpServerConfig } from "./template.js";
@@ -37,6 +37,16 @@ import { findBrowser } from "./browser.js";
 import { isThinkingLevel, type AgentEvent } from "./types.js";
 import { body, HttpError, send } from "./http-util.js";
 import { createStudio } from "./studio.js";
+
+/** The session as the app sees it, with an honest context figure for the meter. */
+function withContext(s: Session) {
+  const measured = s.contextUsed !== undefined;
+  // A transcript estimate forgets the system prompt and tool schemas, which the context docs put at 8–15k tokens.
+  const floor = 8_000;
+  const context = s.contextUsed ?? s.lastCompaction?.tokensAfter ?? (s.messages.length ? floor + estimateTokens(s.messages) : 0);
+  // Mark an estimate so the app can say so rather than presenting it as a provider count.
+  return { ...s, context, contextApprox: !measured && context > 0 };
+}
 
 export interface ServerOptions {
   port: number;
@@ -148,6 +158,10 @@ export async function startServer(opts: ServerOptions) {
         sessionId: s.id,
         emit: (e) => {
           if (e.type === "message") store.save(s);
+          if (e.type === "usage" && typeof e.inputTokens === "number" && e.inputTokens > 0) {
+            s.contextUsed = e.inputTokens;
+            store.save(s);
+          }
           if (e.type === "error") error = e.error;
         },
         // Nobody is there to ask: only tools the task allows may run without approval.
@@ -1114,7 +1128,7 @@ export async function startServer(opts: ServerOptions) {
         }
         const s = b ? store.get(b) : undefined;
         if (!s) return send(res, 404, { error: "session not found" });
-        if (!c && req.method === "GET") return send(res, 200, s);
+        if (!c && req.method === "GET") return send(res, 200, withContext(s));
         if (!c && req.method === "DELETE") return store.delete(s.id), send(res, 200, { ok: true });
         if (c === "plan" && !d) {
           if (req.method === "GET") return send(res, 200, s.plan ?? null);
@@ -1189,6 +1203,9 @@ export async function startServer(opts: ServerOptions) {
                   emit(e);
                   if (e.type === "compaction") {
                     s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+                    store.save(s);
+                  } else if (e.type === "usage" && typeof e.inputTokens === "number" && e.inputTokens > 0) {
+                    s.contextUsed = e.inputTokens;
                     store.save(s);
                   } else if (e.type === "message" || e.type === "plan_ready" || e.type === "plan") store.save(s);
                 },
@@ -1279,13 +1296,19 @@ export async function startServer(opts: ServerOptions) {
           harness!.checkpoints.dropAfter(s.id, n);
           harness!.artifacts.rollback(s.id, n);
           if (s.lastCompaction && n <= s.lastCompaction.cut) delete s.lastCompaction;
-          if (s.plan?.status === "approved" && s.plan.approvedMsg !== undefined && n <= s.plan.approvedMsg) {
-            s.plan.status = "review";
-            delete s.plan.approvedAt;
-            delete s.plan.approvedMsg;
+          delete s.contextUsed;
+          if (s.plan) {
+            // The plan belongs to the request that created it; editing or retrying that request drops it.
+            const born = s.plan.createdMsg;
+            if (born === undefined ? n === 0 : n <= born) delete s.plan;
+            else if (s.plan.status === "approved" && s.plan.approvedMsg !== undefined && n <= s.plan.approvedMsg) {
+              s.plan.status = "review";
+              delete s.plan.approvedAt;
+              delete s.plan.approvedMsg;
+            }
           }
           store.save(s);
-          return send(res, 200, s);
+          return send(res, 200, withContext(s));
         }
         if (c === "rewind" && req.method === "POST") {
           if (running.has(s.id)) return send(res, 409, { error: "Stop the run before rewinding." });
@@ -1301,8 +1324,9 @@ export async function startServer(opts: ServerOptions) {
           } catch (e) {
             return send(res, 409, { error: (e as Error).message });
           }
+          delete s.contextUsed;
           store.save(s);
-          return send(res, 200, { session: s, files: restored, warnings, artifacts: droppedArtifacts });
+          return send(res, 200, { session: withContext(s), files: restored, warnings, artifacts: droppedArtifacts });
         }
         if (c === "compact" && req.method === "POST") {
           if (running.has(s.id)) return send(res, 409, { error: "Stop the run before compacting." });
@@ -1400,6 +1424,9 @@ export async function startServer(opts: ServerOptions) {
                 emit(e);
                 if (e.type === "compaction") {
                   s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
+                  store.save(s);
+                } else if (e.type === "usage" && typeof e.inputTokens === "number" && e.inputTokens > 0) {
+                  s.contextUsed = e.inputTokens;
                   store.save(s);
                 } else if (e.type === "message" || e.type === "goal" || e.type === "plan_ready" || e.type === "plan") store.save(s);
               },
