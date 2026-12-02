@@ -466,13 +466,14 @@ export default function App() {
     goal: undefined as Goal | undefined,
     sessionPlan: undefined as PlanDraft | undefined,
     contextUsed: 0,
+    contextApprox: false,
     summaryAt: undefined as number | undefined,
     always: new Set<string>(),
     model: "",
     agentId: "",
     thinking: "medium" as ThinkingLevel,
   });
-  latest.current = { messages, approvals, plan, trace, tokens, goal, sessionPlan, contextUsed, summaryAt, always: alwaysAllow, model, agentId, thinking };
+  latest.current = { messages, approvals, plan, trace, tokens, goal, sessionPlan, contextUsed, contextApprox, summaryAt, always: alwaysAllow, model, agentId, thinking };
   type Snap = typeof latest.current;
   const bgRuns = useRef(new Map<string, { snap: Snap; events: AgentEvent[] }>());
 
@@ -506,7 +507,7 @@ export default function App() {
       setGoal(sn.goal);
       setSessionPlan(sn.sessionPlan);
       setContextUsed(sn.contextUsed);
-      setContextApprox(false);
+      setContextApprox(sn.contextApprox);
       setSummaryAt(sn.summaryAt);
       setMessages(sn.messages);
       setApprovals(sn.approvals);
@@ -1282,9 +1283,9 @@ export default function App() {
                   {current && currentModel?.context && contextUsed > 0 ? (
                     <button
                       className={`context-meter ${contextUsed / currentModel.context >= 0.9 ? "full" : contextUsed / currentModel.context >= 0.75 ? "warm" : ""}`}
-                      title={messages.filter((m) => m.role === "user").length <= 4 ? "The model is using about " + fmt(contextUsed) + " of its " + fmt(currentModel.context) + " token window. This chat needs more turns before it can be compacted." : `The model is using about ${fmt(contextUsed)} of its ${fmt(currentModel.context)} token window${contextApprox ? " (estimated from the transcript until the next run reports an exact count)" : ""}. Click to summarize earlier turns now.`}
+                      title={`The model is using about ${fmt(contextUsed)} of its ${fmt(currentModel.context)} token window${contextApprox ? " (estimated from the transcript until the next run reports an exact count)" : ""}. Click to summarize earlier turns now.`}
                       onClick={compactNow}
-                      disabled={busy || !contextUsed || messages.filter((m) => m.role === "user").length <= 4}
+                      disabled={busy || !contextUsed}
                     >
                       context {contextApprox ? "~" : ""}{contextUsed / currentModel.context < 0.005 ? "<1" : Math.min(100, Math.round((contextUsed / currentModel.context) * 100))}%
                     </button>

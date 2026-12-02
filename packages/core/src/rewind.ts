@@ -2,6 +2,7 @@ import type { ArtifactStore } from "./artifacts.js";
 import type { AuditLog } from "./audit.js";
 import type { Checkpoints } from "./changes.js";
 import { isTurnBoundary } from "./context.js";
+import { planAtCut } from "./plans.js";
 import type { Session } from "./sessions.js";
 
 export interface RewindHost {
@@ -45,13 +46,7 @@ export function rewindSession(
   if (session.lastCompaction && keep <= session.lastCompaction.cut) delete session.lastCompaction;
   if (session.plan) {
     // Rewinding to or before the request that created the plan removes the plan itself.
-    const born = session.plan.createdMsg;
-    if (born === undefined ? keep === 0 : keep <= born) delete session.plan;
-    else if (session.plan.status === "approved" && session.plan.approvedMsg !== undefined && keep <= session.plan.approvedMsg) {
-      session.plan.status = "review";
-      delete session.plan.approvedAt;
-      delete session.plan.approvedMsg;
-    }
+    session.plan = planAtCut(session.plan, keep);
     // The plan artifact may have been rolled back with the chat; its card must not point at nothing.
     if (session.plan?.artifactId && !host.artifacts.list(session.id).some((a) => a.id === session.plan!.artifactId)) delete session.plan.artifactId;
   }

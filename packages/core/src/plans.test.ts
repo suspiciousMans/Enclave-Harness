@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Harness } from "./harness.js";
-import { newPlan, parsePlanInput, planDenial } from "./plans.js";
+import { newPlan, parsePlanInput, planAtCut, planDenial } from "./plans.js";
 import { fakeTemplate } from "./test-helpers.js";
 import type { AgentEvent, GenerateRequest, Message, ModelTurn } from "./types.js";
 
@@ -126,6 +126,25 @@ test("plan mode: denial covers shell, browser, subagents and every non-allow pol
   assert.match(planDenial("github_delete_repository", "allow")!, /Plan mode/);
   assert.match(planDenial("drive_copy_to_workspace", "allow")!, /Plan mode/);
   assert.match(planDenial("github_create_issue", "allow")!, /Plan mode/);
+});
+
+test("plan cleanup follows the cut: before birth drops it, before approval returns it to review", () => {
+  const approved = {
+    ...newPlan("ship it"),
+    createdMsg: 5,
+    approvedMsg: 9,
+    approvedAt: "2026-12-02T00:00:00.000Z",
+    status: "approved" as const,
+  };
+  assert.equal(planAtCut(approved, 4), undefined, "cutting before the plan request drops the plan");
+  assert.equal(planAtCut(approved, 5), undefined, "cutting at the plan request drops the plan");
+  assert.equal(planAtCut(approved, 7)?.status, "review", "cutting the approval returns it to review");
+  assert.equal(planAtCut(approved, 7)?.approvedMsg, undefined);
+  assert.equal(planAtCut(approved, 9)?.status, "review", "the approval message itself is part of the approval");
+  assert.equal(planAtCut(approved, 10), approved, "a cut after the approval leaves an approved plan alone");
+  const unborn = { ...newPlan("older"), status: "review" as const };
+  assert.equal(planAtCut(unborn, 2), unborn);
+  assert.equal(planAtCut(unborn, 0), undefined, "a plan without a birth message cannot survive a cut to zero");
 });
 
 test("plan mode: input validation and artifact revisions", async () => {

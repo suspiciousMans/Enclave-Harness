@@ -14,7 +14,7 @@ import { listFolders, listTree } from "./folders.js";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { newGoal, type GoalStep } from "./goals.js";
-import { newPlan, type PlanDraft } from "./plans.js";
+import { newPlan, planAtCut, type PlanDraft } from "./plans.js";
 import { estimateTokens, isTurnBoundary, windowFor } from "./context.js";
 import { rewindSession } from "./rewind.js";
 import { copySkill, createSkill, deleteSkill, starterSkillsDir } from "./skills.js";
@@ -1297,16 +1297,8 @@ export async function startServer(opts: ServerOptions) {
           harness!.artifacts.rollback(s.id, n);
           if (s.lastCompaction && n <= s.lastCompaction.cut) delete s.lastCompaction;
           delete s.contextUsed;
-          if (s.plan) {
-            // The plan belongs to the request that created it; editing or retrying that request drops it.
-            const born = s.plan.createdMsg;
-            if (born === undefined ? n === 0 : n <= born) delete s.plan;
-            else if (s.plan.status === "approved" && s.plan.approvedMsg !== undefined && n <= s.plan.approvedMsg) {
-              s.plan.status = "review";
-              delete s.plan.approvedAt;
-              delete s.plan.approvedMsg;
-            }
-          }
+          // The plan belongs to the request that created it; editing or retrying that request drops it.
+          s.plan = planAtCut(s.plan, n);
           store.save(s);
           return send(res, 200, withContext(s));
         }
