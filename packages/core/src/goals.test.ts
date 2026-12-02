@@ -109,6 +109,38 @@ test("goal: the self-check can reject on the criteria, and gives up after two re
   assert.match(goal.checks.at(-1)!.text, /open issues/);
 });
 
+test("goal: a measured prompt size carries into the next round and triggers compaction", async () => {
+  const h = await Harness.create(fakeTemplate({ context: { window: 20000, compactAt: 0.5, keepTurns: 1 } }), {
+    policy: null,
+    dataDir: tmp(),
+    workspace: tmp(),
+  });
+  let summaries = 0;
+  let main = 0;
+  h.providers.set("fake", {
+    id: "fake",
+    generate: async (req) => {
+      if (req.system.includes("compact long conversations")) {
+        summaries++;
+        return say("SUMMARY: keep the goal and the latest check.");
+      }
+      if (req.system.includes("check whether an assistant")) return say('{"met":false,"missing":["finish the check"]}');
+      main++;
+      if (main % 2 === 0) return say("Waiting for the check.");
+      return {
+        message: { role: "assistant", content: [{ type: "tool_call", id: `c${main}`, name: "goal_report", input: { status: "complete", summary: "Done." } }] },
+        stopReason: "tool_use",
+        usage: { inputTokens: main === 1 ? 15000 : 100, outputTokens: 10 },
+      };
+    },
+  });
+  const goal = newGoal("finish");
+  goal.criteria = ["finish the check"];
+  const messages = [h.goalMessage(goal)];
+  await h.runGoal(messages, goal, { emit: () => {}, approve: async () => true });
+  assert.equal(summaries, 1, "the next round compacts because the previous round measured a full prompt");
+});
+
 test("goal: a question, or going quiet twice, means it needs the person; running out of rounds stops it", async () => {
   const a = await setup([say("Which folder do you mean?")]);
   const quiet = await run(a.h, "Tidy up");

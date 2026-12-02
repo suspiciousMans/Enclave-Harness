@@ -80,6 +80,23 @@ test("subagents: two run in parallel, read-only, their reports come back and the
   assert.equal(msgs.filter((m) => m.role === "assistant").length, 2);
 });
 
+test("subagents: their usage is tagged and is not the parent chat's context count", async () => {
+  const { h } = await setup();
+  h.providers.set("fake", {
+    id: "fake",
+    generate: async (req) => {
+      if (!isSub(req)) return req.messages.length === 1 ? { ...calls(spawn("explore", "find alpha", "s1")), usage: { inputTokens: 500, outputTokens: 10 } } : { ...say("done"), usage: { inputTokens: 100, outputTokens: 5 } };
+      return { ...say("report: found alpha"), usage: { inputTokens: 9000, outputTokens: 20 } };
+    },
+  });
+  const events: AgentEvent[] = [];
+  await h.run([h.userMessage("look")], { emit: (e) => events.push(e), approve: async () => true });
+  const usage = events.filter((e): e is Extract<AgentEvent, { type: "usage" }> => e.type === "usage");
+  assert.equal(usage.find((e) => e.sub)?.sub, "s1");
+  assert.equal(usage.find((e) => e.sub)?.inputTokens, 9000);
+  assert.equal(usage.filter((e) => !e.sub).length, 2, "only the parent's own calls are untagged");
+});
+
 test("subagents: they cannot start subagents, and only the depth allowed", async () => {
   const { h } = await setup();
   const seen: boolean[] = [];

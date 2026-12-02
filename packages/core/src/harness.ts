@@ -799,7 +799,8 @@ export class Harness {
             ceiling,
             // Approvals and tool activity show in the caller's chat; the callee's text does not.
             emit: (e) => {
-              if (e.type === "approval_required" || e.type === "tool_call" || e.type === "tool_result" || e.type === "artifact" || e.type === "agent_call" || e.type === "usage") parent.emit(e);
+              if (e.type === "usage") parent.emit({ ...e, sub: target.id });
+              else if (e.type === "approval_required" || e.type === "tool_call" || e.type === "tool_result" || e.type === "artifact" || e.type === "agent_call") parent.emit(e);
             },
           });
         } finally {
@@ -887,7 +888,8 @@ export class Harness {
             emit: (e) => {
               // The person sees its tool activity and permits inside its card; its text stays with it.
               if (e.type === "tool_call" || e.type === "tool_result" || e.type === "approval_required") parent.emit({ ...e, sub: callId });
-              else if (e.type === "artifact" || e.type === "usage") parent.emit(e);
+              else if (e.type === "usage") parent.emit({ ...e, sub: callId });
+              else if (e.type === "artifact") parent.emit(e);
               else if (e.type === "turn_start") note({ phase: "progress", turns: ++turns });
               else if (e.type === "error") {
                 if (/time limit|budget|turns/.test(e.error)) status = "limit";
@@ -1510,10 +1512,14 @@ export class Harness {
       goal.updatedAt = new Date().toISOString();
       out({ type: "goal", goal: structuredClone(goal) });
     };
+    // Context state has to survive across rounds: each run() starts from these values.
+    const context = { used: opts.contextUsed, compaction: opts.compaction };
     // One "done" for the whole goal, not one per round.
     const emit = (e: AgentEvent) => {
       if (e.type === "done") return;
       if (e.type === "plan") goal.steps = e.steps;
+      if (e.type === "usage" && !e.sub && e.inputTokens && e.inputTokens > 0) context.used = e.inputTokens;
+      if (e.type === "compaction") context.compaction = { cut: e.from, summary: e.summary ?? "", tokensAfter: e.tokensAfter };
       out(e);
       if (e.type === "plan") touch();
     };
@@ -1539,7 +1545,7 @@ export class Harness {
       touch();
       const before = messages.length;
       try {
-        await this.run(messages, { ...opts, emit, goal });
+        await this.run(messages, { ...opts, emit, goal, contextUsed: context.used, compaction: context.compaction });
       } catch (e) {
         if (opts.signal?.aborted) goal.status = "stopped";
         else {

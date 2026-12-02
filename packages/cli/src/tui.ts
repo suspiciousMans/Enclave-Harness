@@ -1186,7 +1186,7 @@ export async function runTui(opts: { harness: Harness; store: SessionStore; sess
         case "usage":
           tokens.in += e.inputTokens ?? 0;
           tokens.out += e.outputTokens ?? 0;
-          if (e.inputTokens && e.inputTokens > 0) session.contextUsed = e.inputTokens;
+          if (!e.sub && e.inputTokens && e.inputTokens > 0) session.contextUsed = e.inputTokens;
           break;
         case "message":
           store.save(session);

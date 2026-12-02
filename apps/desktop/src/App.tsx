@@ -910,8 +910,11 @@ export default function App() {
         setGoal(e.goal);
         break;
       case "usage":
-        setContextUsed(e.inputTokens ?? 0);
-        setContextApprox(false);
+        // A subagent's prompt is not this chat's context; its tokens still count toward cost.
+        if (!e.sub) {
+          setContextUsed(e.inputTokens ?? 0);
+          setContextApprox(false);
+        }
         setTokens((t) => {
           const c = turnCost(info?.models.find((m) => m.ref === model), e.inputTokens, e.outputTokens);
           return { in: t.in + (e.inputTokens ?? 0), out: t.out + (e.outputTokens ?? 0), cost: t.cost === undefined || c === undefined ? undefined : t.cost + c };

@@ -431,7 +431,7 @@ export type AgentEvent =
   | { type: "compaction"; from: number; to: number; tokensBefore: number; tokensAfter: number; summary?: string }
   | { type: "goal"; goal: Goal }
   | { type: "artifact"; artifact: ArtifactSummary }
-  | { type: "usage"; inputTokens?: number; outputTokens?: number }
+  | { type: "usage"; inputTokens?: number; outputTokens?: number; sub?: string }
   | { type: "done"; stopReason: string }
   | { type: "notice"; text: string }
   | { type: "guard"; kind: string; text: string }

@@ -333,8 +333,8 @@ interface Manifest { workspace: string; files: Record<string, Snapshot[]> }
 6. Audit a `rewind` entry (files restored, count), since it is a state-changing action.
 
 Keep the existing `truncate` route for edit/retry (messages + artifacts only); rewind
-is the stronger operation and should be offered explicitly, with files opt-in default
-on by default in every client, with `--no-files` / `--no-artifacts` in the CLI.
+is the stronger operation and should be offered explicitly, with files and artifacts on
+by default in every client, and `--no-files` / `--no-artifacts` in the CLI.
 
 ### UI
 
@@ -343,7 +343,7 @@ on by default in every client, with `--no-files` / `--no-artifacts` in the CLI.
   versions are restored by the same control but not listed. Checkboxes for "files" and
   "artifacts"; a confirmation naming what will change. After rewind, the composer is
   prefilled with that turn's text so it can be edited and resent.
-- **CLI:** `/rewind` lists numbered turns with changed files; `/rewind <n> --yes`
+- **CLI:** `/rewind` lists numbered turns with their titles; `/rewind <n> --yes`
   confirms and restores; `/undo` stays as the "everything this chat" shortcut.
 
 ### Interaction with plan mode
@@ -856,6 +856,6 @@ from; the original text remains in Git history.
   unknown connector or MCP tool cannot write before approval. `memory` is denied
   because it can write; the full list is in §4.
 - **Timeline and summary display.** Rewind restores artifact versions as well as files,
-  but the timeline lists only files. The transcript divider reports that earlier turns
-  were summarized but does not expand the summary; the summary is stored on the
-  session and sent to the model.
+  but the GUI timeline lists only files and the CLI `/rewind` lists only turn titles.
+  The transcript divider reports that earlier turns were summarized but does not expand
+  the summary; the summary is stored on the session and sent to the model.

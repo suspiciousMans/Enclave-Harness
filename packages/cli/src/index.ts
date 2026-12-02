@@ -1305,7 +1305,7 @@ async function chat(harness: Harness) {
             session!.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
             delete session!.contextUsed;
             store.save(session!);
-          } else if (e.type === "usage" && e.inputTokens && e.inputTokens > 0) session!.contextUsed = e.inputTokens;
+          } else if (e.type === "usage" && !e.sub && e.inputTokens && e.inputTokens > 0) session!.contextUsed = e.inputTokens;
           else if (e.type === "message" || e.type === "goal" || e.type === "plan") store.save(session!);
         }),
         approve: (call: { name: string; input: Record<string, unknown> }) => confirm(rl, call.name, call.input),

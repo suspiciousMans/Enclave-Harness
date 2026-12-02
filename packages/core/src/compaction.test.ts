@@ -63,13 +63,24 @@ test("context: safeCut lands on a user turn and never separates a tool call from
   assert.equal(safeCut(messages.slice(0, 4), 4), 0, "short histories are not cut");
 });
 
+test("context: a hidden goal-check turn is a safe cut point", () => {
+  const messages: Message[] = [
+    { role: "user", content: [{ type: "text", text: "/goal finish" }] },
+    { role: "assistant", content: [{ type: "tool_call", id: "1", name: "goal_report", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", id: "1", content: "reported" }] },
+    { role: "user", content: [{ type: "text", text: "[goal check] not finished", hidden: true }] },
+    { role: "assistant", content: [{ type: "text", text: "carrying on" }] },
+  ];
+  assert.equal(safeCut(messages, 1), 3);
+});
+
 test("context: hidden goal rounds are safe cut points, so a goal chat can compact", () => {
   const messages: Message[] = [
     { role: "user", content: [{ type: "text", text: "long goal" }] },
     { role: "assistant", content: [{ type: "text", text: "round 1" }] },
     { role: "user", content: [{ type: "text", text: "[goal] keep going", hidden: true }] },
     { role: "assistant", content: [{ type: "text", text: "round 2" }] },
-    { role: "user", content: [{ type: "text", text: "[goal] keep going", hidden: true }] },
+    { role: "user", content: [{ type: "text", text: "[goal check] carry on", hidden: true }] },
     { role: "assistant", content: [{ type: "text", text: "round 3" }] },
   ];
   const cut = safeCut(messages, 2);

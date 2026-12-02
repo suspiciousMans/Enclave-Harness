@@ -110,6 +110,7 @@ export type AgentEvent =
     }
   /** Older turns were folded into a summary for the model; the transcript is unchanged. */
   | { type: "compaction"; from: number; to: number; tokensBefore: number; tokensAfter: number; summary?: string }
-  | { type: "usage"; inputTokens?: number; outputTokens?: number }
+  /** Usage from a subagent or called agent carries `sub`, so it counts cost but not the parent chat's context. */
+  | { type: "usage"; inputTokens?: number; outputTokens?: number; sub?: string }
   | { type: "done"; stopReason: StopReason }
   | { type: "error"; error: string };

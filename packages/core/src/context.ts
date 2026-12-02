@@ -73,7 +73,7 @@ export function estimateTokens(messages: Message[], system = "", tools: ToolSpec
 
 /** A turn boundary, including the hidden goal and guard turns that start a round. */
 const isUserTurn = (m: Message): boolean =>
-  m.role === "user" && m.content.some((p) => p.type === "text" && (!p.hidden || /^\[(goal|guard)\]/.test(p.text)));
+  m.role === "user" && m.content.some((p) => p.type === "text" && (!p.hidden || /^\[(?:goal|guard)(?:\]|\s)/.test(p.text)));
 
 /** Whether cutting at `keep` leaves whole user turns: the start, the end, or a real turn boundary. */
 export function isTurnBoundary(messages: Message[], keep: number): boolean {

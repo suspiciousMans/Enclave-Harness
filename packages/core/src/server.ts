@@ -159,7 +159,7 @@ export async function startServer(opts: ServerOptions) {
         sessionId: s.id,
         emit: (e) => {
           if (e.type === "message") store.save(s);
-          if (e.type === "usage" && noteUsage(s, e.inputTokens)) store.save(s);
+          if (e.type === "usage" && !e.sub && noteUsage(s, e.inputTokens)) store.save(s);
           if (e.type === "error") error = e.error;
         },
         // Nobody is there to ask: only tools the task allows may run without approval.
@@ -1204,7 +1204,7 @@ export async function startServer(opts: ServerOptions) {
                     s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
                     delete s.contextUsed;
                     store.save(s);
-                  } else if (e.type === "usage" && noteUsage(s, e.inputTokens)) {
+                  } else if (e.type === "usage" && !e.sub && noteUsage(s, e.inputTokens)) {
                     store.save(s);
                   } else if (e.type === "message" || e.type === "plan_ready" || e.type === "plan") store.save(s);
                 },
@@ -1412,7 +1412,7 @@ export async function startServer(opts: ServerOptions) {
                   s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
                   delete s.contextUsed;
                   store.save(s);
-                } else if (e.type === "usage" && noteUsage(s, e.inputTokens)) {
+                } else if (e.type === "usage" && !e.sub && noteUsage(s, e.inputTokens)) {
                   store.save(s);
                 } else if (e.type === "message" || e.type === "goal" || e.type === "plan_ready" || e.type === "plan") store.save(s);
               },
