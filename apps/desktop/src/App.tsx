@@ -728,7 +728,7 @@ export default function App() {
         const s = await api.session(id);
         const user: ViewMessage = { role: "user", content: [...(next.files.length ? [{ type: "text" as const, text: "", hidden: true, files: next.files }] : []), { type: "text", text: next.text }] };
         bgRuns.current.set(id, {
-          snap: { ...latest.current, messages: [...s.messages, user], approvals: {}, plan: [], trace: [], tokens: { in: 0, out: 0, cost: 0 }, goal: s.goal, always: new Set(), model: s.model, agentId: s.agent ?? "", thinking: s.thinking ?? latest.current.thinking },
+          snap: { ...latest.current, messages: [...s.messages, user], approvals: {}, plan: [], trace: [], tokens: { in: 0, out: 0, cost: 0 }, goal: s.goal, sessionPlan: s.plan, contextUsed: s.context ?? 0, contextApprox: !!s.contextApprox, summaryAt: s.lastCompaction?.cut, always: new Set(), model: s.model, agentId: s.agent ?? "", thinking: s.thinking ?? latest.current.thinking },
           events: [],
         });
         markBusy(id, true);
