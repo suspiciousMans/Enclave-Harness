@@ -4689,6 +4689,7 @@ select.input:disabled {
 .context-meter.warm { color: var(--warn); border-color: var(--warn); }
 .context-meter.full { color: var(--danger, #b33); border-color: currentColor; }
 .context-meter:disabled { cursor: default; opacity: .7; }
+.context-note { margin-right: 8px; white-space: nowrap; }
 .context-divider {
   margin: 14px 0;
   padding: 5px 10px;

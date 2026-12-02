@@ -1122,7 +1122,7 @@ export async function startServer(opts: ServerOptions) {
           if (ag) s.agent = ag.id;
           if (isThinkingLevel(thinking ?? ag?.thinking ?? cfg.thinking)) s.thinking = thinking ?? ag?.thinking ?? cfg.thinking;
           store.save(s);
-          return send(res, 200, s);
+          return send(res, 200, withContext(s, effectiveKeepTurns(harness)));
         }
         const s = b ? store.get(b) : undefined;
         if (!s) return send(res, 404, { error: "session not found" });

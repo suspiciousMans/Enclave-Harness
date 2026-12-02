@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { estimateTokens, keepTurnsFor } from "./context.js";
+import { startServer } from "./server.js";
 import { noteUsage, sessionContext, type Session } from "./sessions.js";
 import { truncateSession } from "./truncate.js";
 import type { Message } from "./types.js";
@@ -117,6 +122,34 @@ test("truncation: cuts messages, rewinds history, clears the count, and drops th
   assert.ok(s.lastCompaction, "a compaction cut before the kept range stays");
   assert.equal(s.plan, undefined, "the plan belongs to the removed request");
   assert.deepEqual(calls, ["drop:s1:6", "rollback:s1:6"]);
+});
+
+test("sessions: a new session carries the engine's effective keep-turns from its config", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "enclave-session-route-"));
+  fs.writeFileSync(path.join(dir, "config.json"), JSON.stringify({ workspace: dir, context: { keepTurns: 2 } }));
+  const templates = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../templates");
+  const srv = await startServer({ port: 0, templatePaths: [templates], dataDir: dir, noScheduler: true });
+  const call = async (method: string, p: string, body?: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${srv.port}${p}`, {
+      method,
+      headers: { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, data: (await res.json()) as any };
+  };
+  try {
+    const created = await call("POST", "/api/sessions", {});
+    assert.equal(created.status, 200);
+    assert.equal(created.data.compactKeepTurns, 2);
+    assert.equal(created.data.canCompact, false);
+    const got = await call("GET", `/api/sessions/${created.data.id}`);
+    assert.equal(got.data.compactKeepTurns, 2);
+    assert.equal(got.data.context, 0);
+    assert.equal(got.data.canCompact, false);
+  } finally {
+    await srv.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("truncation: drops a compaction cut inside the removed range and returns an approved plan to review", () => {
