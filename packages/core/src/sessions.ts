@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { estimateTokens, safeCut } from "./context.js";
 import type { Message } from "./types.js";
 
 export interface Session {
@@ -32,6 +33,39 @@ export interface Session {
 }
 
 export type SessionSummary = Omit<Session, "messages">;
+
+/** Derived, non-persisted view of a session's prompt size and manual-compaction readiness. */
+export interface SessionContext {
+  context: number;
+  contextApprox: boolean;
+  compactKeepTurns: number;
+  canCompact: boolean;
+}
+
+/**
+ * The session as the app should show it: the last provider count when there is one, then the last
+ * compaction, then a transcript estimate. The estimate keeps an 8k floor for the system prompt and
+ * tool schemas, which the transcript alone does not include, and is marked approximate.
+ */
+export function sessionContext(s: Session, keepTurns: number): SessionContext {
+  const keep = Math.max(1, keepTurns);
+  const measured = s.contextUsed !== undefined;
+  const floor = 8_000;
+  const context = s.contextUsed ?? s.lastCompaction?.tokensAfter ?? (s.messages.length ? floor + estimateTokens(s.messages) : 0);
+  return {
+    context,
+    contextApprox: !measured && context > 0,
+    compactKeepTurns: keep,
+    canCompact: safeCut(s.messages, keep) > 0,
+  };
+}
+
+/** Record a provider's input count; false when the event carried no usable count. */
+export function noteUsage(s: Session, inputTokens: number | undefined): boolean {
+  if (typeof inputTokens !== "number" || inputTokens <= 0) return false;
+  s.contextUsed = inputTokens;
+  return true;
+}
 
 /** One JSON file per conversation in the app data folder. */
 export class SessionStore {
