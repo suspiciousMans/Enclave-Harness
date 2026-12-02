@@ -76,6 +76,10 @@ export interface Session extends SessionSummary {
   context?: number;
   /** True when `context` is a transcript-only estimate, not a provider-reported count. */
   contextApprox?: boolean;
+  /** The effective keep-turns value the engine uses, so the meter can tell when a chat is too short. */
+  compactKeepTurns?: number;
+  /** True when a manual compaction can cut this chat without touching its newest turns. */
+  canCompact?: boolean;
   messages: Message[];
 }
 export interface Timeline {

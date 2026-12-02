@@ -42,6 +42,11 @@ export function windowFor(provider: string, modelContext?: number, templateWindo
   return modelContext ?? templateWindow ?? defaultWindow(provider);
 }
 
+/** The keep-turns value manual compaction will actually use, including when auto-compaction is off. */
+export function keepTurnsFor(settings: ContextSettings | false | undefined): number {
+  return Math.max(1, (typeof settings === "object" ? settings.keepTurns : undefined) ?? CONTEXT_DEFAULTS.keepTurns);
+}
+
 /**
  * Rough token estimate: about four characters per token, tool schemas included (they are
  * 8–15k tokens and easy to forget), and 1.5k per image.

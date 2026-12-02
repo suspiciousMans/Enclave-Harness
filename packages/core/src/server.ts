@@ -6,7 +6,7 @@ import { Harness } from "./harness.js";
 import { PERMISSION_LEVELS, LEVEL_INFO, PermissionError, PermissionGate, isPermissionLevel } from "./permissions.js";
 import { cleanConfig, readConfig, writeConfig, type UserConfig } from "./config.js";
 import { appDataDir, sessionsDir, userTemplatesDir } from "./paths.js";
-import { SessionStore, sessionMarkdown, titleFrom, type Session } from "./sessions.js";
+import { SessionStore, sessionMarkdown, titleFrom, sessionContext, noteUsage, type Session } from "./sessions.js";
 import { mimeFor, preview } from "./preview.js";
 import { lineDiff } from "./changes.js";
 import { confine } from "./tools/builtin.js";
@@ -14,8 +14,9 @@ import { listFolders, listTree } from "./folders.js";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { newGoal, type GoalStep } from "./goals.js";
-import { newPlan, planAtCut, type PlanDraft } from "./plans.js";
-import { estimateTokens, isTurnBoundary, windowFor } from "./context.js";
+import { newPlan, type PlanDraft } from "./plans.js";
+import { isTurnBoundary, keepTurnsFor, windowFor } from "./context.js";
+import { truncateSession } from "./truncate.js";
 import { rewindSession } from "./rewind.js";
 import { copySkill, createSkill, deleteSkill, starterSkillsDir } from "./skills.js";
 import { listTemplates, loadTemplate, type McpServerConfig } from "./template.js";
@@ -38,14 +39,14 @@ import { isThinkingLevel, type AgentEvent } from "./types.js";
 import { body, HttpError, send } from "./http-util.js";
 import { createStudio } from "./studio.js";
 
-/** The session as the app sees it, with an honest context figure for the meter. */
-function withContext(s: Session) {
-  const measured = s.contextUsed !== undefined;
-  // A transcript estimate forgets the system prompt and tool schemas, which the context docs put at 8–15k tokens.
-  const floor = 8_000;
-  const context = s.contextUsed ?? s.lastCompaction?.tokensAfter ?? (s.messages.length ? floor + estimateTokens(s.messages) : 0);
-  // Mark an estimate so the app can say so rather than presenting it as a provider count.
-  return { ...s, context, contextApprox: !measured && context > 0 };
+/** The session as the app sees it, with the context meter and manual-compaction readiness. */
+function withContext(s: Session, keepTurns: number) {
+  return { ...s, ...sessionContext(s, keepTurns) };
+}
+
+/** The effective manual-compaction setting for this server's harness. */
+function effectiveKeepTurns(harness: Harness | undefined): number {
+  return keepTurnsFor(harness?.contextSettings);
 }
 
 export interface ServerOptions {
@@ -158,10 +159,7 @@ export async function startServer(opts: ServerOptions) {
         sessionId: s.id,
         emit: (e) => {
           if (e.type === "message") store.save(s);
-          if (e.type === "usage" && typeof e.inputTokens === "number" && e.inputTokens > 0) {
-            s.contextUsed = e.inputTokens;
-            store.save(s);
-          }
+          if (e.type === "usage" && noteUsage(s, e.inputTokens)) store.save(s);
           if (e.type === "error") error = e.error;
         },
         // Nobody is there to ask: only tools the task allows may run without approval.
@@ -1128,7 +1126,7 @@ export async function startServer(opts: ServerOptions) {
         }
         const s = b ? store.get(b) : undefined;
         if (!s) return send(res, 404, { error: "session not found" });
-        if (!c && req.method === "GET") return send(res, 200, withContext(s));
+        if (!c && req.method === "GET") return send(res, 200, withContext(s, effectiveKeepTurns(harness)));
         if (!c && req.method === "DELETE") return store.delete(s.id), send(res, 200, { ok: true });
         if (c === "plan" && !d) {
           if (req.method === "GET") return send(res, 200, s.plan ?? null);
@@ -1204,8 +1202,7 @@ export async function startServer(opts: ServerOptions) {
                   if (e.type === "compaction") {
                     s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
                     store.save(s);
-                  } else if (e.type === "usage" && typeof e.inputTokens === "number" && e.inputTokens > 0) {
-                    s.contextUsed = e.inputTokens;
+                  } else if (e.type === "usage" && noteUsage(s, e.inputTokens)) {
                     store.save(s);
                   } else if (e.type === "message" || e.type === "plan_ready" || e.type === "plan") store.save(s);
                 },
@@ -1292,15 +1289,9 @@ export async function startServer(opts: ServerOptions) {
           const { keep } = await body(req);
           const n = Number(keep);
           if (!Number.isInteger(n) || n < 0 || n > s.messages.length) return send(res, 400, { error: "bad keep" });
-          s.messages = s.messages.slice(0, n);
-          harness!.checkpoints.dropAfter(s.id, n);
-          harness!.artifacts.rollback(s.id, n);
-          if (s.lastCompaction && n <= s.lastCompaction.cut) delete s.lastCompaction;
-          delete s.contextUsed;
-          // The plan belongs to the request that created it; editing or retrying that request drops it.
-          s.plan = planAtCut(s.plan, n);
+          truncateSession(s, n, { checkpoints: harness!.checkpoints, artifacts: harness!.artifacts });
           store.save(s);
-          return send(res, 200, withContext(s));
+          return send(res, 200, withContext(s, effectiveKeepTurns(harness)));
         }
         if (c === "rewind" && req.method === "POST") {
           if (running.has(s.id)) return send(res, 409, { error: "Stop the run before rewinding." });
@@ -1318,7 +1309,7 @@ export async function startServer(opts: ServerOptions) {
           }
           delete s.contextUsed;
           store.save(s);
-          return send(res, 200, { session: withContext(s), files: restored, warnings, artifacts: droppedArtifacts });
+          return send(res, 200, { session: withContext(s, effectiveKeepTurns(harness)), files: restored, warnings, artifacts: droppedArtifacts });
         }
         if (c === "compact" && req.method === "POST") {
           if (running.has(s.id)) return send(res, 409, { error: "Stop the run before compacting." });
@@ -1417,8 +1408,7 @@ export async function startServer(opts: ServerOptions) {
                 if (e.type === "compaction") {
                   s.lastCompaction = { cut: e.from, summary: e.summary ?? "", at: new Date().toISOString(), tokensAfter: e.tokensAfter };
                   store.save(s);
-                } else if (e.type === "usage" && typeof e.inputTokens === "number" && e.inputTokens > 0) {
-                  s.contextUsed = e.inputTokens;
+                } else if (e.type === "usage" && noteUsage(s, e.inputTokens)) {
                   store.save(s);
                 } else if (e.type === "message" || e.type === "goal" || e.type === "plan_ready" || e.type === "plan") store.save(s);
               },
