@@ -33,6 +33,20 @@ export function newPlan(goal: string): PlanDraft {
 }
 
 /**
+ * The plan after cutting the chat at `keep`: gone when its own request is gone,
+ * and back to review when the approval is gone but the plan request survives.
+ */
+export function planAtCut(plan: PlanDraft | undefined, keep: number): PlanDraft | undefined {
+  if (!plan) return plan;
+  const born = plan.createdMsg;
+  if (born === undefined ? keep === 0 : keep <= born) return undefined;
+  if (plan.status === "approved" && plan.approvedMsg !== undefined && keep <= plan.approvedMsg) {
+    return { ...plan, status: "review", approvedAt: undefined, approvedMsg: undefined };
+  }
+  return plan;
+}
+
+/**
  * Plan mode is an allowlist, not a list of known bad names: an unknown MCP or connector tool
  * could write, send or delete under a name nobody anticipated. Only tools that read the
  * workspace or the web, plus the plan checklist itself, may run before approval.

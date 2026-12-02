@@ -25,6 +25,8 @@ export interface Session {
   plan?: import("./plans.js").PlanDraft;
   /** The last time older turns were summarized for the model, for display after a reload. */
   lastCompaction?: { cut: number; summary: string; at: string; tokensAfter?: number };
+  /** Prompt size of the last model call, so the context meter is meaningful after a reload. */
+  contextUsed?: number;
   /** Where the chat came from when not typed, e.g. "schedule:<task id>". */
   source?: string;
 }

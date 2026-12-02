@@ -190,6 +190,7 @@ export default function App() {
   const [timeline, setTimeline] = useState<TimelineData>();
   /** The last request's input tokens: how full the model's window is right now. */
   const [contextUsed, setContextUsed] = useState(0);
+  const [contextApprox, setContextApprox] = useState(false);
   /** Where the model's view was last summarized, for the divider in the transcript. */
   const [summaryAt, setSummaryAt] = useState<number>();
   const [subs, setSubs] = useState<Subs>({});
@@ -216,7 +217,7 @@ export default function App() {
         .catch(() => "medium" as ThinkingLevel),
     [],
   );
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(() => typeof window === "undefined" || window.innerWidth > 1240);
   const [notice, setNotice] = useState("");
   const [draft, setDraft] = useState("");
   const [previewPath, setPreviewPathState] = useState<string>();
@@ -383,8 +384,9 @@ export default function App() {
       setSessionPlan(r.session.plan);
       setGoal(r.session.goal);
       resetRun();
-      setContextUsed(0);
-      setSummaryAt(undefined);
+      setContextUsed(r.session.context ?? r.session.lastCompaction?.tokensAfter ?? 0);
+      setContextApprox(!!r.session.contextApprox);
+      setSummaryAt(r.session.lastCompaction?.cut);
       setDraft(title);
       refreshChanges(current);
       api.artifacts(current).then(setArtifacts).catch(() => setArtifacts([]));
@@ -401,6 +403,7 @@ export default function App() {
     try {
       const r = await api.compact(current);
       setContextUsed(r.compaction.tokensAfter);
+      setContextApprox(true);
       setSummaryAt(r.compaction.cut);
       setNotice(`Summarized ${r.compaction.cut} earlier messages for the model. The chat itself is unchanged.`);
     } catch (e) {
@@ -434,7 +437,8 @@ export default function App() {
       const s = await api.truncate(current, i).catch(() => undefined);
       if (s) {
         setSessionPlan(s.plan);
-        setContextUsed(s.lastCompaction?.tokensAfter ?? 0);
+        setContextUsed(s.context ?? 0);
+        setContextApprox(!!s.contextApprox);
         setSummaryAt(s.lastCompaction?.cut);
       }
       setMessages((x) => x.slice(0, i));
@@ -462,13 +466,14 @@ export default function App() {
     goal: undefined as Goal | undefined,
     sessionPlan: undefined as PlanDraft | undefined,
     contextUsed: 0,
+    contextApprox: false,
     summaryAt: undefined as number | undefined,
     always: new Set<string>(),
     model: "",
     agentId: "",
     thinking: "medium" as ThinkingLevel,
   });
-  latest.current = { messages, approvals, plan, trace, tokens, goal, sessionPlan, contextUsed, summaryAt, always: alwaysAllow, model, agentId, thinking };
+  latest.current = { messages, approvals, plan, trace, tokens, goal, sessionPlan, contextUsed, contextApprox, summaryAt, always: alwaysAllow, model, agentId, thinking };
   type Snap = typeof latest.current;
   const bgRuns = useRef(new Map<string, { snap: Snap; events: AgentEvent[] }>());
 
@@ -502,6 +507,7 @@ export default function App() {
       setGoal(sn.goal);
       setSessionPlan(sn.sessionPlan);
       setContextUsed(sn.contextUsed);
+      setContextApprox(sn.contextApprox);
       setSummaryAt(sn.summaryAt);
       setMessages(sn.messages);
       setApprovals(sn.approvals);
@@ -533,7 +539,8 @@ export default function App() {
     setCurrent(s.id);
     setGoal(s.goal);
     setSessionPlan(s.plan);
-    setContextUsed(s.lastCompaction?.tokensAfter ?? 0);
+    setContextUsed(s.context ?? s.lastCompaction?.tokensAfter ?? 0);
+    setContextApprox(!!s.contextApprox);
     setSummaryAt(s.lastCompaction?.cut);
     setMessages(s.messages);
     if (project && s.project !== project) setProject(s.project ?? "");
@@ -569,6 +576,7 @@ export default function App() {
     setTimeline(undefined);
     setPlanNext(false);
     setContextUsed(0);
+    setContextApprox(false);
     setSummaryAt(undefined);
     setMessages([]);
     setChanges([]);
@@ -640,7 +648,8 @@ export default function App() {
         // Editing an earlier message: drop it and everything after, then send the new text.
         const s = await api.truncate(id, editing.keep);
         setSessionPlan(s.plan);
-        setContextUsed(s.lastCompaction?.tokensAfter ?? 0);
+        setContextUsed(s.context ?? s.lastCompaction?.tokensAfter ?? 0);
+        setContextApprox(!!s.contextApprox);
         setSummaryAt(s.lastCompaction?.cut);
         setMessages((m) => m.slice(0, editing.keep));
         setEditing(undefined);
@@ -719,7 +728,7 @@ export default function App() {
         const s = await api.session(id);
         const user: ViewMessage = { role: "user", content: [...(next.files.length ? [{ type: "text" as const, text: "", hidden: true, files: next.files }] : []), { type: "text", text: next.text }] };
         bgRuns.current.set(id, {
-          snap: { ...latest.current, messages: [...s.messages, user], approvals: {}, plan: [], trace: [], tokens: { in: 0, out: 0, cost: 0 }, goal: s.goal, always: new Set(), model: s.model, agentId: s.agent ?? "", thinking: s.thinking ?? latest.current.thinking },
+          snap: { ...latest.current, messages: [...s.messages, user], approvals: {}, plan: [], trace: [], tokens: { in: 0, out: 0, cost: 0 }, goal: s.goal, sessionPlan: s.plan, contextUsed: s.context ?? 0, contextApprox: !!s.contextApprox, summaryAt: s.lastCompaction?.cut, always: new Set(), model: s.model, agentId: s.agent ?? "", thinking: s.thinking ?? latest.current.thinking },
           events: [],
         });
         markBusy(id, true);
@@ -870,6 +879,7 @@ export default function App() {
       }
       case "compaction":
         setContextUsed(e.tokensAfter);
+        setContextApprox(true);
         setSummaryAt(e.from);
         setNotice(`${e.from} earlier messages were summarized for the model (${fmt(e.tokensBefore)} → ${fmt(e.tokensAfter)} tokens). The chat itself is unchanged.`);
         break;
@@ -878,6 +888,7 @@ export default function App() {
         break;
       case "usage":
         setContextUsed(e.inputTokens ?? 0);
+        setContextApprox(false);
         setTokens((t) => {
           const c = turnCost(info?.models.find((m) => m.ref === model), e.inputTokens, e.outputTokens);
           return { in: t.in + (e.inputTokens ?? 0), out: t.out + (e.outputTokens ?? 0), cost: t.cost === undefined || c === undefined ? undefined : t.cost + c };
@@ -988,7 +999,7 @@ export default function App() {
   };
 
   return (
-    <div className={`shell ${previewPath || artifactId ? "shell-preview" : ""}`}>
+    <div className={`shell ${previewPath || artifactId ? "shell-preview" : ""} ${railOpen && current && !previewPath && !artifactId ? "rail-open" : ""}`}>
       {picking && <FolderPicker start={info.workspace} current={info.workspace} onPick={picking.onPick} onClose={() => setPicking(undefined)} />}
       <header className="topbar">
         <div className="brand">
@@ -1253,13 +1264,7 @@ export default function App() {
                     </button>
                     <AgentPicker agents={agents} value={agentId} onChange={pickAgent} onManage={() => setView("agents")} />
                     <ThinkingPicker value={thinking} onChange={setThinking} />
-                    {sessionPlan && sessionPlan.status !== "approved" ? (
-                      <span className="chip mono" title="Plan mode: research tools only until you approve">
-                        research only
-                      </span>
-                    ) : (
-                      <PermissionPicker />
-                    )}
+                    {(!sessionPlan || sessionPlan.status === "approved") && <PermissionPicker />}
                   </>
                 }
                 onStop={stopRun}
@@ -1271,15 +1276,18 @@ export default function App() {
               />
               <div className="dock-foot mono">
                 <span>
+                  {sessionPlan && sessionPlan.status !== "approved" ? (
+                    <span title="Plan mode: research tools only until you approve">research only · </span>
+                  ) : null}
                   {project && projects.find((p) => p.id === project) ? <>project <strong>{projects.find((p) => p.id === project)!.name}</strong> · </> : null}
-                  {current && currentModel?.context ? (
+                  {current && currentModel?.context && contextUsed > 0 ? (
                     <button
                       className={`context-meter ${contextUsed / currentModel.context >= 0.9 ? "full" : contextUsed / currentModel.context >= 0.75 ? "warm" : ""}`}
-                      title={`The model is using about ${fmt(contextUsed)} of its ${fmt(currentModel.context)} token window. Click to summarize earlier turns now.`}
+                      title={`The model is using about ${fmt(contextUsed)} of its ${fmt(currentModel.context)} token window${contextApprox ? " (estimated from the transcript until the next run reports an exact count)" : ""}. Click to summarize earlier turns now.`}
                       onClick={compactNow}
                       disabled={busy || !contextUsed}
                     >
-                      context {Math.min(100, Math.round((contextUsed / currentModel.context) * 100))}%
+                      context {contextApprox ? "~" : ""}{contextUsed / currentModel.context < 0.005 ? "<1" : Math.min(100, Math.round((contextUsed / currentModel.context) * 100))}%
                     </button>
                   ) : null}
                   {info.workspace}
@@ -1324,8 +1332,9 @@ export default function App() {
             </>
           ) : railOpen ? (
             <>
+            <button className="rail-scrim" type="button" aria-label="Close plan panel" onClick={() => setRailOpen(false)} />
             <Splitter cssVar="--rail-w" pane="right" fallback={320} min={240} max={() => Math.min(560, window.innerWidth - 250 - 400)} label="Resize plan and trace" className="right-split rail-split" />
-            <Rail plan={plan} trace={trace} timeline={timeline} busy={busy} onRewind={rewindTo} local={local} auto={!!currentModel?.auto} model={currentModel?.label ?? model} changes={changes} onOpen={openPreview} onUndo={undo} onClose={() => setRailOpen(false)} />
+            <Rail plan={sessionPlan?.steps.length ? sessionPlan.steps : plan} trace={trace} timeline={timeline} busy={busy} onRewind={rewindTo} local={local} auto={!!currentModel?.auto} model={currentModel?.label ?? model} changes={changes} onOpen={openPreview} onUndo={undo} onClose={() => setRailOpen(false)} />
             </>
           ) : (
             <button className="rail-toggle icon-btn" title="Show plan and trace" onClick={() => setRailOpen(true)}>
@@ -3570,6 +3579,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
   const [notes, setNotes] = useState<string>();
   const [hooks, setHooks] = useState<{ event: string; type?: string; command?: string; url?: string; tools?: string[]; timeoutMs?: number }[]>([]);
   const [hooksFile, setHooksFile] = useState("");
+  const [hookFailures, setHookFailures] = useState<AuditEntry[]>([]);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -3598,7 +3608,7 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
     });
     api.templates().then(setTemplates);
     api.notes().then((n) => setNotes(n.text)).catch(() => setNotes(""));
-    api.hooks().then((h) => (setHooks(h.hooks), setHooksFile(h.file))).catch(() => {});
+    api.hooks().then((h) => (setHooks(h.hooks), setHooksFile(h.file), setHookFailures(h.failures ?? []))).catch(() => {});
   }, [props.info.workspace]);
 
   const save = async () => {
@@ -3633,9 +3643,10 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
           {hooks.length ? (
             <div className="ruled">
               {hooks.map((h, i) => (
-                <div key={i} className="changed-row">
+                <div key={i} className="changed-row hook-row">
                   <span className="mono small">{h.event}</span>
                   <span className="mono small muted">{h.type ?? "command"}</span>
+                  {!!h.tools?.length && <span className="mono small muted hook-scope">only {h.tools.join(", ")}</span>}
                   <span className="mono small clip" title={h.command ?? h.url ?? "prompt model"}>
                     {h.command ?? h.url ?? "prompt model"}
                   </span>
@@ -3651,6 +3662,22 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
             </button>
           )}
           {hooksFile && <span className="mono small muted"> {hooksFile}</span>}
+          {!!hookFailures.length && (
+            <>
+              <p className="muted small rule-top">Recent failures</p>
+              <div className="ruled">
+                {hookFailures.slice(0, 5).map((f, i) => (
+                  <div key={i} className="changed-row hook-row">
+                    <span className="mono small">{f.tool.replace(/^hook:/, "")}</span>
+                    <span className="mono small muted">{new Date(f.ts).toLocaleString()}</span>
+                    <span className="mono small clip" title={f.summary}>
+                      {f.summary || "failed"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </section>
 
         <section>
@@ -3659,14 +3686,14 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
           <label className="check">
             <input type="checkbox" checked={ctxAuto} onChange={(e) => setCtxAuto(e.target.checked)} /> Summarize long chats automatically
           </label>
-          <div className="row" style={{ gap: 16, marginTop: 8, opacity: ctxAuto ? 1 : 0.5 }}>
+          <div className={`setting-row${ctxAuto ? "" : " off"}`}>
             <label className="small">
-              Summarize at{" "}
-              <input type="number" min={10} max={95} value={ctxAt} disabled={!ctxAuto} onChange={(e) => setCtxAt(Math.max(10, Math.min(95, Number(e.target.value) || 75)))} style={{ width: 56 }} />%
+              Summarize at
+              <input className="input" type="number" min={10} max={95} value={ctxAt} disabled={!ctxAuto} onChange={(e) => setCtxAt(Math.max(10, Math.min(95, Number(e.target.value) || 75)))} />%
             </label>
             <label className="small">
-              Keep recent turns{" "}
-              <input type="number" min={1} max={20} value={ctxKeep} disabled={!ctxAuto} onChange={(e) => setCtxKeep(Math.max(1, Math.min(20, Number(e.target.value) || 4)))} style={{ width: 56 }} />
+              Keep recent turns
+              <input className="input" type="number" min={1} max={20} value={ctxKeep} disabled={!ctxAuto} onChange={(e) => setCtxKeep(Math.max(1, Math.min(20, Number(e.target.value) || 4)))} />
             </label>
           </div>
         </section>
@@ -3773,14 +3800,14 @@ function Settings(props: { info: Info; theme: Theme; setTheme: (t: Theme) => voi
           <label className="check">
             <input type="checkbox" checked={subOn} onChange={(e) => setSubOn(e.target.checked)} /> Let the assistant start subagents by itself
           </label>
-          <div className="row" style={{ gap: 16, marginTop: 8, opacity: subOn ? 1 : 0.5 }}>
+          <div className={`setting-row${subOn ? "" : " off"}`}>
             <label className="small">
-              At the same time{" "}
-              <input type="number" min={1} max={8} value={subParallel} disabled={!subOn} onChange={(e) => setSubParallel(Math.max(1, Math.min(8, Number(e.target.value) || 1)))} style={{ width: 56 }} />
+              At the same time
+              <input className="input" type="number" min={1} max={8} value={subParallel} disabled={!subOn} onChange={(e) => setSubParallel(Math.max(1, Math.min(8, Number(e.target.value) || 1)))} />
             </label>
             <label className="small">
-              Most per request{" "}
-              <input type="number" min={1} max={40} value={subMax} disabled={!subOn} onChange={(e) => setSubMax(Math.max(1, Math.min(40, Number(e.target.value) || 1)))} style={{ width: 56 }} />
+              Most per request
+              <input className="input" type="number" min={1} max={40} value={subMax} disabled={!subOn} onChange={(e) => setSubMax(Math.max(1, Math.min(40, Number(e.target.value) || 1)))} />
             </label>
           </div>
         </section>
