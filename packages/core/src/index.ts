@@ -44,3 +44,4 @@ export * from "./queue.js";
 export * from "./hooks.js";
 export * from "./plans.js";
 export * from "./context.js";
+export * from "./fleet.js";

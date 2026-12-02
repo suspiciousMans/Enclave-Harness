@@ -347,6 +347,125 @@ export interface ScheduledTask {
   nextRun?: string;
   lastRun?: { at: string; session: string; ok: boolean; summary: string };
 }
+export type FleetState = "healthy" | "degraded" | "offline" | "locked" | "wiped" | "waiting";
+export type FleetAction = "lock" | "unlock" | "wipe";
+export interface FleetGpu {
+  name: string;
+  vramTotalMB: number;
+  vramUsedMB: number;
+  tempC?: number;
+  utilPct?: number;
+}
+export interface FleetPolicy {
+  pack: string;
+  passed: number;
+  total: number;
+  failed?: string[];
+}
+export interface FleetHealth {
+  uptimeSec: number;
+  cpus: number;
+  load1: number;
+  memTotalMB: number;
+  memAvailMB: number;
+  diskTotalGB: number;
+  diskFreeGB: number;
+  tempC?: number;
+  gpus?: FleetGpu[];
+  gatewayOk: boolean;
+  modelOk: boolean;
+  model?: string;
+  policy?: FleetPolicy;
+  lastBackup?: string;
+}
+export interface FleetSample {
+  t: string;
+  load: number;
+  mem: number;
+  disk: number;
+  vram?: number;
+}
+export interface FleetCommand {
+  id: string;
+  action: FleetAction;
+  message?: string;
+  issued: string;
+  by?: string;
+}
+export interface FleetCommandResult {
+  id: string;
+  action: FleetAction;
+  ok: boolean;
+  detail?: string;
+  time: string;
+}
+export interface FleetHeartbeat {
+  deviceId?: string;
+  hostname: string;
+  client: string;
+  bootedImage: string;
+  stagedImage?: string;
+  hardware: Record<string, string>;
+  failedUnits: string[];
+  services: Record<string, string>;
+  agentVersion: string;
+  time: string;
+  health?: FleetHealth;
+  locked?: boolean;
+  lockReason?: string;
+}
+export interface FleetDevice {
+  id: string;
+  client: string;
+  channel: string;
+  pinnedImage?: string;
+  enrolled: string;
+  lastSeen: string;
+  last: FleetHeartbeat;
+  auditEntries: number;
+  history: FleetSample[];
+  pendingCommands: FleetCommand[];
+  commandLog: FleetCommandResult[];
+  wiped?: boolean;
+  wipedAt?: string;
+}
+export interface FleetChannel {
+  name: string;
+  image: string;
+  previousImage?: string;
+  percent: number;
+}
+export interface FleetRow {
+  id: string;
+  client: string;
+  hostname: string;
+  lastSeen: string;
+  health?: FleetHealth;
+  staged: boolean;
+  state: FleetState;
+  reasons: string[];
+}
+export interface FleetOverview {
+  now: string;
+  demo: boolean;
+  file: string;
+  machines: number;
+  clients: string[];
+  states: FleetState[];
+  counts: Record<FleetState, number>;
+  updating: number;
+  rows: FleetRow[];
+  channels: FleetChannel[];
+  error?: string;
+}
+export interface FleetDetail {
+  device: FleetDevice;
+  state: FleetState;
+  reasons: string[];
+  demo: boolean;
+  queued?: FleetCommand;
+  error?: string;
+}
 export type BackgroundEvent =
   | { type: "task_started"; task: { id: string; name: string }; session: string }
   | { type: "task_done"; task: { id: string; name: string }; session: string; ok: boolean; summary: string }
@@ -555,6 +674,11 @@ export const api = {
   compact: (id: string, keepTurns?: number) =>
     req<{ compaction: { cut: number; summary: string; tokensBefore: number; tokensAfter: number }; session: Session }>("POST", `/api/sessions/${id}/compact`, { keepTurns }),
   timeline: (id: string) => req<Timeline>("GET", `/api/sessions/${id}/timeline`),
+  fleet: () => req<FleetOverview>("GET", "/api/fleet"),
+  fleetDevice: (id: string) => req<FleetDetail>("GET", `/api/fleet/devices/${encodeURIComponent(id)}`),
+  fleetCommand: (id: string, action: FleetAction, message?: string, confirm?: string) =>
+    req<FleetDetail>("POST", `/api/fleet/devices/${encodeURIComponent(id)}/command`, { action, message, confirm }),
+  seedFleetDemo: () => req<FleetOverview>("POST", "/api/fleet/demo"),
   schedules: () => req<ScheduledTask[]>("GET", "/api/schedules"),
   addSchedule: (t: { name: string; prompt: string; schedule: string; allowTools?: string[]; model?: string }) => req<ScheduledTask>("POST", "/api/schedules", t),
   updateSchedule: (id: string, patch: Partial<ScheduledTask>) => req<ScheduledTask>("PUT", `/api/schedules/${id}`, patch),

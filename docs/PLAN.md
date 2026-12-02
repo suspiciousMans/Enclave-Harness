@@ -865,3 +865,8 @@ from; the original text remains in Git history.
   timeline and file restore cover files the chat wrote or edited with those tools.
   Changes made through `run_shell` or outside the chat are not captured or restored;
   artifacts are still restored.
+- **Fleet dashboard.** The desktop Fleet view ports the Enclave OS overview and machine
+  pages, state assessment, demo seed and lock/wipe queue over a local
+  `fleet-dashboard.json` (separate from fleetd's own `fleet.json`).
+  Enrollment, heartbeats, audit and backup file storage, and release writes stay in
+  Enclave OS; this build queues commands but ships no fleet agent to execute them.
