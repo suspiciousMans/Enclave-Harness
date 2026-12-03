@@ -238,7 +238,7 @@ enclave schedule disable <id>
 
 ## Fleet dashboard
 
-The desktop app's **Fleet** view is the machine dashboard from Enclave OS. It lists every machine in the fleet registry with its state (healthy, needs attention, offline, locked, wiped) and why, CPU, memory, disk and GPU use, model, policy pack and last report. The overview also lists release channels; a machine opens a page with 24 hour charts, AI services, GPUs, software, backup status and lock/wipe commands.
+The desktop app's **Fleet** view is the machine dashboard from Enclave OS. It lists every machine in the fleet registry with its state (healthy, degraded, offline, locked, waiting, wiped) and why, CPU, memory, disk and GPU use, model, policy pack and last report. The overview tiles group them as Healthy, Need attention (degraded), Offline and Locked, and count staged updates separately. The overview also lists release channels; a machine opens a page with 24 hour charts, AI services, GPUs, software, backup status and lock/wipe commands.
 
 It reads a local registry at `<data>/fleet-dashboard.json`, on every request, so a machine copied in or edited by another tool appears without restarting the engine. The file is a JSON object with `devices` (each keyed by device id), `channels`, and optionally `demo`; a device carries `last` (its last heartbeat, including `last.health`) and `history`. Unknown fields are ignored; full shapes are the exported types in `packages/core/src/fleet.ts`. It is deliberately not fleetd's own `fleet.json`, and an Enclave OS fleetd store is refused rather than displayed or overwritten. With no machines yet, **Load demo fleet** fills it with six made-up boxes to try the states, charts and actions (`POST /api/fleet/demo`). Commands are queued in the registry; the Enclave OS fleet agent is what enrolls boxes, sends heartbeats and runs them, and this build does not ship that agent.
 
@@ -299,7 +299,7 @@ Export the audit log with `enclave log --export audit.csv --since 2026-11-01` (`
 
 ## Engine API
 
-`enclave serve` exposes a local HTTP + SSE API (the desktop app uses it): `GET /api/info`, `GET|POST /api/sessions`, `POST /api/sessions/:id/messages` (streams agent events), `POST /api/approvals/:callId`, `POST /api/sessions/:id/stop`, `GET|PUT /api/config`, `GET|POST /api/templates`, `GET|POST /api/skills`, `GET|PUT|DELETE /api/skills/:name`, `GET|PUT|POST|DELETE /api/memory`, `PATCH|DELETE /api/memory/:id`, `GET /api/audit`, `GET /api/fleet`. Pass `--token` to require a bearer token.
+`enclave serve` exposes a local HTTP + SSE API (the desktop app uses it): `GET /api/info`, `GET|POST /api/sessions`, `POST /api/sessions/:id/messages` (streams agent events), `POST /api/approvals/:callId`, `POST /api/sessions/:id/stop`, `GET|PUT /api/config`, `GET|POST /api/templates`, `GET|POST /api/skills`, `GET|PUT|DELETE /api/skills/:name`, `GET|PUT|POST|DELETE /api/memory`, `PATCH|DELETE /api/memory/:id`, `GET /api/audit`, and the fleet routes listed under [Fleet dashboard](#fleet-dashboard). Pass `--token` to require a bearer token.
 
 ## Enclave OS
 
