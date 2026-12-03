@@ -46,6 +46,7 @@ import { Icon } from "./icons";
 import { checkForUpdate, type UpdateState } from "./updates";
 import { activity, animation, Anim, AnimationPicker, LiveWorking } from "./Working";
 import { ScheduleView } from "./Schedules";
+import { FleetView } from "./Fleet";
 import { MemoryView } from "./Memory";
 import { ConnectorsView } from "./Connectors";
 import { UsageView } from "./Usage";
@@ -99,7 +100,7 @@ function canCompactChat(messages: Message[], keepTurns: number): boolean {
   });
   return turns.length > keep && turns[turns.length - keep] > 0;
 }
-type View = "chat" | "agents" | "workflows" | "skills" | "connectors" | "usage" | "changes" | "scheduled" | "activity" | "memory" | "team";
+type View = "chat" | "agents" | "workflows" | "skills" | "connectors" | "usage" | "changes" | "scheduled" | "fleet" | "activity" | "memory" | "team";
 type Theme = "system" | "light" | "dark";
 
 const VIEWS: { id: View; label: string }[] = [
@@ -109,6 +110,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "skills", label: "Skills" },
   { id: "connectors", label: "Connectors" },
   { id: "scheduled", label: "Scheduled" },
+  { id: "fleet", label: "Fleet" },
   { id: "activity", label: "Activity" },
   { id: "changes", label: "Changes" },
   { id: "usage", label: "Usage" },
@@ -1397,6 +1399,7 @@ export default function App() {
         />
       )}
       {view === "scheduled" && <ScheduleView info={info} refreshKey={schedKey} onOpenChat={openSession} />}
+      {view === "fleet" && <FleetView />}
 
       {projectOpen && (
         <ProjectPanel

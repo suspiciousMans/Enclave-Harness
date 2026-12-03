@@ -38,6 +38,7 @@ import { findBrowser } from "./browser.js";
 import { isThinkingLevel, type AgentEvent } from "./types.js";
 import { body, HttpError, send } from "./http-util.js";
 import { createStudio } from "./studio.js";
+import { FLEET_REGISTRY_FILE, FleetStore } from "./fleet.js";
 
 /** The session as the app sees it, with the context meter and manual-compaction readiness. */
 function withContext(s: Session, keepTurns: number) {
@@ -71,6 +72,7 @@ export interface ServerOptions {
 export async function startServer(opts: ServerOptions) {
   const base = opts.dataDir ?? appDataDir();
   const store = new SessionStore(sessionsDir(base));
+  const fleet = new FleetStore(path.join(base, FLEET_REGISTRY_FILE));
   let cfg: UserConfig = readConfig(base);
   // The permission level lives here, not in the harness, so it survives reloads. Only the routes below change it.
   const gate = new PermissionGate(cfg.permissions);
@@ -689,6 +691,26 @@ export async function startServer(opts: ServerOptions) {
         if (e instanceof HttpError) throw e;
         const m = (e as Error).message;
         throw new HttpError(m === "task not found" ? 404 : 400, m);
+      }
+      if (a === "fleet") {
+        const now = new Date();
+        try {
+          if (!b && req.method === "GET") return send(res, 200, { ...fleet.overview(now), file: fleet.file });
+          if (b === "demo" && !c && req.method === "POST") return send(res, 200, { ...fleet.seedDemo(now), file: fleet.file });
+          if (b === "devices" && c && !d && req.method === "GET") {
+            const view = fleet.view(c, now);
+            return view ? send(res, 200, view) : send(res, 404, { error: "unknown device" });
+          }
+          if (b === "devices" && c && d === "command" && req.method === "POST") {
+            const { action, message, confirm } = await body(req);
+            const command = fleet.queue(c, String(action ?? ""), typeof message === "string" ? message : "", "admin", typeof confirm === "string" ? confirm : "");
+            return send(res, 200, { ...fleet.view(c, now), queued: command });
+          }
+        } catch (e) {
+          const m = (e as Error).message;
+          return send(res, /unknown device/.test(m) ? 404 : 400, { error: m });
+        }
+        return send(res, 404, { error: "not found" });
       }
       if (a === "git") {
         const h = harness!;
