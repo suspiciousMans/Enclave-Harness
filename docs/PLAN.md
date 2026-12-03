@@ -781,6 +781,17 @@ For the four milestones:
 | `README.md`, `docs/policy.example.yaml` | New sections and policy fields |
 | `packages/core/src/*.test.ts` | Hook, plan, rewind, compaction suites |
 
+The Fleet dashboard port, shipped after the four milestones:
+
+| File | Change |
+|---|---|
+| `packages/core/src/fleet.ts` (new) | Registry types, state assessment, demo seed, command queue, fleetd-store refusal |
+| `packages/core/src/fleet.test.ts` (new) | Assessment, demo seed, command queue and registry-conflict tests |
+| `packages/core/src/server.ts` | `/api/fleet` overview, device, command and demo routes |
+| `apps/desktop/src/Fleet.tsx` (new) | Fleet overview and machine page |
+| `apps/desktop/src/api.ts`, `App.tsx`, `styles.css` | Client types, navigation/view, styles |
+| `README.md` | Fleet section, registry contract and routes |
+
 For the backlog items, when they are pulled:
 
 | File | Change |
@@ -845,9 +856,10 @@ so a range such as `#10–#16` covers the seven ranks listed beside it.
 
 ## 14. Implementation deltas
 
-The milestones shipped with a few narrower contracts than the source roadmap. They are
-recorded here so the plan describes the code that exists, not only the sketch it came
-from; the original text remains in Git history.
+The milestones shipped with a few narrower contracts than the source roadmap, and one
+piece of work shipped after them: the Fleet dashboard port. Both are recorded here so
+the plan describes the code that exists, not only the sketch it came from; the original
+text remains in Git history.
 
 - **Events and plan status.** There is no separate `rewound` event, and `PlanStatus`
   has no `discarded` value. Rewind returns restored files and warnings from its route
