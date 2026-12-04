@@ -187,6 +187,32 @@ jobs:
             apps/desktop/src-tauri/binaries/enclave-engine-*
           if-no-files-found: warn
 
+  # Linux arm64 CLI (Jetson Nano, Raspberry Pi, Ampere). Bun's arm64 runtime needs only glibc 2.17,
+  # so it runs on Ubuntu 18.04. Built and smoke-tested on a native arm64 runner.
+  cli-arm64:
+    runs-on: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: npm ci
+      - name: Compile CLI (arm64)
+        run: npm run engine:compile
+        env:
+          TARGET_TRIPLE: aarch64-unknown-linux-gnu
+      - name: Smoke test CLI binary
+        run: node scripts/smoke.mjs apps/desktop/src-tauri/binaries/enclave-engine-aarch64-unknown-linux-gnu
+      - name: Show glibc needed
+        run: objdump -T apps/desktop/src-tauri/binaries/enclave-engine-aarch64-unknown-linux-gnu | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enclave-aarch64-unknown-linux-gnu
+          path: apps/desktop/src-tauri/binaries/enclave-engine-*
+
   # Voice round trip on a real machine: the OS voice speaks a sentence into a file, then local
   # whisper.cpp turns it back into text through `enclave transcribe`.
   voice:
@@ -267,7 +293,7 @@ jobs:
 
   # Publishes installers and CLI binaries from main as a pre-release.
   release:
-    needs: build
+    needs: [build, cli-arm64]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

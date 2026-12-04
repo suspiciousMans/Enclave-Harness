@@ -25,6 +25,7 @@ To install only the CLI, or if that did not work, download the file for your sys
 | macOS, Apple silicon | `enclave-cli-aarch64-apple-darwin` |
 | macOS, Intel | `enclave-cli-x86_64-apple-darwin` |
 | Linux | `enclave-cli-x86_64-unknown-linux-gnu` |
+| Linux arm64 (Jetson Nano, Raspberry Pi) | `enclave-cli-aarch64-unknown-linux-gnu` (needs glibc 2.17 or newer, so Ubuntu 18.04 works) |
 
 On macOS and Linux also run `chmod +x enclave`. Check it with `enclave --version`.
 
