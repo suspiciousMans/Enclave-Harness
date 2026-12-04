@@ -60,6 +60,11 @@ test("fleet: assesses wiped, waiting, offline, locked, degraded and healthy mach
   assert.equal(offline.state, "offline");
   assert.match(offline.reasons[0], /no report for 3 hours/);
 
+  const future = assessDevice(device({ lastSeen: new Date(now.getTime() + 3_600_000).toISOString() }), now);
+  assert.equal(future.state, "offline");
+  assert.match(future.reasons[0], /in the future/);
+  assert.equal(assessDevice(device({ lastSeen: new Date(now.getTime() + 60_000).toISOString() }), now).state, "healthy");
+
   const locked = assessDevice(device({ last: { ...device().last, locked: true, lockReason: "Stolen" } }), now);
   assert.equal(locked.state, "locked");
   assert.deepEqual(locked.reasons, ["locked: Stolen"]);
@@ -187,6 +192,7 @@ test("fleet: queueing validates actions, confirms wipes, and persists commands",
 
   // A newer lock/unlock replaces the older one, but a queued wipe is kept.
   const wipe = store.queue("dev-3f2a91c04b7e", "wipe", "", "operator", "dev-3f2a91c04b7e");
+  assert.throws(() => store.queue("dev-3f2a91c04b7e", "wipe", "", "operator", "dev-3f2a91c04b7e"), /already queued/);
   store.queue("dev-3f2a91c04b7e", "unlock", "", "operator");
   const pending = store.get("dev-3f2a91c04b7e")!.pendingCommands;
   assert.deepEqual(pending.map((c) => c.action).sort(), ["unlock", "wipe"]);

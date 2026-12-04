@@ -446,7 +446,7 @@ function FleetDevicePage(props: { id: string; onBack: () => void }) {
       {detail.error && <div className="notice">{detail.error} The machine shown may be stale; changes are disabled until the registry is readable.</div>}
       {detail.queued && (
         <div className="fleet-note">
-          {detail.queued.action[0].toUpperCase() + detail.queued.action.slice(1)} queued in the fleet registry.
+          {detail.queued.action[0].toUpperCase() + detail.queued.action.slice(1)} queued in the fleet registry only. It has not reached the machine, and nothing here will deliver it yet.
         </div>
       )}
       {detail.reasons.map((r) => (
@@ -573,7 +573,7 @@ function FleetDevicePage(props: { id: string; onBack: () => void }) {
       </div>
 
       <h2 className="fleet-h2">Lock or wipe</h2>
-      <p className="muted small">These commands are queued in the registry. This Harness build does not ship the fleet agent that runs them.</p>
+      <p className="muted small">Commands only queue in this registry. They do not reach the machine, and this Harness build has no fleet agent to collect and run them yet.</p>
       {d.wiped ? (
         <p>
           This machine was wiped{d.wipedAt ? ` on ${stamp(d.wipedAt)}` : ""}. It no longer has its keys or data.
