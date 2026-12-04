@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, type FleetDetail, type FleetHealth, type FleetOverview, type FleetRow, type FleetState } from "./api";
+import { api, type FleetAgentStatus, type FleetDetail, type FleetHealth, type FleetOverview, type FleetRow, type FleetState } from "./api";
 
 const LABEL: Record<FleetState, string> = {
   healthy: "healthy",
@@ -267,6 +267,8 @@ export function FleetView() {
         </div>
       )}
 
+      <ConnectMachines onChange={() => void load()} />
+
       <h2 className="fleet-h2">Release channels</h2>
       <div className="table-wrap fleet-table-wrap">
         <table className="audit fleet-table">
@@ -294,6 +296,65 @@ export function FleetView() {
         This registry keeps the channel and rollout state the dashboard shows; changing it stays an Enclave OS fleetd action.
       </p>
     </div>
+  );
+}
+
+function ConnectMachines(props: { onChange: () => void }) {
+  const [status, setStatus] = useState<FleetAgentStatus>();
+  const [client, setClient] = useState("");
+  const [token, setToken] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => void api.fleetAgent().then(setStatus, (e) => setError(errorText(e))), []);
+  const toggle = async () => {
+    setError("");
+    try {
+      setStatus(await api.setFleetAgent(!status?.enabled, status?.port));
+      props.onChange();
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  const mint = async () => {
+    setError("");
+    try {
+      setToken((await api.fleetEnrollToken(client)).token);
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  const host = status?.addresses[0] ?? "this-computer";
+  return (
+    <>
+      <h2 className="fleet-h2">Connect machines</h2>
+      <p className="muted small">
+        Enclave OS machines check in to this Harness, and lock, unlock and wipe reach them at their next check-in. This opens a port on your network that serves only the fleet agent protocol.
+      </p>
+      {error && <div className="notice">{error}</div>}
+      {status?.error && <div className="notice">{status.error}</div>}
+      <div className="fleet-actions">
+        <button className="btn" onClick={() => void toggle()} disabled={!status}>
+          {status?.enabled ? "Stop accepting check-ins" : "Accept check-ins"}
+        </button>
+        {status?.listening && (
+          <span className="muted small">
+            Listening on port {status.port}. Set the machine's fleet control plane to <span className="mono">http://{host}:{status.port}</span>.
+          </span>
+        )}
+      </div>
+      {status?.listening && (
+        <div className="fleet-actions">
+          <input placeholder="Client name, e.g. northside" value={client} onChange={(e) => setClient(e.target.value)} />
+          <button className="btn" disabled={!client.trim()} onClick={() => void mint()}>
+            Create enrol token
+          </button>
+        </div>
+      )}
+      {token && (
+        <p className="muted small">
+          Put this one-time token in <span className="mono">/var/lib/enclave-fleet/enroll-token</span> on the machine. It is shown once: <span className="mono">{token}</span>
+        </p>
+      )}
+    </>
   );
 }
 
@@ -446,7 +507,7 @@ function FleetDevicePage(props: { id: string; onBack: () => void }) {
       {detail.error && <div className="notice">{detail.error} The machine shown may be stale; changes are disabled until the registry is readable.</div>}
       {detail.queued && (
         <div className="fleet-note">
-          {detail.queued.action[0].toUpperCase() + detail.queued.action.slice(1)} queued in the fleet registry only. It has not reached the machine, and nothing here will deliver it yet.
+          {detail.queued.action[0].toUpperCase() + detail.queued.action.slice(1)} queued. It is delivered the next time this machine checks in (about every 5 minutes), and the result shows under Commands.
         </div>
       )}
       {detail.reasons.map((r) => (
@@ -573,7 +634,7 @@ function FleetDevicePage(props: { id: string; onBack: () => void }) {
       </div>
 
       <h2 className="fleet-h2">Lock or wipe</h2>
-      <p className="muted small">Commands only queue in this registry. They do not reach the machine, and this Harness build has no fleet agent to collect and run them yet.</p>
+      <p className="muted small">Commands wait here until the machine's fleet agent next checks in, usually within 5 minutes. Check "Connect machines" on the Fleet page if this Harness is not yet accepting check-ins.</p>
       {d.wiped ? (
         <p>
           This machine was wiped{d.wipedAt ? ` on ${stamp(d.wipedAt)}` : ""}. It no longer has its keys or data.
@@ -626,7 +687,7 @@ function FleetDevicePage(props: { id: string; onBack: () => void }) {
       </p>
 
       <h2 className="fleet-h2">Commands</h2>
-      <p className="muted small">Commands stay in the registry until a fleet agent collects them. This Harness build does not ship that agent.</p>
+      <p className="muted small">A command is delivered at the machine's next check-in and leaves this list once the machine reports the result.</p>
       {d.pendingCommands.length || d.commandLog.length ? (
         <div className="table-wrap fleet-table-wrap">
           <table className="audit fleet-table">

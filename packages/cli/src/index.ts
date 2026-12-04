@@ -12,6 +12,8 @@ import {
   SessionStore,
   rewindSession,
   appDataDir,
+  FleetStore,
+  FLEET_REGISTRY_FILE,
   listTemplates,
   loadTemplate,
   readConfig,
@@ -181,7 +183,9 @@ ${CONNECTOR_HELP}
   enclave say "<text>"                Read text aloud with this computer's voice
   enclave transcribe <file.wav>       Speech to text, run locally with Whisper
   enclave memory [add|edit|move|remove|clear|auto]   What the assistant remembers (view and edit)
-  enclave serve                       Local engine API (used by the desktop app)
+  enclave serve [--fleet-port 4318]   Local engine API (used by the desktop app); --fleet-port also accepts Enclave OS fleet check-ins
+  enclave fleet token <client>        One-time enrol token for an Enclave OS machine (it checks in to serve --fleet-port)
+  enclave fleet                       Machines that have checked in, and their state
   enclave templates                   List templates
   enclave templates new <id>          Start a client solution (--from default)
   enclave models [--remote]           List models (ask providers with --remote)
@@ -227,9 +231,23 @@ async function main() {
         templatePaths: templatePaths(),
         template: str("template"),
         workspace: str("workspace"),
+        fleetPort: str("fleet-port") ? Number(str("fleet-port")) : undefined,
       });
       // The desktop app reads this line to find the port.
       console.log(`ENCLAVE_ENGINE_READY port=${port}`);
+      return;
+    }
+    case "fleet": {
+      const fleet = new FleetStore(path.join(appDataDir(), FLEET_REGISTRY_FILE));
+      if (positional[1] === "token") {
+        if (!positional[2]) throw new Error("usage: enclave fleet token <client>");
+        const token = fleet.newEnrollToken(positional[2]);
+        return console.log(`${token}\n${mute("Put this on the machine as /var/lib/enclave-fleet/enroll-token. It works once and is not shown again.")}`);
+      }
+      const o = fleet.overview();
+      if (o.error) throw new Error(o.error);
+      if (!o.rows.length) return console.log(mute("No machines yet. Create a token with `enclave fleet token <client>` and run `enclave serve --fleet-port 4318`."));
+      for (const r of o.rows) console.log(`${bold(r.id)}  ${r.client}  ${r.hostname || "-"}  ${r.state}${r.reasons[0] ? mute(`  ${r.reasons[0]}`) : ""}`);
       return;
     }
     case "read": {

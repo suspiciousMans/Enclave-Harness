@@ -39,6 +39,7 @@ import { isThinkingLevel, type AgentEvent } from "./types.js";
 import { body, HttpError, send } from "./http-util.js";
 import { createStudio } from "./studio.js";
 import { FLEET_REGISTRY_FILE, FleetStore } from "./fleet.js";
+import { FLEET_AGENT_DEFAULT_PORT, createFleetAgentServer } from "./fleet-agent.js";
 
 /** The session as the app sees it, with the context meter and manual-compaction readiness. */
 function withContext(s: Session, keepTurns: number) {
@@ -61,6 +62,10 @@ export interface ServerOptions {
   dataDir?: string;
   /** Address team sharing listens on (default all networks; tests use 127.0.0.1). */
   shareHost?: string;
+  /** Let fleet agents check in on this port (overrides the saved setting; tests and `enclave serve --fleet-port`). */
+  fleetPort?: number;
+  /** Address the fleet agent listener binds to (default all networks). */
+  fleetHost?: string;
   /** Leave scheduled tasks off (tests, or a second engine on the same data folder). */
   noScheduler?: boolean;
 }
@@ -192,6 +197,40 @@ export async function startServer(opts: ServerOptions) {
 
   // Team sharing on the local network: runs only while switched on (and not off by policy).
   const shelf = new Shelf(path.join(base, "shared"));
+  // Fleet agent listener: only while switched on. It serves the agent protocol and nothing else.
+  let fleetAgent: http.Server | undefined;
+  let fleetAgentPort = 0;
+  let fleetAgentError = "";
+  const stopFleetAgent = async () => {
+    const f = fleetAgent;
+    fleetAgent = undefined;
+    fleetAgentPort = 0;
+    if (f) await new Promise((r) => (f.closeAllConnections?.(), f.close(r)));
+  };
+  const startFleetAgent = async () => {
+    await stopFleetAgent();
+    fleetAgentError = "";
+    const want = opts.fleetPort ?? (cfg.fleetAgent?.enabled ? (cfg.fleetAgent.port ?? FLEET_AGENT_DEFAULT_PORT) : undefined);
+    if (want === undefined) return;
+    const srv = createFleetAgentServer(fleet, path.join(base, "fleet-audit"));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        srv.once("error", reject);
+        srv.listen(want, opts.fleetHost ?? "0.0.0.0", () => resolve());
+      });
+      fleetAgent = srv;
+      const a = srv.address();
+      fleetAgentPort = typeof a === "object" && a ? a.port : want;
+    } catch (e) {
+      fleetAgentError = `Could not listen on port ${want}: ${(e as Error).message}`;
+    }
+  };
+  const fleetAgentView = () => ({ listening: !!fleetAgent, port: fleetAgentPort || cfg.fleetAgent?.port || FLEET_AGENT_DEFAULT_PORT, enabled: !!cfg.fleetAgent?.enabled || opts.fleetPort !== undefined, error: fleetAgentError || undefined, addresses: lanAddresses() });
+  const lanAddresses = () =>
+    Object.values(os.networkInterfaces())
+      .flatMap((l) => l ?? [])
+      .filter((i) => i.family === "IPv4" && !i.internal)
+      .map((i) => i.address);
   let team: TeamSharing | undefined;
   let teamError = "";
   const sharingAllowed = policy?.sharing !== false;
@@ -696,6 +735,20 @@ export async function startServer(opts: ServerOptions) {
         const now = new Date();
         try {
           if (!b && req.method === "GET") return send(res, 200, { ...fleet.overview(now), file: fleet.file });
+          if (b === "agent" && !c && req.method === "GET") return send(res, 200, fleetAgentView());
+          if (b === "agent" && !c && req.method === "POST") {
+            const { enabled, port } = await body(req);
+            if (typeof enabled !== "boolean") return send(res, 400, { error: "enabled: true | false" });
+            if (port !== undefined && !(Number.isInteger(port) && port >= 1 && port <= 65535)) return send(res, 400, { error: "port: 1 to 65535" });
+            cfg = { ...cfg, fleetAgent: { enabled, ...(port !== undefined ? { port } : cfg.fleetAgent?.port ? { port: cfg.fleetAgent.port } : {}) } };
+            writeConfig(cfg, base);
+            await startFleetAgent();
+            return send(res, 200, fleetAgentView());
+          }
+          if (b === "enroll-token" && !c && req.method === "POST") {
+            const { client } = await body(req);
+            return send(res, 200, { token: fleet.newEnrollToken(String(client ?? "")) });
+          }
           if (b === "demo" && !c && req.method === "POST") return send(res, 200, { ...fleet.seedDemo(now), file: fleet.file });
           if (b === "devices" && c && !d && req.method === "GET") {
             const view = fleet.view(c, now);
@@ -1487,14 +1540,19 @@ export async function startServer(opts: ServerOptions) {
   });
 
   await new Promise<void>((resolve) => server.listen(opts.port, opts.host ?? "127.0.0.1", resolve));
+  await startFleetAgent();
   const addr = server.address();
   const port = typeof addr === "object" && addr ? addr.port : opts.port;
   return {
+    get fleetAgentPort() {
+      return fleetAgentPort;
+    },
     port,
     close: async () => {
       scheduler.stop();
       studio.close();
       await team?.stop();
+      await stopFleetAgent();
       for (const r of listeners) r.end();
       await harness?.close();
       await new Promise((r) => server.close(r));

@@ -396,3 +396,53 @@ test("fleet: a failed save does not leave a phantom command in memory", () => {
   assert.throws(() => store.queue("dev-3f2a91c04b7e", "lock"), /disk full/);
   assert.equal(store.get("dev-3f2a91c04b7e")?.pendingCommands.length, before);
 });
+
+test("fleet agent: enrols, checks in, receives lock then wipe over HTTP, and reports back", async () => {
+  const { createFleetAgentServer } = await import("./fleet-agent.js");
+  const dir = tmp();
+  const store = new FleetStore(path.join(dir, "fleet-dashboard.json"));
+  const srv = createFleetAgentServer(store, path.join(dir, "audit"));
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+  const post = async (p: string, b: unknown, auth?: string) => {
+    const res = await fetch(base + p, { method: "POST", headers: { "content-type": "application/json", ...(auth ? { authorization: `Device ${auth}` } : {}) }, body: typeof b === "string" ? b : JSON.stringify(b) });
+    return { status: res.status, json: (await res.json()) as any };
+  };
+  try {
+    assert.equal((await post("/v1/enroll", { token: "nope", hostname: "x" })).status, 403);
+    const token = store.newEnrollToken("northside");
+    const enrolled = await post("/v1/enroll", { token, hostname: "front-desk" });
+    assert.equal(enrolled.status, 200);
+    const { device_id: id, secret } = enrolled.json;
+    assert.equal((await post("/v1/enroll", { token, hostname: "again" })).status, 403, "a token works once");
+    assert.equal((await post("/v1/heartbeat", {}, `${id}:wrong`)).status, 401);
+    assert.equal(store.get(id)?.hasOwnProperty("tokenHash"), false, "the secret hash never leaves the store");
+
+    const auth = `${id}:${secret}`;
+    const hb = { hostname: "front-desk", client: "northside", booted_image: "img:1", failed_units: [], services: { gw: "active" }, time: new Date().toISOString(), health: { uptime_sec: 5, cpus: 4, load1: 0.2, mem_total_mb: 1000, mem_avail_mb: 500, disk_total_gb: 100, disk_free_gb: 50, gateway_ok: true, model_ok: true, gpus: [{ name: "g", vram_total_mb: 100, vram_used_mb: 10 }] } };
+    const first = await post("/v1/heartbeat", hb, auth);
+    assert.deepEqual(first.json.commands, []);
+    assert.equal(store.get(id)?.last.health?.gpus?.[0]?.vramTotalMB, 100);
+    assert.equal(store.view(id)?.state, "healthy");
+
+    const lock = store.queue(id, "lock", "Call the office.", "admin");
+    const second = await post("/v1/heartbeat", hb, auth);
+    assert.equal(second.json.commands[0].id, lock.id);
+    assert.equal(second.json.commands[0].action, "lock");
+    const third = await post("/v1/heartbeat", { ...hb, locked: true, lock_reason: "Call the office.", acks: [{ id: lock.id, action: "lock", ok: true, time: new Date().toISOString() }] }, auth);
+    assert.deepEqual(third.json.commands, []);
+    assert.equal(store.view(id)?.state, "locked");
+    assert.equal(store.get(id)?.commandLog[0]?.ok, true);
+
+    const wipe = store.queue(id, "wipe", "", "admin", id);
+    const wipeAck = await post("/v1/heartbeat", { ...hb, acks: [{ id: wipe.id, action: "wipe", ok: true, detail: "wipe started", time: new Date().toISOString() }] }, auth);
+    assert.deepEqual(wipeAck.json.commands, []);
+    assert.equal(store.view(id)?.state, "wiped");
+
+    const audit = await post("/v1/audit", `{"a":1}\nnot json\n{"b":2}\n`, auth);
+    assert.equal(audit.json.stored, 2);
+    assert.equal(store.get(id)?.auditEntries, 2);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
