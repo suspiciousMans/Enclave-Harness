@@ -125,7 +125,7 @@ test("fleet: overview counts states, clients, staged updates and orders by urgen
   assert.deepEqual(view.states, ["degraded", "offline", "locked", "healthy"]);
 });
 
-test("fleet: demo seeds six machines once, with history and a mixed overview", () => {
+test("fleet: demo seeds six machines, can be reloaded, and never replaces real ones", () => {
   const file = path.join(tmp(), "fleet-dashboard.json");
   const store = new FleetStore(file);
   const view = store.seedDemo(now);
@@ -135,7 +135,6 @@ test("fleet: demo seeds six machines once, with history and a mixed overview", (
   assert.equal(view.updating, 1);
   assert.deepEqual(view.clients, ["harbor-law", "northside"]);
   assert.equal(fs.existsSync(file), true);
-  assert.throws(() => store.seedDemo(now), /already has machines/);
   const detail = store.view("dev-a81c22d9e013", now);
   assert.equal(detail?.state, "degraded");
   assert.equal(detail?.demo, true);
@@ -145,6 +144,28 @@ test("fleet: demo seeds six machines once, with history and a mixed overview", (
   const reopened = new FleetStore(file);
   assert.equal(reopened.overview(now).machines, 6);
   assert.equal(reopened.overview(now).demo, true);
+
+  // Two hours later every live box has gone quiet; loading the demo again makes them fresh.
+  const later = new Date(now.getTime() + 2 * 3_600_000);
+  assert.equal(reopened.overview(later).counts.offline, 6, "the demo's heartbeat times are frozen when it is loaded");
+  const again = reopened.seedDemo(later);
+  assert.equal(again.machines, 6);
+  assert.equal(again.demo, true);
+  assert.deepEqual(again.counts, view.counts, "the reloaded demo shows the same mix of states");
+  assert.equal(again.rows.find((r) => r.id === "dev-a81c22d9e013")?.lastSeen, new Date(later.getTime() - 4 * 60_000).toISOString());
+  assert.equal(again.rows.find((r) => r.id === "dev-77d0e5b6c2f1")?.state, "offline", "the deliberately stale box stays stale");
+
+  // A machine added to the demo registry is refused, not silently deleted by the reload.
+  const mixed = JSON.parse(fs.readFileSync(file, "utf8"));
+  mixed.devices["dev-real"] = device({ id: "dev-real" });
+  fs.writeFileSync(file, JSON.stringify(mixed));
+  assert.throws(() => new FleetStore(file).seedDemo(now), /not part of the demo/);
+  assert.equal(new FleetStore(file).overview(now).machines, 7, "the added machine is still there");
+
+  const real = path.join(tmp(), "fleet-dashboard.json");
+  fs.writeFileSync(real, JSON.stringify({ version: 1, devices: { [device().id]: device() }, channels: {} }));
+  assert.throws(() => new FleetStore(real).seedDemo(now), /not the demo/);
+  assert.equal(new FleetStore(real).overview(now).machines, 1, "the real machine is left alone");
 });
 
 test("fleet: queueing validates actions, confirms wipes, and persists commands", () => {
@@ -204,7 +225,19 @@ test("fleet API: overview, demo, machine detail and confirmed commands", async (
     assert.equal(demo.data.counts.degraded, 1);
     assert.equal(demo.data.rows[0].device, undefined, "the overview is a summary, not every history");
     assert.equal(demo.data.rows[0].history, undefined);
+    // Loading the demo again replaces the made-up boxes so they are seen just now; a registry that is not the demo is still refused.
+    const again = await call("POST", "/api/fleet/demo");
+    assert.equal(again.status, 200, "a demo registry can be reloaded");
+    assert.equal(again.data.machines, 6);
+    assert.equal(again.data.demo, true);
+
+    const registryFile = path.join(dir, "fleet-dashboard.json");
+    const saved = fs.readFileSync(registryFile, "utf8");
+    const real = JSON.parse(saved);
+    delete real.demo;
+    fs.writeFileSync(registryFile, JSON.stringify(real));
     assert.equal((await call("POST", "/api/fleet/demo")).status, 400, "demo never overwrites real machines");
+    fs.writeFileSync(registryFile, saved);
 
     const detail = await call("GET", "/api/fleet/devices/dev-a81c22d9e013");
     assert.equal(detail.status, 200);
@@ -216,8 +249,6 @@ test("fleet API: overview, demo, machine detail and confirmed commands", async (
     assert.equal((await call("GET", "/api/fleet/devices/constructor")).status, 404);
 
     // A broken registry is reported on both pages, and commands are refused; restoring the file recovers.
-    const registryFile = path.join(dir, "fleet-dashboard.json");
-    const saved = fs.readFileSync(registryFile, "utf8");
     fs.writeFileSync(registryFile, "{not json");
     assert.match((await call("GET", "/api/fleet")).data.error ?? "", /fleet-dashboard\.json/);
     assert.match((await call("GET", "/api/fleet/devices/dev-a81c22d9e013")).data.error ?? "", /fleet-dashboard\.json/);
