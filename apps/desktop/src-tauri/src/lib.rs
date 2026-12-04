@@ -2,6 +2,8 @@
 //! compiled to one binary) on a random localhost port with a random token, and hands
 //! both to the web UI. All agent logic lives in the engine, shared with the CLI.
 
+mod cli_install;
+
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
@@ -229,6 +231,8 @@ pub fn run() {
                 eprintln!("tray unavailable: {e}");
             }
             enable_microphone(app);
+            // Put the `enclave` command on the PATH; best effort and off the startup path.
+            std::thread::spawn(cli_install::ensure_cli);
             let mods = if cfg!(target_os = "macos") { Modifiers::SUPER | Modifiers::SHIFT } else { Modifiers::CONTROL | Modifiers::SHIFT };
             if let Err(e) = app.global_shortcut().register(Shortcut::new(Some(mods), Code::Space)) {
                 eprintln!("quick-open shortcut unavailable: {e}");
