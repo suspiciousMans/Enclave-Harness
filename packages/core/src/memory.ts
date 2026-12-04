@@ -173,6 +173,7 @@ export class MemoryBook implements MemoryLike {
 
   /** Plain text of global entries, one per line, for the "edit as text" box. */
   read(): string {
+    this.fresh();
     return this.entries.filter((e) => e.scope === "global").map((e) => `- ${e.text}`).join("\n");
   }
 

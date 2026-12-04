@@ -58,6 +58,7 @@ import { applySubEvent, SubagentCard, SubagentContext, type Subs } from "./Subag
 import { Splitter } from "./Splitter";
 import { AsideCards, QueuePanel, type Aside, type QueuedPrompt } from "./Queue";
 import { FileTree, FolderPicker } from "./Folders";
+import { Onboarding, needsOnboarding } from "./Onboarding";
 import { notify, onQuickEntry } from "./desktop";
 import { blobToBase64, startRecording, type Recording } from "./voice";
 
@@ -176,6 +177,7 @@ export default function App() {
   const [current, setCurrent] = useState<string>();
   const [messages, setMessages] = useState<ViewMessage[]>([]);
   const [model, setModel] = useState("");
+  const [onboarding, setOnboarding] = useState(needsOnboarding);
   // Runs belong to chats, not to the screen: any number can be going, and switching chats leaves them running.
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const busyRef = useRef(new Set<string>());
@@ -1030,6 +1032,7 @@ export default function App() {
   return (
     <div className={`shell ${previewPath || artifactId ? "shell-preview" : ""} ${railOpen && current && !previewPath && !artifactId ? "rail-open" : ""}`}>
       {picking && <FolderPicker start={info.workspace} current={info.workspace} onPick={picking.onPick} onClose={() => setPicking(undefined)} />}
+      {onboarding && <Onboarding info={info} onDone={() => setOnboarding(false)} onChanged={() => void loadInfo()} />}
       <header className="topbar">
         <div className="brand">
           {brand.logo ? <img src={assetUrl(brand.logo)} alt="" /> : <Icon.Mark />}

@@ -65,7 +65,7 @@ const run = (cwd: string, args: string[], o: { input?: string; ok?: number[] } =
     if (o.input !== undefined) p.stdin?.end(o.input);
   });
 
-const BAD_NAME = /^-|\.\.|[\s~^:?*[\\]|@\{|\/\/|\.lock$|\/$|^\/|\.$/;
+const BAD_NAME = /^@$|^-|\.\.|[\s~^:?*[\\]|@\{|\/\/|\.lock$|\/$|^\/|\.$/;
 export function checkBranchName(name: string): string {
   const n = name.trim();
   if (!n || n.length > 120 || BAD_NAME.test(n)) throw new GitError(`"${name}" is not a usable branch name. Use letters, numbers, dashes and slashes.`);
@@ -254,13 +254,15 @@ export async function gitSwitch(cwd: string, name: string): Promise<void> {
 export async function gitDiscard(cwd: string, file: string): Promise<"restored" | "deleted"> {
   const root = await need(cwd);
   const rel = inside(root, file);
-  const tracked = await run(root, ["ls-files", "--error-unmatch", "--", rel]).then(() => true, () => false);
-  if (tracked) {
-    const hasHead = await run(root, ["rev-parse", "--verify", "-q", "HEAD"]).then(() => true, () => false);
-    if (hasHead) await run(root, ["checkout", "HEAD", "--", rel]);
-    else await run(root, ["rm", "-f", "--cached", "--", rel]), fs.rmSync(path.join(root, rel), { force: true });
+  const hasHead = await run(root, ["rev-parse", "--verify", "-q", "HEAD"]).then(() => true, () => false);
+  // In the last commit: put it back. Staged as new but never committed: unstage it and delete it, like an untracked file.
+  const committed = hasHead && (await run(root, ["cat-file", "-e", `HEAD:${rel}`]).then(() => true, () => false));
+  if (committed) {
+    await run(root, ["checkout", "HEAD", "--", rel]);
     return "restored";
   }
+  const staged = await run(root, ["ls-files", "--error-unmatch", "--", rel]).then(() => true, () => false);
+  if (staged) await run(root, ["rm", "-f", "--cached", "--", rel]);
   fs.rmSync(path.join(root, rel), { force: true });
   return "deleted";
 }

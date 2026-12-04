@@ -22,7 +22,7 @@ test("git: status and diff text are parsed", () => {
   const d = parseDiff("diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@ fn x\n one\n-two\n+three\n\\ No newline at end of file\n");
   assert.deepEqual(d.lines, [{ op: "…", text: "fn x" }, { op: " ", text: "one" }, { op: "-", text: "two" }, { op: "+", text: "three" }]);
   assert.deepEqual(parseDiff("diff --git a/x b/x\nBinary files a/x and b/x differ\n").lines, [{ op: "…", text: "Binary file changed" }]);
-  for (const bad of ["", "-x", "a b", "a..b", "x.lock", "a:b", "/a"]) assert.throws(() => checkBranchName(bad));
+  for (const bad of ["", "@", "-x", "a b", "a..b", "x.lock", "a:b", "/a"]) assert.throws(() => checkBranchName(bad));
   assert.equal(checkBranchName("feature/ai-tidy-up"), "feature/ai-tidy-up");
 });
 
@@ -66,6 +66,13 @@ test("git: init, see changes, diff, commit some files, branch, discard, undo a c
   assert.equal(await gitDiscard(dir, "new.txt"), "deleted");
   assert.equal(fs.existsSync(path.join(dir, "new.txt")), false);
   await assert.rejects(gitDiscard(dir, "../x"), /outside/);
+
+  // A new file already staged (added but never committed) is discardable too.
+  fs.writeFileSync(path.join(dir, "staged.txt"), "s\n");
+  execFileSync("git", ["add", "staged.txt"], { cwd: dir });
+  assert.equal(await gitDiscard(dir, "staged.txt"), "deleted");
+  assert.equal(fs.existsSync(path.join(dir, "staged.txt")), false);
+  assert.deepEqual((await gitState(dir)).files.map((f) => f.path), []);
 
   // Undo the last commit: its changes come back as uncommitted edits.
   fs.writeFileSync(path.join(dir, "c.txt"), "c\n");
