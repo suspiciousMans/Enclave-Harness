@@ -15,7 +15,9 @@ Windows: run the `.exe`. Builds are not code-signed yet, so Windows SmartScreen 
 
 ## CLI
 
-Download the file for your system from the same release and put it on your PATH as `enclave` (`enclave.exe` on Windows):
+**Installing the desktop app also gives you the CLI.** The first time the app starts it puts `enclave` in your own bin folder (Windows: `%LOCALAPPDATA%\Enclave\bin`, added to your user PATH; macOS and Linux: a link at `~/.local/bin/enclave`), and refreshes it when the app updates. Open a **new** terminal afterwards, then run `enclave --version`. On macOS, add `~/.local/bin` to your PATH if it is not there already. Set `ENCLAVE_NO_CLI_INSTALL=1` to turn this off.
+
+To install only the CLI, or if that did not work, download the file for your system from the same release and put it on your PATH as `enclave` (`enclave.exe` on Windows):
 
 | System | File |
 |---|---|

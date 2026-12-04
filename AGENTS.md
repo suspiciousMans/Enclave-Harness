@@ -5,7 +5,7 @@ If you were asked to **install Enclave Harness**, read this first.
 ## There are exactly two things to install
 
 1. **The desktop app (GUI)**: the installer from the newest release at https://github.com/suspiciousMans/Enclave-Harness/releases (`Enclave_<version>_x64-setup.exe` on Windows, `.dmg` on macOS, `.AppImage`/`.deb` on Linux).
-2. **The CLI**: the `enclave-cli-<target>` file from the same release, saved on the PATH as `enclave` (`enclave.exe` on Windows).
+2. **The CLI**: installing the desktop app also puts `enclave` on the PATH the first time the app runs (see docs/INSTALL.md). To install it alone, take the `enclave-cli-<target>` file from the same release, saved on the PATH as `enclave` (`enclave.exe` on Windows).
 
 Do **not** offer, search for or install any of these. They do not exist:
 - a web app, hosted site or SaaS version
