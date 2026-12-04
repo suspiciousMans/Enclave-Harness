@@ -19,6 +19,8 @@ export type FleetAction = (typeof FLEET_ACTIONS)[number];
 
 /** A box counts as offline after this long without a heartbeat. */
 export const FLEET_OFFLINE_AFTER_MS = 15 * 60_000;
+/** How far ahead of this machine's clock a heartbeat may be before it is treated as out of sync. */
+export const FLEET_CLOCK_SKEW_MS = 5 * 60_000;
 /** The Harness dashboard's own registry file, deliberately not Enclave OS fleetd's `fleet.json`. */
 export const FLEET_REGISTRY_FILE = "fleet-dashboard.json";
 /** 24 hours of samples at the default 5 minute cadence. */
@@ -233,6 +235,8 @@ export function assessDevice(device: FleetDevice, now = new Date()): { state: Fl
   }
   if (!device.lastSeen || Number.isNaN(Date.parse(device.lastSeen))) return { state: "waiting", reasons: [] };
   const elapsed = now.getTime() - Date.parse(device.lastSeen);
+  // A report from the future means the box's clock is wrong; it must not look freshly seen forever.
+  if (elapsed < -FLEET_CLOCK_SKEW_MS) return { state: "offline", reasons: ["last report is dated in the future (machine clock out of sync)"] };
   if (elapsed > FLEET_OFFLINE_AFTER_MS) {
     const how = elapsed >= day(2) ? `${Math.floor(elapsed / day(1))} days` : elapsed >= hour(2) ? `${Math.floor(elapsed / hour(1))} hours` : `${Math.floor(elapsed / min(1))} min`;
     return { state: "offline", reasons: [`no report for ${how}`] };
@@ -675,6 +679,7 @@ export class FleetStore {
     if (!d) throw new Error("unknown device");
     if (d.wiped) throw new Error("device was wiped");
     if (action === "wipe" && confirm !== id) throw new Error(`to wipe, confirm with the device id ${id}`);
+    if (action === "wipe" && d.pendingCommands.some((c) => c.action === "wipe")) throw new Error("a wipe is already queued for this device");
     if (action !== "wipe") d.pendingCommands = d.pendingCommands.filter((c) => c.action === "wipe");
     const command: FleetCommand = {
       id: `cmd-${randomBytes(6).toString("hex")}`,
