@@ -200,6 +200,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - run: npm ci
+      - run: npm run build -w @enclave/core
       - name: Compile CLI (arm64)
         run: npm run engine:compile
         env:
