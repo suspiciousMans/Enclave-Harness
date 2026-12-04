@@ -1,0 +1,4 @@
+runner     10717  0.0  0.0   2896  1960 ?        S    13:11   0:00 /bin/sh /usr/bin/xvfb-run -a -s -screen 0 1280x800x24 bash -c /usr/bin/enclave-desktop > verify/app.log 2>&1 & for i in $(seq 1 45); do pgrep -x enclave-engine >/dev/null && break; sleep 2; done; sleep 15; import -window root verify/desktop-linux.png; ps aux | grep -i [e]nclave > verify/ps.txt; pgrep -a -x enclave-engine | tee verify/engine.txt
+runner     10730  0.0  0.0   7768  3496 ?        S    13:11   0:00 bash -c /usr/bin/enclave-desktop > verify/app.log 2>&1 & for i in $(seq 1 45); do pgrep -x enclave-engine >/dev/null && break; sleep 2; done; sleep 15; import -window root verify/desktop-linux.png; ps aux | grep -i [e]nclave > verify/ps.txt; pgrep -a -x enclave-engine | tee verify/engine.txt
+runner     10731  0.8  0.9 74344136 158948 ?     Sl   13:11   0:00 /usr/bin/enclave-desktop
+runner     10812  3.1  0.6 6846164 99284 ?       Sl   13:12   0:00 /usr/bin/enclave-engine serve --port 0
