@@ -549,12 +549,16 @@ export class FleetStore {
 
   /**
    * Fill an empty registry with six made-up machines, for trying the dashboard.
-   * Mirrors `enclave-fleetd seed-demo`; it never overwrites real machines.
+   * Mirrors `enclave-fleetd seed-demo`. A registry the demo created (its `demo`
+   * flag) is replaced with a fresh set, so the boxes are seen just now again
+   * after they drift offline; a registry without that flag, or one that also
+   * holds a machine the demo did not create, is never replaced.
    */
   seedDemo(now = new Date()): FleetOverview {
     this.refresh();
     this.assertWritable();
-    if (Object.keys(this.reg.devices).length) throw new Error("the fleet registry already has machines");
+    const existing = Object.keys(this.reg.devices);
+    if (existing.length && !this.reg.demo) throw new Error("the fleet registry holds machines that are not the demo; demo data never overwrites them");
     const reg = defaultRegistry();
     reg.demo = true;
     const image = "ghcr.io/suspiciousmans/enclave-os-client-northside:2026-11-28";
@@ -647,6 +651,10 @@ export class FleetStore {
       }
       reg.devices[d.id] = d;
     });
+
+    // A machine someone added to a demo registry is not demo data; a reload must not delete it.
+    const extra = existing.filter((id) => !Object.hasOwn(reg.devices, id));
+    if (extra.length) throw new Error(`the demo registry also holds machines that are not part of the demo (${extra.slice(0, 3).join(", ")}); remove them from ${this.file} before reloading the demo`);
 
     this.save(reg);
     this.reg = reg;

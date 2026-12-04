@@ -172,11 +172,20 @@ export function FleetView() {
           <p className="muted small">
             {overview.machines} {overview.machines === 1 ? "machine" : "machines"}
             {overview.clients.length ? ` across ${overview.clients.length} ${overview.clients.length === 1 ? "client" : "clients"}` : ""}. Updated {clock(overview.now)}.{" "}
-            {overview.demo ? "Made-up machines for trying the dashboard." : "Read from the fleet registry on this machine."}
+            {overview.demo
+              ? "Made-up machines for trying the dashboard. They are stamped when loaded, so reload them once they drift offline."
+              : "Read from the fleet registry on this machine."}
           </p>
         </div>
         <div className="fleet-title-actions">
-          {overview.demo && <span className="tag">Demo data</span>}
+          {overview.demo && (
+            <>
+              <span className="tag">Demo data</span>
+              <button className="btn" disabled={busy} onClick={() => void seed()} title="Replace the made-up machines with a fresh set, so they are seen just now again">
+                {busy ? "Loading…" : "Reload demo fleet"}
+              </button>
+            </>
+          )}
           <button className="btn" disabled={busy} onClick={() => void load()}>
             Refresh
           </button>
