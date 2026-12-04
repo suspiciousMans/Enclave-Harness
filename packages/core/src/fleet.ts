@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 /**
  * The fleet dashboard, ported from Enclave OS.
@@ -112,6 +112,8 @@ export interface FleetDevice {
   commandLog: FleetCommandResult[];
   wiped?: boolean;
   wipedAt?: string;
+  /** SHA-256 of the secret the agent was given at enrolment. Never sent to the app. */
+  tokenHash?: string;
 }
 
 export interface FleetChannel {
@@ -126,6 +128,8 @@ export interface FleetRegistry {
   demo?: boolean;
   devices: Record<string, FleetDevice>;
   channels: Record<string, FleetChannel>;
+  /** One-time enrolment tokens not yet used: SHA-256 of the token, to the client it enrols for. */
+  enrollTokens?: Record<string, string>;
 }
 
 export interface FleetRow {
@@ -426,6 +430,7 @@ function normalize(device: FleetDevice): FleetDevice {
     commandLog,
     wiped: raw.wiped === true,
     ...(typeof raw.wipedAt === "string" && raw.wipedAt ? { wipedAt: raw.wipedAt } : {}),
+    ...(typeof raw.tokenHash === "string" && raw.tokenHash ? { tokenHash: raw.tokenHash } : {}),
   };
 }
 
@@ -434,6 +439,10 @@ function normalizeRegistry(raw: Partial<FleetRegistry> | undefined): FleetRegist
   if (!raw || typeof raw !== "object") return out;
   out.version = 1;
   out.demo = !!raw.demo;
+  if (raw.enrollTokens && typeof raw.enrollTokens === "object" && !Array.isArray(raw.enrollTokens)) {
+    const tokens = Object.fromEntries(Object.entries(raw.enrollTokens).filter((e): e is [string, string] => typeof e[1] === "string" && !dangerousKey(e[0])));
+    if (Object.keys(tokens).length) out.enrollTokens = tokens;
+  }
   for (const [name, c] of Object.entries(raw.channels ?? {})) {
     if (!c || typeof c !== "object" || dangerousKey(name)) continue;
     out.channels[name] = {
@@ -449,6 +458,52 @@ function normalizeRegistry(raw: Partial<FleetRegistry> | undefined): FleetRegist
     if (!dangerousKey(device.id)) out.devices[device.id] = device;
   }
   return out;
+}
+
+const sha = (v: string) => createHash("sha256").update(v).digest("hex");
+const sameHash = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+/** What an Enclave OS fleet agent asks for next: the lock/unlock/wipe commands waiting for it. */
+export interface FleetDesired {
+  commands: Array<{ id: string; action: FleetAction; message?: string; issued: string; by?: string }>;
+}
+
+const rec = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+
+/** The agent's snake_case health block, as the dashboard stores it. */
+function healthFromAgent(raw: unknown): FleetHealth | undefined {
+  const h = rec(raw);
+  if (!Object.keys(h).length) return undefined;
+  const p = rec(h.policy);
+  return normalizeHealth({
+    uptimeSec: h.uptime_sec,
+    cpus: h.cpus,
+    load1: h.load1,
+    memTotalMB: h.mem_total_mb,
+    memAvailMB: h.mem_avail_mb,
+    diskTotalGB: h.disk_total_gb,
+    diskFreeGB: h.disk_free_gb,
+    tempC: h.temp_c,
+    gpus: Array.isArray(h.gpus)
+      ? h.gpus.map((g) => {
+          const x = rec(g);
+          return { name: x.name, vramTotalMB: x.vram_total_mb, vramUsedMB: x.vram_used_mb, tempC: x.temp_c, utilPct: x.util_pct };
+        })
+      : [],
+    gatewayOk: h.gateway_ok,
+    modelOk: h.model_ok,
+    model: h.model,
+    policy: Object.keys(p).length ? p : undefined,
+    lastBackup: h.last_backup && h.last_backup !== "0001-01-01T00:00:00Z" ? h.last_backup : undefined,
+  });
+}
+
+/**
+ * Enclave OS fleet agents run, and report, one lock/unlock/wipe command at a
+ * time; this reads the results they send back with a heartbeat.
+ */
+function acksFromAgent(raw: unknown): FleetCommandResult[] {
+  return (Array.isArray(raw) ? raw : []).map((a) => normalizeResult(a)).filter((a): a is FleetCommandResult => !!a);
 }
 
 /**
@@ -534,7 +589,9 @@ export class FleetStore {
   get(id: string): FleetDevice | undefined {
     this.refresh();
     const d = Object.hasOwn(this.reg.devices, id) ? this.reg.devices[id] : undefined;
-    return d ? clone(d) : undefined;
+    if (!d) return undefined;
+    const { tokenHash: _secret, ...open } = clone(d);
+    return open;
   }
 
   overview(now = new Date()): FleetOverview {
@@ -693,5 +750,117 @@ export class FleetStore {
     this.save(next);
     this.reg = next;
     return clone(command);
+  }
+
+  /**
+   * A one-time token to put on a box (`/var/lib/enclave-fleet/enroll-token`).
+   * Only its hash is kept; the token is shown once, here.
+   */
+  newEnrollToken(client: string): string {
+    this.refresh();
+    this.assertWritable();
+    const name = client.trim();
+    if (!name) throw new Error("client required");
+    const token = randomBytes(24).toString("hex");
+    const next = clone(this.reg);
+    next.enrollTokens = { ...(next.enrollTokens ?? {}), [sha(token)]: name };
+    this.save(next);
+    this.reg = next;
+    return token;
+  }
+
+  /** A box enrolling with a token: it gets an id and a secret, and the token is spent. */
+  enroll(token: string, hostname = "", now = new Date()): { deviceId: string; secret: string; client: string } {
+    this.refresh();
+    this.assertWritable();
+    const key = sha(token);
+    const client = this.reg.enrollTokens && Object.hasOwn(this.reg.enrollTokens, key) ? this.reg.enrollTokens[key] : undefined;
+    if (!client) throw new Error("invalid or used enroll token");
+    const next = clone(this.reg);
+    delete next.enrollTokens![key];
+    if (!Object.keys(next.enrollTokens!).length) delete next.enrollTokens;
+    const id = `dev-${randomBytes(6).toString("hex")}`;
+    const secret = randomBytes(24).toString("hex");
+    next.devices[id] = normalize({
+      id,
+      client,
+      channel: "stable",
+      enrolled: iso(now),
+      lastSeen: "",
+      auditEntries: 0,
+      history: [],
+      pendingCommands: [],
+      commandLog: [],
+      last: { ...blankHeartbeat(), hostname: text(hostname).slice(0, 255), client },
+      tokenHash: sha(secret),
+    });
+    this.save(next);
+    this.reg = next;
+    return { deviceId: id, secret, client };
+  }
+
+  /** True when this id and secret are an enrolled box's. */
+  authenticate(id: string, secret: string): boolean {
+    this.refresh();
+    const d = Object.hasOwn(this.reg.devices, id) ? this.reg.devices[id] : undefined;
+    return !!d?.tokenHash && sameHash(d.tokenHash, sha(secret));
+  }
+
+  /**
+   * Record an agent's heartbeat (its snake_case JSON, as Enclave OS sends it)
+   * and return the commands still waiting for it. Results the box reports
+   * clear the matching command; a wipe that ran marks the machine wiped.
+   */
+  recordHeartbeat(id: string, raw: unknown, now = new Date()): FleetDesired {
+    this.refresh();
+    this.assertWritable();
+    const next = clone(this.reg);
+    const d = Object.hasOwn(next.devices, id) ? next.devices[id] : undefined;
+    if (!d) throw new Error("unknown device");
+    const hb = rec(raw);
+    const health = healthFromAgent(hb.health);
+    const parsed = new Date(text(hb.time));
+    d.last = {
+      ...blankHeartbeat(),
+      deviceId: id,
+      hostname: text(hb.hostname, d.last.hostname),
+      client: text(hb.client, d.client),
+      bootedImage: text(hb.booted_image),
+      ...(text(hb.staged_image) ? { stagedImage: text(hb.staged_image) } : {}),
+      hardware: mapOfStrings(hb.hardware),
+      failedUnits: strings(hb.failed_units),
+      services: mapOfStrings(hb.services),
+      agentVersion: text(hb.agent_version),
+      time: Number.isNaN(parsed.getTime()) ? iso(now) : iso(parsed),
+      ...(health ? { health } : {}),
+      locked: hb.locked === true,
+      ...(text(hb.lock_reason) ? { lockReason: text(hb.lock_reason) } : {}),
+    };
+    d.lastSeen = iso(now);
+    if (health) d.history = [...d.history, sample(health, iso(now))].slice(-288);
+    for (const r of acksFromAgent(hb.acks)) {
+      d.pendingCommands = d.pendingCommands.filter((c) => c.id !== r.id);
+      d.commandLog = [...d.commandLog, r].slice(-50);
+      if (r.action === "wipe" && r.ok) {
+        d.wiped = true;
+        d.wipedAt = r.time || iso(now);
+      }
+    }
+    this.save(next);
+    this.reg = next;
+    // A wiped box gets nothing more.
+    return { commands: d.wiped ? [] : clone(d.pendingCommands) };
+  }
+
+  /** Note audit lines a box shipped, for the machine's "collected" count. */
+  addAudit(id: string, n: number) {
+    this.refresh();
+    this.assertWritable();
+    const next = clone(this.reg);
+    const d = Object.hasOwn(next.devices, id) ? next.devices[id] : undefined;
+    if (!d || n <= 0) return;
+    d.auditEntries += n;
+    this.save(next);
+    this.reg = next;
   }
 }

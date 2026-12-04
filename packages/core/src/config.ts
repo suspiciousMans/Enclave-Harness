@@ -42,6 +42,8 @@ export interface UserConfig {
   routing?: import("./router.js").RoutingSettings;
   /** How much the assistant may do without asking, and the password hash for full access. */
   permissions?: import("./permissions.js").PermissionSettings;
+  /** Let Enclave OS fleet agents check in to this Harness (off by default; opens a port on the network). */
+  fleetAgent?: { enabled?: boolean; port?: number };
   /** Pick up lasting facts from chats by itself (default on). */
   memoryAuto?: boolean;
   /** Workspaces opened recently, newest first. */
@@ -82,6 +84,10 @@ export function cleanConfig(raw: unknown): UserConfig {
   if (context !== undefined) c.context = context;
   if (isObject(raw.routing)) c.routing = { ...(typeof raw.routing.enabled === "boolean" ? { enabled: raw.routing.enabled } : {}), ...(isText(raw.routing.small) ? { small: raw.routing.small } : {}), ...(isText(raw.routing.large) ? { large: raw.routing.large } : {}), ...(typeof raw.routing.cloud === "boolean" ? { cloud: raw.routing.cloud } : {}) };
   if (isObject(raw.permissions)) c.permissions = cleanPermissions(raw.permissions);
+  if (isObject(raw.fleetAgent)) {
+    const f = raw.fleetAgent;
+    c.fleetAgent = { ...(typeof f.enabled === "boolean" ? { enabled: f.enabled } : {}), ...(typeof f.port === "number" && Number.isInteger(f.port) && f.port >= 1 && f.port <= 65535 ? { port: f.port } : {}) };
+  }
   if (typeof raw.memoryAuto === "boolean") c.memoryAuto = raw.memoryAuto;
   if (isObject(raw.voice)) c.voice = raw.voice as UserConfig["voice"];
   if (isObject(raw.mcp)) c.mcp = Object.fromEntries(Object.entries(raw.mcp).filter(([, v]) => isObject(v))) as UserConfig["mcp"];

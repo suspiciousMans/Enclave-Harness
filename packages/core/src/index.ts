@@ -45,3 +45,4 @@ export * from "./hooks.js";
 export * from "./plans.js";
 export * from "./context.js";
 export * from "./fleet.js";
+export * from "./fleet-agent.js";

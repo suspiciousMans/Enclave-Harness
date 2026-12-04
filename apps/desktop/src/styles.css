@@ -4950,6 +4950,7 @@ select.input:disabled {
   margin: 0;
   overflow-wrap: anywhere;
 }
+.fleet-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
 .fleet-note {
   border-left: 2px solid var(--inside);
   padding: 8px 12px;

@@ -445,6 +445,14 @@ export interface FleetRow {
   state: FleetState;
   reasons: string[];
 }
+export interface FleetAgentStatus {
+  listening: boolean;
+  enabled: boolean;
+  port: number;
+  error?: string;
+  addresses: string[];
+}
+
 export interface FleetOverview {
   now: string;
   demo: boolean;
@@ -678,6 +686,9 @@ export const api = {
   fleetDevice: (id: string) => req<FleetDetail>("GET", `/api/fleet/devices/${encodeURIComponent(id)}`),
   fleetCommand: (id: string, action: FleetAction, message?: string, confirm?: string) =>
     req<FleetDetail>("POST", `/api/fleet/devices/${encodeURIComponent(id)}/command`, { action, message, confirm }),
+  fleetAgent: () => req<FleetAgentStatus>("GET", "/api/fleet/agent"),
+  setFleetAgent: (enabled: boolean, port?: number) => req<FleetAgentStatus>("POST", "/api/fleet/agent", { enabled, port }),
+  fleetEnrollToken: (client: string) => req<{ token: string }>("POST", "/api/fleet/enroll-token", { client }),
   seedFleetDemo: () => req<FleetOverview>("POST", "/api/fleet/demo"),
   schedules: () => req<ScheduledTask[]>("GET", "/api/schedules"),
   addSchedule: (t: { name: string; prompt: string; schedule: string; allowTools?: string[]; model?: string }) => req<ScheduledTask>("POST", "/api/schedules", t),
