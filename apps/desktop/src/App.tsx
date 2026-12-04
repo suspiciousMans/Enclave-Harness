@@ -3006,6 +3006,7 @@ const KEY_FIELDS = [
   { key: "ANTHROPIC_API_KEY", label: "Anthropic" },
   { key: "OPENAI_API_KEY", label: "OpenAI" },
   { key: "OPENROUTER_API_KEY", label: "OpenRouter" },
+  { key: "NVIDIA_API_KEY", label: "NVIDIA" },
 ];
 
 /** Projects in the sidebar: pick one to see its chats, open it to edit its instructions and files. */
