@@ -114,6 +114,20 @@ pub fn ensure_cli() {
     #[cfg(unix)]
     {
         let Some(home) = dirs::home_dir() else { return };
+        // An AppImage runs from a mount that vanishes when the app closes, so a link into it would
+        // dangle. Keep a copy of the engine in the user's data folder and link to that instead.
+        let sidecar = if std::env::var_os("APPIMAGE").is_some() {
+            let keep = home.join(".local").join("share").join("enclave").join("engine");
+            match install_copy(&sidecar, &keep) {
+                Ok(_) => keep.join("enclave"),
+                Err(e) => {
+                    eprintln!("enclave command not installed: {e}");
+                    return;
+                }
+            }
+        } else {
+            sidecar
+        };
         match install_link(&sidecar, &home.join(".local").join("bin")) {
             Ok(Outcome::Installed) => eprintln!("enclave command linked in ~/.local/bin"),
             Ok(Outcome::UpToDate) => {}
